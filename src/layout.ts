@@ -1,0 +1,479 @@
+// Paragraph detection for translation: from the text
+// items pdf.js finds on each page (strings with a position and a font), the
+// paragraphs, headings and captions of the paper, with their boxes, in
+// reading order. Pure functions, so they run in Node for tests.
+
+/** The version of this algorithm; the backend keeps it with the layout. */
+export const LAYOUT_VERSION = 2;
+
+export interface TextItem {
+  str: string;
+  /** The item's transform in PDF space: [a, b, c, d, e, f]. */
+  transform: number[];
+  /** Advance width in PDF points. */
+  width: number;
+  fontName: string;
+  hasEOL?: boolean;
+}
+
+export interface PageText {
+  /** Page size in points (the viewport at scale 1). */
+  width: number;
+  height: number;
+  /** The viewport's transform at scale 1, from PDF space to top-left page space. */
+  viewportTransform: number[];
+  items: TextItem[];
+  /** Font ascent and descent by fontName, as pdf.js's styles give them. */
+  styles?: Record<string, { ascent?: number; descent?: number }>;
+}
+
+export interface Block {
+  id: number;
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  size: number;
+  lines: number;
+  kind: "text" | "heading" | "caption" | "reference";
+  text: string;
+}
+
+export interface Layout {
+  version: number;
+  pages: { w: number; h: number }[];
+  blocks: Block[];
+}
+
+interface Run {
+  str: string;
+  x0: number;
+  x1: number;
+  base: number;
+  top: number;
+  bottom: number;
+  size: number;
+  font: string;
+}
+
+interface Line {
+  runs: Run[];
+  x0: number;
+  x1: number;
+  top: number;
+  bottom: number;
+  base: number;
+  size: number;
+  font: string;
+  text: string;
+}
+
+interface RawBlock {
+  page: number;
+  lines: Line[];
+  x0: number;
+  x1: number;
+  top: number;
+  bottom: number;
+  size: number;
+  text: string;
+  kind: Block["kind"] | "skip";
+  heading: boolean;
+}
+
+function mul(m: number[], n: number[]): number[] {
+  return [
+    m[0]! * n[0]! + m[2]! * n[1]!,
+    m[1]! * n[0]! + m[3]! * n[1]!,
+    m[0]! * n[2]! + m[2]! * n[3]!,
+    m[1]! * n[2]! + m[3]! * n[3]!,
+    m[0]! * n[4]! + m[2]! * n[5]! + m[4]!,
+    m[1]! * n[4]! + m[3]! * n[5]! + m[5]!,
+  ];
+}
+
+/** runsOf turns a page's items into upright runs in page space. */
+function runsOf(p: PageText): Run[] {
+  const out: Run[] = [];
+  for (const it of p.items) {
+    if (!it.str) continue;
+    const m = mul(p.viewportTransform, it.transform);
+    const size = Math.hypot(m[2]!, m[3]!);
+    if (size < 1) continue;
+    // Upright text only: rotated text is margin stamps and figure labels.
+    if (Math.abs(m[1]!) > size * 0.05 || Math.abs(m[2]!) > size * 0.05 || m[0]! <= 0 || m[3]! >= 0) continue;
+    const st = p.styles?.[it.fontName];
+    const ascent = st?.ascent && st.ascent > 0.5 && st.ascent < 1.2 ? st.ascent : 0.8;
+    const descent = st?.descent && st.descent < 0 && st.descent > -0.5 ? -st.descent : 0.22;
+    const base = m[5]!;
+    // Some writers give items far wider than their text: cap at a
+    // generous width per character.
+    const width = Math.min(Math.max(0, it.width), it.str.length * size * 1.1 + size);
+    out.push({
+      str: it.str,
+      x0: m[4]!,
+      x1: m[4]! + width,
+      base,
+      top: base - size * ascent,
+      bottom: base + size * descent,
+      size,
+      font: it.fontName,
+    });
+  }
+  return out;
+}
+
+function vOverlap(a: { top: number; bottom: number }, b: { top: number; bottom: number }) {
+  return Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+}
+
+function newLine(r: Run): Line {
+  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "" };
+}
+
+function addRun(l: Line, r: Run) {
+  l.runs.push(r);
+  l.x0 = Math.min(l.x0, r.x0);
+  l.x1 = Math.max(l.x1, r.x1);
+  l.top = Math.min(l.top, r.top);
+  l.bottom = Math.max(l.bottom, r.bottom);
+}
+
+/** joins reports whether run r continues line l on the right. */
+function joins(l: Line, r: Run): boolean {
+  const s = Math.max(l.size, r.size);
+  const gap = r.x0 - l.x1;
+  if (gap < -0.5 * s || gap > 0.8 * s) return false;
+  // Sub- and superscripts are smaller and shifted, but overlap the line.
+  return vOverlap(l, r) >= 0.45 * Math.min(l.bottom - l.top, r.bottom - r.top);
+}
+
+/** finishLine works out a line's text and dominant metrics. */
+function finishLine(l: Line) {
+  l.runs.sort((a, b) => a.x0 - b.x0);
+  const bySize = new Map<number, number>();
+  const byFont = new Map<string, number>();
+  let text = "";
+  let prev: Run | null = null;
+  for (const r of l.runs) {
+    const n = r.str.trim().length;
+    const k = Math.round(r.size * 2) / 2;
+    bySize.set(k, (bySize.get(k) ?? 0) + n);
+    byFont.set(r.font, (byFont.get(r.font) ?? 0) + n);
+    if (prev) {
+      const gap = r.x0 - prev.x1;
+      if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text) && !/^\s/.test(r.str)) text += " ";
+    }
+    text += r.str;
+    prev = r;
+  }
+  l.text = text.replace(/\s+/g, " ").trim();
+  l.size = maxKey(bySize) ?? l.size;
+  l.font = maxKey(byFont) ?? l.font;
+  const main = l.runs.filter((r) => Math.abs(r.size - l.size) < 0.6);
+  if (main.length) l.base = median(main.map((r) => r.base));
+}
+
+function maxKey<K>(m: Map<K, number>): K | undefined {
+  let best: K | undefined;
+  let n = -1;
+  for (const [k, v] of m) if (v > n) ((best = k), (n = v));
+  return best;
+}
+
+function median(xs: number[]): number {
+  const s = xs.slice().sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)] ?? 0;
+}
+
+/** linesOf groups a page's runs into lines. */
+export function linesOf(p: PageText): Line[] {
+  const lines: Line[] = [];
+  let cur: Line | null = null;
+  // Content order first: LaTeX and most writers draw a line left to right.
+  for (const r of runsOf(p)) {
+    if (cur && joins(cur, r)) addRun(cur, r);
+    else if (r.str.trim() === "") continue;
+    else {
+      if (cur) lines.push(cur);
+      cur = newLine(r);
+    }
+  }
+  if (cur) lines.push(cur);
+  // A line's baseline is its main text's, not a symbol's that began it.
+  for (const l of lines) {
+    let best = l.runs[0]!;
+    for (const r of l.runs) if (r.str.trim().length > best.str.trim().length) best = r;
+    l.base = best.base;
+    l.size = best.size;
+  }
+  // Then join pieces of one line drawn apart.
+  lines.sort((a, b) => a.base - b.base || a.x0 - b.x0);
+  for (let i = 0; i < lines.length; i++) {
+    const a = lines[i]!;
+    for (let j = i + 1; j < lines.length; j++) {
+      const b = lines[j]!;
+      if (b.base - a.base > 0.5 * a.size) break;
+      const s = Math.max(a.size, b.size);
+      const gap = b.x0 - a.x1;
+      if (Math.abs(a.base - b.base) < 0.3 * s && gap > -0.5 * s && gap < 1.2 * s) {
+        for (const r of b.runs) addRun(a, r);
+        lines.splice(j, 1);
+        j = i; // a grew: look again
+      }
+    }
+  }
+  for (const l of lines) finishLine(l);
+  return lines.filter((l) => l.text !== "");
+}
+
+const terminal = /[.!?:;。！？：；]["”’')\]]*$/;
+const numbered = /^(?:\d{1,2}(?:\.\d{1,2})*\.?|[A-Z](?:\.\d{1,2})+\.?|[A-Z]\.?|[IVX]+\.)\s+\p{Lu}/u;
+const captionRE = /^(?:Figure|Fig\.|Table|Algorithm|Listing)\s*[A-Z]?\d+(?:\.\d+)?\s*[.:|]/i;
+const referencesRE = /^(?:\d+\.?\s*|[A-Z]\.?\s+)?(?:references|bibliography|literature cited)$/i;
+
+interface Stats {
+  size: number;
+  font: string;
+}
+
+function headingLike(l: Line, st: Stats): boolean {
+  if (l.text.length > 90 || l.text.length < 2) return false;
+  if (/[.,;]$/.test(l.text) && !/^\d+(\.\d+)*\.?\s/.test(l.text)) return false;
+  if (!l.text.includes(" ") && l.text.length <= 4) return false;
+  // Displayed equations are not headings.
+  if (/[=∑∏∫√≤≥≈±×∈→←^_{}]/.test(l.text)) return false;
+  const tokens = l.text.split(" ");
+  const words = tokens.length;
+  if (words > 14) return false;
+  const real = tokens.filter((t) => /\p{L}{3,}/u.test(t) && !/\d/.test(t)).length;
+  if (real === 0 || real < 0.5 * (words - (numbered.test(l.text) ? 1 : 0))) return false;
+  if (l.size >= st.size * 1.12) return words <= 12;
+  if (numbered.test(l.text)) return l.font !== st.font || words <= 8;
+  return l.font !== st.font && l.size >= st.size * 0.95 && /^\p{Lu}/u.test(l.text) && words <= 10;
+}
+
+/** blocksOf groups a page's lines into blocks. */
+function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
+  const sorted = lines.slice().sort((a, b) => a.top - b.top || a.x0 - b.x0);
+  const open: RawBlock[] = [];
+  const done: RawBlock[] = [];
+  const start = (l: Line, heading: boolean) => {
+    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, text: "", kind: "text", heading };
+    open.push(b);
+  };
+  for (const l of sorted) {
+    const isHeading = headingLike(l, st);
+    let best: RawBlock | null = null;
+    let bestScore = 0;
+    for (const b of open) {
+      const last = b.lines[b.lines.length - 1]!;
+      const s = Math.max(l.size, last.size);
+      const d = l.base - last.base;
+      if (d <= 0.3 * s || d > 1.7 * s) continue;
+      if (b.lines.length >= 2) {
+        const spacing = median(b.lines.slice(1).map((x, i) => x.base - b.lines[i]!.base));
+        if (d > spacing * 1.35 + 0.5) continue;
+      }
+      if (Math.abs(l.size - last.size) > 0.16 * s) continue;
+      const ov = Math.min(l.x1, b.x1) - Math.max(l.x0, b.x0);
+      if (ov < 0.5 * Math.min(l.x1 - l.x0, b.x1 - b.x0)) continue;
+      // A wide line below a column is not part of it.
+      if (l.x0 < b.x0 - 3 * s && l.x1 > b.x1 + 3 * s) continue;
+      const score = ov / Math.max(l.x1 - l.x0, b.x1 - b.x0);
+      if (score > bestScore) ((best = b), (bestScore = score));
+    }
+    if (best) {
+      const last = best.lines[best.lines.length - 1]!;
+      const s = l.size;
+      const ended = terminal.test(last.text);
+      const indented = l.x0 > best.x0 + 0.7 * s && l.x0 < best.x0 + 4 * s;
+      const shortLast = last.x1 < best.x1 - 4 * s;
+      // A title or heading set large may take two or three lines.
+      const bigHeading =
+        isHeading && best.heading && l.size >= st.size * 1.12 && Math.abs(l.size - last.size) < 0.5 && best.lines.length < 3 && !numbered.test(l.text);
+      // A bold phrase opening a paragraph ("Model Architecture BERT's …")
+      // fills its line and the next line goes on: it is no heading.
+      const runIn =
+        best.heading && best.lines.length === 1 && !isHeading && !numbered.test(last.text) &&
+        last.x1 >= l.x1 - 1.5 * s && Math.abs(last.x0 - l.x0) < 1.5 * s && !terminal.test(last.text);
+      if (runIn) best.heading = false;
+      const split =
+        (!bigHeading && !runIn && (isHeading || best.heading)) ||
+        (indented && ended) ||
+        (shortLast && ended && best.lines.length > 1) ||
+        (l.font !== last.font && l.font !== st.font && l.x1 - l.x0 < 0.6 * (best.x1 - best.x0));
+      if (!split) {
+        best.lines.push(l);
+        best.x0 = Math.min(best.x0, l.x0);
+        best.x1 = Math.max(best.x1, l.x1);
+        best.bottom = Math.max(best.bottom, l.bottom);
+        best.top = Math.min(best.top, l.top);
+        continue;
+      }
+      open.splice(open.indexOf(best), 1);
+      done.push(best);
+    }
+    start(l, isHeading);
+    // Blocks that ended above this line are closed.
+    for (let i = open.length - 1; i >= 0; i--) {
+      const b = open[i]!;
+      if (l.top - b.bottom > 3 * l.size) done.push(...open.splice(i, 1));
+    }
+  }
+  done.push(...open);
+  // A line set apart by a tall symbol (√, ∑) may start a block of its own
+  // inside a paragraph: it belongs to the paragraph.
+  done.sort((a, b) => (b.x1 - b.x0) * (b.bottom - b.top) - (a.x1 - a.x0) * (a.bottom - a.top));
+  for (let i = done.length - 1; i >= 0; i--) {
+    const small = done[i]!;
+    const host = done.find((b, j) => j < i && inside(small, b));
+    if (!host) continue;
+    host.lines.push(...small.lines);
+    host.lines.sort((a, b) => a.base - b.base || a.x0 - b.x0);
+    host.x0 = Math.min(host.x0, small.x0);
+    host.x1 = Math.max(host.x1, small.x1);
+    host.top = Math.min(host.top, small.top);
+    host.bottom = Math.max(host.bottom, small.bottom);
+    done.splice(i, 1);
+  }
+  for (const b of done) finishBlock(b, st);
+  return done;
+}
+
+/** inside reports whether most of a lies within b. */
+function inside(a: RawBlock, b: RawBlock): boolean {
+  const w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (w <= 0 || h <= 0) return false;
+  return (w * h) / ((a.x1 - a.x0) * (a.bottom - a.top)) > 0.6;
+}
+
+function joinLines(lines: Line[]): string {
+  let s = "";
+  for (const l of lines) {
+    const t = l.text;
+    if (!s) s = t;
+    else if (/\p{L}-$/u.test(s) && /^\p{Ll}/u.test(t)) s = s.slice(0, -1) + t; // hyphenated at the line's end
+    else if (/[　-鿿]$/.test(s) && /^[　-鿿]/.test(t)) s += t;
+    else s += " " + t;
+  }
+  return s;
+}
+
+function finishBlock(b: RawBlock, st: Stats) {
+  b.text = joinLines(b.lines).normalize("NFKC").replace(/\s+/g, " ").trim();
+  b.size = median(b.lines.map((l) => l.size));
+  const text = b.text;
+  const tokens = text.split(" ");
+  const words = tokens.filter((t) => /^[("“'‘]?\p{L}{3,}[)"”'’,.;:!?]?$/u.test(t)).length;
+  const letters = (text.match(/\p{L}/gu) ?? []).length;
+  const visible = text.replace(/\s/g, "").length;
+  if (b.heading && b.lines.length <= 3) {
+    b.kind = letters >= 2 ? "heading" : "skip";
+    return;
+  }
+  if (captionRE.test(text)) {
+    b.kind = "caption";
+    return;
+  }
+  if (letters < 4 || letters / Math.max(visible, 1) < 0.5) b.kind = "skip";
+  else if (words < 3 || words / tokens.length < 0.4) b.kind = "skip"; // labels, equations, table cells
+  else if (b.size < st.size * 0.78 && words < 10) b.kind = "skip"; // small figure text
+  else b.kind = "text";
+}
+
+/** order puts a page's blocks in reading order: full-width blocks split the
+ * page into bands, read column by column. */
+function order(blocks: RawBlock[], pageWidth: number): RawBlock[] {
+  if (!blocks.length) return [];
+  // The text area, from the paragraphs (figure labels may stray).
+  const body = blocks.filter((b) => b.kind === "text" || b.kind === "caption");
+  const ref = body.length ? body : blocks;
+  const minX = Math.max(0, Math.min(...ref.map((b) => b.x0)));
+  const maxX = Math.min(pageWidth, Math.max(...ref.map((b) => b.x1)));
+  const width = Math.max(maxX - minX, pageWidth * 0.3);
+  const mid = minX + width / 2;
+  const sorted = blocks.slice().sort((a, b) => a.top - b.top || a.x0 - b.x0);
+  const out: RawBlock[] = [];
+  let band: RawBlock[] = [];
+  const flush = () => {
+    const left = band.filter((b) => (b.x0 + b.x1) / 2 < mid);
+    const right = band.filter((b) => (b.x0 + b.x1) / 2 >= mid);
+    out.push(...left, ...right);
+    band = [];
+  };
+  for (const b of sorted) {
+    if (b.x1 - b.x0 > 0.55 * width && b.x0 < mid && b.x1 > mid) {
+      flush();
+      out.push(b);
+    } else band.push(b);
+  }
+  flush();
+  return out;
+}
+
+/** analyze finds the blocks of a whole document. */
+export function analyze(pages: PageText[]): Layout {
+  const allLines = pages.map((p) => linesOf(p));
+  // The body text's size and font: the most common, by characters.
+  const sizes = new Map<number, number>();
+  const fonts = new Map<string, number>();
+  for (const lines of allLines)
+    for (const l of lines) {
+      const n = l.text.length;
+      const k = Math.round(l.size * 2) / 2;
+      sizes.set(k, (sizes.get(k) ?? 0) + n);
+      fonts.set(l.font, (fonts.get(l.font) ?? 0) + n);
+    }
+  const st: Stats = { size: maxKey(sizes) ?? 10, font: maxKey(fonts) ?? "" };
+
+  const ordered: RawBlock[] = [];
+  pages.forEach((p, i) => ordered.push(...order(blocksOf(i + 1, allLines[i]!, st), p.width)));
+
+  // Page 1: above the abstract, the title is translated, not the authors,
+  // affiliations and notices.
+  const abs = ordered.find((b) => b.page === 1 && /^abstract\b/i.test(b.text));
+  if (abs) {
+    const above = ordered.filter((b) => b.page === 1 && b !== abs && b.bottom <= abs.top + 1);
+    const title = Math.max(0, ...above.map((b) => b.size));
+    for (const b of above) {
+      if (b.size >= title * 0.95 && /\p{L}{2}/u.test(b.text)) b.kind = "heading";
+      else b.kind = "skip";
+    }
+  }
+  // The bibliography, up to the next heading (an appendix).
+  let inRefs = false;
+  for (const b of ordered) {
+    if (b.kind === "heading" && referencesRE.test(b.text)) {
+      inRefs = true;
+      continue;
+    }
+    if (inRefs && b.kind === "heading" && !/^\[\d+\]/.test(b.text)) inRefs = false;
+    if (inRefs && b.kind !== "skip") b.kind = "reference";
+  }
+
+  const blocks: Block[] = [];
+  for (const b of ordered) {
+    if (b.kind === "skip") continue;
+    const pad = 0.6;
+    blocks.push({
+      id: blocks.length,
+      page: b.page,
+      x: round(b.x0 - pad),
+      y: round(b.top - pad),
+      w: round(b.x1 - b.x0 + 2 * pad),
+      h: round(b.bottom - b.top + 2 * pad),
+      size: round(b.size),
+      lines: b.lines.length,
+      kind: b.kind,
+      text: b.text,
+    });
+  }
+  return { version: LAYOUT_VERSION, pages: pages.map((p) => ({ w: round(p.width), h: round(p.height) })), blocks };
+}
+
+function round(x: number) {
+  return Math.round(x * 100) / 100;
+}

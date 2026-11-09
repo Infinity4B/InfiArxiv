@@ -1,0 +1,303 @@
+import { onFileDrop } from "mygo-runtime";
+import { AssistantPanel } from "./ask";
+import { Discover } from "./discover";
+import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
+import { Reader, popupMenu } from "./reader";
+import { openSettings } from "./settings";
+import { languageNames, openPaperId, paperById, papers, settings, tasks, upsertPaper, upsertTask } from "./state";
+import { clear, h, icon, iconButton, relTime, run, shortAuthors, toast } from "./ui";
+import "./style.css";
+
+const assistant = new AssistantPanel();
+const reader = new Reader(assistant, () => void openSettings("translation"));
+const discover = new Discover();
+
+// ------------------------------------------------------------------ shell
+
+const filter = h("input.filter", { type: "search", placeholder: "筛选文献库…", oninput: () => renderLibrary() });
+const libraryList = h("div.library-list");
+const tasksBtn = h("button.icon-btn.tasks-btn", { title: "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) }, icon("languages"));
+const discoverNav = h("button.nav-item", { onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
+let starredOnly = false;
+const starToggle = iconButton("star", "只看星标", () => {
+  starredOnly = !starredOnly;
+  starToggle.classList.toggle("active", starredOnly);
+  renderLibrary();
+});
+
+const sidebar = h(
+  "aside.sidebar",
+  h("div.sidebar-top", h("div.brand", h("span.logo", "∞"), "InfiArxiv")),
+  h("nav.nav", discoverNav),
+  h(
+    "div.library-head",
+    h("span", "文献库"),
+    h("div.lib-actions", starToggle, iconButton("upload", "导入 PDF", () => void importPDFs())),
+  ),
+  h("div.filter-box", filter),
+  libraryList,
+);
+
+const main = h("main.main");
+// The assistant panel starts hidden; it opens from the title bar or when a
+// question about a selection begins, and stays as the user left it while
+// reading other papers.
+let assistantWanted = false;
+const assistantToggle = iconButton("panel", "论文助手", () => {
+  assistantWanted = document.body.classList.contains("no-assistant");
+  toggleAssistant(assistantWanted);
+});
+assistant.onShow = () => {
+  assistantWanted = true;
+  toggleAssistant(true);
+};
+const sidebarToggle = iconButton("sidebar", "侧边栏", () => document.body.classList.toggle("no-sidebar"));
+const titlebar = h(
+  "header.titlebar",
+  h("div.tb-left", sidebarToggle),
+  h("div.tb-center"),
+  h("div.tb-right", tasksBtn, assistantToggle, iconButton("settings", "设置", () => void openSettings())),
+);
+
+// The assistant panel's width follows a drag handle on its left edge.
+const resizer = h("div.resizer", { title: "拖动调整宽度" });
+const savedWidth = Number(localStorage.getItem("askWidth"));
+if (savedWidth >= 300 && savedWidth <= 900) assistant.el.style.width = `${savedWidth}px`;
+resizer.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  resizer.setPointerCapture(e.pointerId);
+  const startX = e.clientX;
+  const startW = assistant.el.getBoundingClientRect().width;
+  document.body.classList.add("resizing");
+  const move = (ev: PointerEvent) => {
+    const w = Math.max(300, Math.min(900, startW + (startX - ev.clientX), window.innerWidth - 560));
+    assistant.el.style.width = `${w}px`;
+  };
+  const up = () => {
+    resizer.removeEventListener("pointermove", move);
+    document.body.classList.remove("resizing");
+    localStorage.setItem("askWidth", String(Math.round(assistant.el.getBoundingClientRect().width)));
+  };
+  resizer.addEventListener("pointermove", move);
+  resizer.addEventListener("pointerup", up, { once: true });
+});
+
+const app = document.getElementById("app")!;
+app.append(titlebar, h("div.body", sidebar, main, resizer, assistant.el));
+
+function toggleAssistant(show?: boolean) {
+  const hidden = show === undefined ? !document.body.classList.contains("no-assistant") : !show;
+  document.body.classList.toggle("no-assistant", hidden);
+  assistantToggle.classList.toggle("active", !hidden);
+}
+
+// ---------------------------------------------------------------- library
+
+function renderLibrary() {
+  const q = filter.value.trim().toLowerCase();
+  const list = papers.value.filter(
+    (p) =>
+      (!starredOnly || p.starred) &&
+      (!q || p.title.toLowerCase().includes(q) || p.authors.join(" ").toLowerCase().includes(q) || (p.arxivId ?? "").includes(q)),
+  );
+  const current = openPaperId.value;
+  const active = new Set(tasks.value.filter((t) => ["queued", "preparing", "running"].includes(t.status)).map((t) => t.paperId));
+  clear(
+    libraryList,
+    list.length === 0 ? h("div.lib-empty", papers.value.length ? "没有匹配的论文" : "文献库为空。在“发现论文”中搜索，或把 PDF 拖进窗口。") : null,
+    list.map((p) =>
+      h(
+        "div.lib-item",
+        {
+          class: p.id === current ? "active" : "",
+          onclick: () => openPaperId.set(p.id),
+          oncontextmenu: (e: MouseEvent) => {
+            e.preventDefault();
+            libraryMenu(e.currentTarget as HTMLElement, p);
+          },
+        },
+        h("div.lib-title", p.starred ? h("span.star", "★ ") : null, p.title),
+        h(
+          "div.lib-meta",
+          h("span", shortAuthors(p.authors, 2) || (p.arxivId ? "" : "本地 PDF")),
+          active.has(p.id)
+            ? h("span.tag.busy", "翻译中")
+            : p.translations.length
+              ? h("span.tag.done", p.translations.map((t) => languageNames[t.language]?.slice(0, 2) ?? t.language).join(" "))
+              : null,
+        ),
+      ),
+    ),
+  );
+}
+
+function libraryMenu(anchor: HTMLElement, p: LibraryPaper) {
+  popupMenu(anchor, [
+    ["book", "打开", () => openPaperId.set(p.id)],
+    ["star", p.starred ? "取消星标" : "加星标", () => void run(async () => upsertPaper(await LibraryService.setStarred(p.id, !p.starred)))],
+    ["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))],
+    ...(p.absUrl ? [["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)] as [string, string, () => void]] : []),
+    ["trash", "删除", () => void run(() => LibraryService.delete(p.id))],
+  ]);
+}
+
+async function importPDFs(paths?: string[]) {
+  const added = await run(() => (paths ? LibraryService.importPaths(paths) : LibraryService.import()));
+  if (!added?.length) return;
+  for (const p of added) upsertPaper(p);
+  toast(`已导入 ${added.length} 篇`, "success");
+  openPaperId.set(added[0]!.id);
+}
+
+onFileDrop(({ paths }) => {
+  const pdfs = paths.filter((p) => p.toLowerCase().endsWith(".pdf"));
+  if (pdfs.length) void importPDFs(pdfs);
+});
+
+// ------------------------------------------------------------------ tasks
+
+const statusText: Record<string, string> = {
+  queued: "排队中",
+  preparing: "准备中",
+  running: "翻译中",
+  completed: "已完成",
+  review: "完成（需检查）",
+  failed: "失败",
+  cancelled: "已取消",
+  interrupted: "已中断",
+};
+
+function renderTasksBadge() {
+  const n = tasks.value.filter((t) => ["queued", "preparing", "running"].includes(t.status)).length;
+  tasksBtn.querySelector(".badge-dot")?.remove();
+  if (n) tasksBtn.appendChild(h("span.badge-dot", String(n)));
+}
+
+let tasksPopover: HTMLElement | null = null;
+
+function showTasks(anchor: HTMLElement) {
+  if (tasksPopover) {
+    tasksPopover.remove();
+    tasksPopover = null;
+    return;
+  }
+  const pop = h("div.tasks-popover");
+  tasksPopover = pop;
+  const render = () => {
+    clear(
+      pop,
+      h("div.tasks-head", h("strong", "翻译任务"), h("button.link", { onclick: () => void run(async () => {
+        await TranslatorService.clearFinished();
+        tasks.set(await TranslatorService.tasks());
+      }) }, "清除已结束")),
+      tasks.value.length === 0 ? h("p.muted.pad", "暂无任务。打开论文后点击“翻译”。") : null,
+      tasks.value.map((t) => taskRow(t)),
+    );
+  };
+  const off = tasks.on(render);
+  render();
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = `${r.bottom + 6}px`;
+  pop.style.right = `${window.innerWidth - r.right}px`;
+  const onDown = (e: MouseEvent) => {
+    if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
+      pop.remove();
+      tasksPopover = null;
+      off();
+      document.removeEventListener("mousedown", onDown, true);
+    }
+  };
+  document.addEventListener("mousedown", onDown, true);
+}
+
+function taskRow(t: Task) {
+  const active = ["queued", "preparing", "running"].includes(t.status);
+  return h(
+    "div.task-row",
+    { class: t.status },
+    h("div.task-title", { onclick: () => paperById(t.paperId) && openPaperId.set(t.paperId) }, t.title),
+    h("div.task-msg", `${statusText[t.status] ?? t.status} · ${t.message}`),
+    active ? h("div.bar", { class: t.percent < 0 ? "indeterminate" : "" }, h("div.fill", { style: { width: `${t.percent < 0 ? 100 : t.percent}%` } })) : null,
+    h(
+      "div.task-foot",
+      h("span.muted.small", `${languageNames[t.target] ?? t.target}${t.model ? " · " + t.model : ""} · ${relTime(t.updatedAt)}`),
+      h(
+        "div",
+        active ? h("button.link", { onclick: () => void run(() => TranslatorService.cancel(t.id)) }, "取消") : null,
+        ["failed", "cancelled", "interrupted"].includes(t.status) ? h("button.link", { onclick: () => void run(() => TranslatorService.retry(t.id)) }, "重试") : null,
+        t.status === "review" ? h("button.link", { title: "只翻译缺少的段落", onclick: () => void run(() => TranslatorService.retry(t.id)) }, "补译") : null,
+        !active ? h("button.link", { onclick: () => void run(async () => {
+          await TranslatorService.remove(t.id);
+          tasks.set(tasks.value.filter((x) => x.id !== t.id));
+        }) }, "移除") : null,
+      ),
+    ),
+  );
+}
+
+// ------------------------------------------------------------- navigation
+
+async function showView(id: string | null) {
+  discoverNav.classList.toggle("active", !id);
+  const p = paperById(id);
+  if (!id || !p) {
+    await reader.close();
+    clear(main, discover.el);
+    await assistant.setPaper(null);
+    toggleAssistant(false);
+    discover.focus();
+  } else {
+    clear(main, reader.el);
+    toggleAssistant(assistantWanted);
+    void assistant.setPaper(p.id);
+    await reader.open(p);
+  }
+  renderLibrary();
+}
+
+openPaperId.on((id) => void showView(id));
+papers.on(() => renderLibrary());
+tasks.on(() => {
+  renderTasksBadge();
+  renderLibrary();
+});
+
+events.taskChanged.on((t) => {
+  const prev = tasks.value.find((x) => x.id === t.id);
+  upsertTask(t);
+  if (prev && prev.status !== t.status) {
+    if (t.status === "failed") toast(`翻译失败：${t.message}`, "error", 8000);
+  }
+});
+// Settings: ⌘, from the app menu, and Ctrl+, in the window.
+events.settingsOpen.on(() => void openSettings());
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === ",") {
+    e.preventDefault();
+    void openSettings();
+  }
+});
+
+events.paperChanged.on((p) => {
+  upsertPaper(p);
+  void reader.refresh(p);
+});
+events.paperRemoved.on((id) => {
+  papers.set(papers.value.filter((p) => p.id !== id));
+  if (openPaperId.value === id) openPaperId.set(null);
+});
+
+// ------------------------------------------------------------------- boot
+
+(async () => {
+  const [s, list, ts] = await Promise.all([SettingsService.get(), LibraryService.list(), TranslatorService.tasks()]);
+  settings.set(s);
+  papers.set(list);
+  tasks.set(ts);
+  await showView(null);
+  if (!s.providers.length) {
+    toast("欢迎使用 InfiArxiv！请先在设置中添加模型服务。", "info", 6000);
+    void openSettings("providers");
+  }
+})();

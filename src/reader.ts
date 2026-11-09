@@ -1,0 +1,509 @@
+// The reader: a paper's original and translation, side by side if wanted,
+// with a toolbar for selected text.
+import { AssistantPanel, quickActions } from "./ask";
+import { LibraryService, TranslatorService, type LibraryPaper, type Translation } from "./mygo";
+import { Overlay, TranslationDoc, extractLayout } from "./overlay";
+import { exportPDF, toBase64 } from "./pdfexport";
+import { PdfView, type SelectionInfo } from "./pdfview";
+import { fontURL, languageNames, paperById, paperURL, settings, tasks } from "./state";
+import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast } from "./ui";
+import { LAYOUT_VERSION } from "./layout";
+
+type Mode = "original" | "translated" | "split";
+
+
+export class Reader {
+  readonly el: HTMLElement;
+  private toolbar: HTMLElement;
+  private stage: HTMLElement;
+  private left = new PdfView();
+  private right = new PdfView();
+  /** The translations over each view. */
+  private ovLeft = new Overlay((n) => this.left.pageDiv(n));
+  private ovRight = new Overlay((n) => this.right.pageDiv(n));
+  private doc: TranslationDoc | null = null;
+  private docKey = "";
+  private popover: HTMLElement;
+  private paper: LibraryPaper | null = null;
+  private mode: Mode = "original";
+  private loaded = { left: "", right: "" };
+  private pageLabel = h("span.page-label", "–");
+  private scaleLabel = h("span.scale-label", "100%");
+  private openSettings: () => void;
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** In split view, the view the user scrolls; the other follows it. */
+  private driver: PdfView | null = null;
+  private syncFrame = 0;
+  private extracting = false;
+  private exporting = false;
+
+  constructor(private assistant: AssistantPanel, openSettings: () => void) {
+    this.openSettings = openSettings;
+    this.toolbar = h("div.reader-toolbar");
+    this.stage = h("div.reader-stage");
+    this.popover = h("div.sel-popover", { hidden: true });
+    this.el = h("section.reader", this.toolbar, this.stage, this.popover);
+
+    for (const [view, overlay] of [[this.left, this.ovLeft], [this.right, this.ovRight]] as const) {
+      view.onPage = (page, total) => {
+        if (view === this.primary) {
+          this.pageLabel.textContent = `${page} / ${total}`;
+          this.assistant.currentPage = page;
+        }
+        // Remember where the reader is, to reopen the paper there.
+        if (view === this.left && this.paper) {
+          const id = this.paper.id;
+          clearTimeout(this.saveTimer);
+          this.saveTimer = setTimeout(() => {
+            this.paper && (this.paper.lastPage = page);
+            void LibraryService.opened(id, page);
+          }, 1500);
+        }
+      };
+      view.onScale = (s) => {
+        if (view === this.primary) this.scaleLabel.textContent = `${Math.round(s * 100)}%`;
+      };
+      view.onPageRendered = (page, div) => overlay.attach(page, div);
+      view.onUserInput = () => (this.driver = view);
+      // Only the view the user drives moves the other, once per frame:
+      // writing the scroll position of the view being scrolled would
+      // fight its momentum scrolling.
+      view.el.addEventListener("scroll", () => {
+        if (this.mode !== "split" || this.driver !== view || this.syncFrame) return;
+        this.syncFrame = requestAnimationFrame(() => {
+          this.syncFrame = 0;
+          const other = view === this.left ? this.right : this.left;
+          other.position = view.position;
+        });
+      }, { passive: true });
+      view.el.addEventListener("mouseup", () => setTimeout(() => this.onSelect(view), 0));
+    }
+    document.addEventListener("mousedown", (e) => {
+      if (!this.popover.contains(e.target as Node)) this.popover.hidden = true;
+    });
+    this.stage.addEventListener("scroll", () => (this.popover.hidden = true), true);
+    document.addEventListener("keydown", (e) => {
+      if (!this.paper || !this.el.isConnected) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && (e.key === "=" || e.key === "+")) (e.preventDefault(), this.zoom(1.15));
+      else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / 1.15));
+      else if (mod && e.key === "0") (e.preventDefault(), this.fit());
+    });
+    // Holding ⌥ shows the original under the translation.
+    const peek = (on: boolean) => document.body.classList.toggle("peek-original", on);
+    document.addEventListener("keydown", (e) => e.key === "Alt" && peek(true));
+    document.addEventListener("keyup", (e) => e.key === "Alt" && peek(false));
+    window.addEventListener("blur", () => peek(false));
+    tasks.on(() => this.renderToolbar());
+  }
+
+  private get primary(): PdfView {
+    return this.left;
+  }
+
+  private translation(p = this.paper): Translation | undefined {
+    if (!p?.translations.length) return undefined;
+    const target = settings.value?.translation.targetLanguage;
+    return p.translations.find((t) => t.language === target) ?? p.translations[p.translations.length - 1];
+  }
+
+  async open(p: LibraryPaper) {
+    const switching = this.paper?.id !== p.id;
+    this.paper = p;
+    if (switching) {
+      this.loaded = { left: "", right: "" };
+      this.mode = "original";
+      this.setDoc(null);
+      await this.left.close();
+      await this.right.close();
+      void LibraryService.opened(p.id, 0);
+    }
+    this.renderToolbar();
+    await this.layout();
+  }
+
+  /** refresh is called when the paper changed, e.g. a translation finished. */
+  async refresh(p: LibraryPaper) {
+    if (this.paper?.id !== p.id) return;
+    const before = this.translation();
+    this.paper = p;
+    const after = this.translation();
+    if (after && (!before || before.createdAt !== after.createdAt)) {
+      // A new translation appears as it starts, and fills in.
+      this.loaded.right = "";
+      this.docKey = "";
+      if (this.mode === "original") this.mode = "split";
+    } else if (after && before?.partial && !after.partial) {
+      toast(after.review ? `翻译完成：${after.message}` : "翻译完成", after.review ? "info" : "success");
+    }
+    this.renderToolbar();
+    await this.layout();
+  }
+
+  private setDoc(doc: TranslationDoc | null) {
+    this.doc?.dispose();
+    this.doc = doc;
+    this.ovLeft.setDoc(doc);
+    this.ovRight.setDoc(doc);
+  }
+
+  /** ensureDoc loads the translation of the open paper. */
+  private async ensureDoc(tr: Translation | undefined) {
+    const p = this.paper;
+    if (!p || !tr) {
+      if (this.doc) this.setDoc(null);
+      this.docKey = "";
+      return;
+    }
+    const key = `${p.id}\n${tr!.language}`;
+    if (this.docKey === key && this.doc) return;
+    this.docKey = key;
+    try {
+      const doc = await TranslationDoc.load(p.id, tr!.language);
+      if (this.docKey === key) this.setDoc(doc);
+      else doc.dispose();
+    } catch (err) {
+      this.docKey = "";
+      toast(errorMessage(err), "error", 6000);
+    }
+  }
+
+  private async layout() {
+    const p = this.paper;
+    if (!p) return;
+    const tr = this.translation();
+    if ((this.mode === "translated" || this.mode === "split") && !tr) this.mode = "original";
+    // The left view shows the original, under the translation in
+    // "translated"; the right one the translated original in "split".
+    const showRight = this.mode === "split";
+    clear(this.stage, this.left.el, showRight ? this.right.el : null);
+    this.stage.classList.toggle("split", this.mode === "split");
+    this.assistant.currentView = this.mode === "translated" ? "translated" : "original";
+    this.driver = null;
+
+    await this.ensureDoc(tr);
+    this.ovLeft.setVisible(!!tr && this.mode === "translated");
+    this.ovRight.setVisible(!!tr && this.mode === "split");
+
+    if (this.loaded.left !== p.file) {
+      this.loaded.left = p.file;
+      await this.load(this.left, p, p.file, "original");
+    }
+    if (showRight && this.loaded.right !== p.file) {
+      this.loaded.right = p.file;
+      await this.load(this.right, p, p.file, "");
+    }
+    if (this.mode === "split") requestAnimationFrame(() => (this.right.position = this.left.position));
+    const v = this.primary;
+    this.pageLabel.textContent = v.pages ? `${v.page} / ${v.pages}` : "–";
+    this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
+  }
+
+  private async load(view: PdfView, p: LibraryPaper, file: string, textKind: string) {
+    try {
+      await view.load(paperURL(p.id, file), view === this.left ? p.lastPage ?? 1 : 1);
+    } catch (err) {
+      toast(`打开 PDF 失败：${errorMessage(err)}`, "error", 6000);
+      return;
+    }
+    // Keep the page texts for the assistant's context.
+    if (textKind && !(await LibraryService.hasText(p.id, textKind).catch(() => true))) {
+      const pages = await view.extractText().catch(() => []);
+      if (pages.length && this.paper?.id === p.id) await LibraryService.saveText(p.id, textKind, pages).catch(() => {});
+    }
+  }
+
+  private setMode(m: Mode) {
+    if (this.mode === m) return;
+    const page = this.primary.page;
+    this.mode = m;
+    this.renderToolbar();
+    void this.layout().then(() => (this.primary.page = page));
+  }
+
+  private zoom(f: number) {
+    this.left.zoom(f);
+    this.right.zoom(f);
+  }
+  private fit() {
+    this.left.fitWidth();
+    this.right.fitWidth();
+  }
+
+  private activeTask() {
+    return tasks.value.find(
+      (t) => t.paperId === this.paper?.id && ["queued", "preparing", "running"].includes(t.status),
+    );
+  }
+
+  private renderToolbar() {
+    const p = this.paper;
+    if (!p) return clear(this.toolbar);
+    const tr = this.translation(p);
+    const task = this.activeTask();
+    const seg = (m: Mode, label: string, ic: string, enabled = true, title = "") =>
+      h("button.seg", { class: this.mode === m ? "active" : "", disabled: !enabled, title, onclick: () => this.setMode(m) }, icon(ic, 14), label);
+    const target = settings.value?.translation.targetLanguage ?? "zh-Hans";
+
+    let translateArea: HTMLElement;
+    if (task) {
+      translateArea = h(
+        "div.task-pill",
+        { title: task.message },
+        h("div.task-pill-bar", { style: { width: `${Math.max(task.percent, 0)}%` } }),
+        h("span.spinner"),
+        h("span.task-pill-text", task.message || "翻译中"),
+        iconButton("x", "取消翻译", () => void run(() => TranslatorService.cancel(task.id))),
+      );
+    } else if (!tr) {
+      translateArea = h("button.primary", { onclick: () => void this.translate() }, icon("languages", 15), `翻译为${languageNames[target] ?? target}`);
+    } else if (tr.partial) {
+      translateArea = h("button", { onclick: () => void this.translate(false, true) }, icon("refresh", 14), "继续翻译");
+    } else {
+      translateArea = h(
+        "div.row-tight",
+        tr.review ? h("span.muted.small", { title: tr.message }, "⚠ 部分段落未翻译") : null,
+        tr.review ? h("button", { title: `${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), "补译") : null,
+        h("button", { title: "导出译文 PDF 或对照版 PDF", onclick: (e: MouseEvent) => this.exportMenu(e) }, icon("download", 14), "导出 PDF"),
+      );
+    }
+
+    const peekHint = "按住 ⌥ 键可临时查看原文";
+    clear(
+      this.toolbar,
+      h(
+        "div.reader-title",
+        h("div.title-text", { title: p.title }, p.title),
+        h("div.title-sub", [p.arxivId ? `arXiv:${p.arxivId}${p.version ?? ""}` : "本地 PDF", shortAuthors(p.authors)].filter(Boolean).join(" · ")),
+      ),
+      h(
+        "div.segmented",
+        seg("original", "原文", "file"),
+        seg("translated", "译文", "languages", !!tr, peekHint),
+        seg("split", "并排", "columns", !!tr),
+      ),
+      h(
+        "div.zoom",
+        iconButton("minus", "缩小 (⌘-)", () => this.zoom(1 / 1.15)),
+        this.scaleLabel,
+        iconButton("plus", "放大 (⌘+)", () => this.zoom(1.15)),
+        iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
+        this.pageLabel,
+      ),
+      h("div.spacer"),
+      translateArea,
+      iconButton("more", "更多", (e) => this.moreMenu(e)),
+    );
+  }
+
+  private moreMenu(e: MouseEvent) {
+    const p = this.paper!;
+    const tr = this.translation(p);
+    const items: [string, string, () => void][] = [];
+    if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
+    items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
+    if (tr) {
+      if (!tr.partial) {
+        items.push(["download", "导出译文 PDF…", () => void this.exportPDF(false)]);
+        items.push(["download", "导出对照版 PDF…", () => void this.exportPDF(true)]);
+      }
+      if (tr.file) items.push(["folder", "显示译文 PDF", () => void run(() => LibraryService.reveal(p.id, tr.file!))]);
+      if (tr.bilingual) items.push(["folder", "显示对照版 PDF", () => void run(() => LibraryService.reveal(p.id, tr.bilingual!))]);
+      items.push(["refresh", "重新翻译", () => void this.translate(true)]);
+    }
+    items.push(["star", p.starred ? "取消星标" : "加星标", () => void run(() => LibraryService.setStarred(p.id, !p.starred))]);
+    items.push(["trash", "从文献库删除", () => void run(() => LibraryService.delete(p.id))]);
+    popupMenu(e.currentTarget as HTMLElement, items);
+  }
+
+  private exportMenu(e: MouseEvent) {
+    popupMenu(e.currentTarget as HTMLElement, [
+      ["file", "译文 PDF（保留版式）", () => void this.exportPDF(false)],
+      ["book", "对照版 PDF（原文页、译文页交替）", () => void this.exportPDF(true)],
+    ]);
+  }
+
+  /** exportPDF writes the translation into a copy of the original PDF,
+   * keeps it with the paper, and offers to save it elsewhere. */
+  private async exportPDF(bilingual: boolean) {
+    const p = this.paper;
+    const tr = this.translation();
+    if (!p || !tr || tr.partial || this.exporting) return;
+    this.exporting = true;
+    const note = toast("正在生成 PDF…", "info", 60000);
+    try {
+      await this.ensureDoc(tr);
+      if (this.loaded.left !== p.file || !this.left.document) {
+        this.loaded.left = p.file;
+        await this.load(this.left, p, p.file, "original");
+      }
+      const pdf = this.left.document;
+      const doc = this.doc;
+      if (!pdf || !doc) throw new Error("译文尚未载入");
+      const pages = [];
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const vp = (await pdf.getPage(i)).getViewport({ scale: 1 });
+        pages.push({ transform: vp.transform, width: vp.width, height: vp.height });
+      }
+      const fonts = await TranslatorService.prepareFonts();
+      const bytes = async (url: string) => {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(`读取失败（HTTP ${r.status}）`);
+        return new Uint8Array(await r.arrayBuffer());
+      };
+      const [original, regular, bold] = await Promise.all([bytes(paperURL(p.id, p.file)), bytes(fontURL(fonts.regular)), bytes(fontURL(fonts.bold))]);
+      const out = await exportPDF({
+        original, pages, blocks: doc.blocks, items: doc.items, regular, bold, bilingual,
+        title: `${p.title}（${languageNames[tr.language] ?? tr.language}）`,
+      });
+      const paper = await TranslatorService.saveExport(p.id, tr.language, toBase64(out.translated), out.bilingual ? toBase64(out.bilingual) : "");
+      note();
+      const t = paper.translations.find((x) => x.language === tr.language);
+      const file = bilingual ? t?.bilingual : t?.file;
+      if (file) {
+        const suffix = bilingual ? "对照版" : languageNames[tr.language] ?? tr.language;
+        await LibraryService.saveAs(p.id, file, `${p.arxivId ? p.arxivId + " " : ""}${p.title}（${suffix}）`);
+      }
+    } catch (err) {
+      note();
+      toast(`导出 PDF 失败：${errorMessage(err)}`, "error", 8000);
+    } finally {
+      this.exporting = false;
+    }
+  }
+
+  /** translate queues a translation of the open paper; resume keeps the
+   * paragraphs an interrupted translation already has. */
+  private async translate(again = false, resume = false) {
+    const p = this.paper;
+    if (!p) return;
+    const s = settings.value;
+    if (!s?.translation.providerId || !s.translation.model) {
+      toast("请先设置翻译使用的服务和模型", "info");
+      this.openSettings();
+      return;
+    }
+    if (again && !(await confirmDialog("重新翻译", "将使用当前设置重新翻译整篇论文，并替换已有译文。", "重新翻译"))) return;
+    if (!(await this.ensureLayout(p))) return;
+    if (resume) {
+      const t = tasks.value.find((x) => x.paperId === p.id && ["failed", "cancelled", "interrupted", "review"].includes(x.status));
+      if (t) {
+        await run(() => TranslatorService.retry(t.id));
+        return;
+      }
+    }
+    const t = await run(() => TranslatorService.start(p.id));
+    if (t) toast("已加入翻译队列");
+  }
+
+  /** ensureLayout finds the paper's paragraphs, which are translated. */
+  private async ensureLayout(p: LibraryPaper): Promise<boolean> {
+    if (await TranslatorService.hasLayout(p.id).catch(() => false)) return true;
+    if (this.extracting) return false;
+    this.extracting = true;
+    try {
+      if (this.loaded.left !== p.file || !this.left.document) {
+        this.loaded.left = p.file;
+        await this.load(this.left, p, p.file, "original");
+      }
+      const doc = this.left.document;
+      if (!doc) return false;
+      const layout = await extractLayout(doc);
+      if (layout.version !== LAYOUT_VERSION) return false;
+      return (await run(() => TranslatorService.saveLayout(p.id, layout))) !== undefined;
+    } catch (err) {
+      toast(`无法分析 PDF 段落：${errorMessage(err)}`, "error", 6000);
+      return false;
+    } finally {
+      this.extracting = false;
+    }
+  }
+
+  private onSelect(view: PdfView) {
+    const info = view.selection();
+    if (!info || !this.paper) return;
+    this.showPopover(view, info);
+  }
+
+  private showPopover(view: PdfView, info: SelectionInfo) {
+    const kind = info.translated ? "translated" : "original";
+    const sel = { text: info.text, page: info.page, view: kind as "original" | "translated", before: info.before, after: info.after };
+    clear(
+      this.popover,
+      quickActions.map((a) =>
+        h("button", { onclick: () => ((this.popover.hidden = true), this.assistant.askAbout(sel, a.question)) }, icon(a.icon, 14), a.label),
+      ),
+      h("span.sep"),
+      h("button.primary-lite", { onclick: () => ((this.popover.hidden = true), this.assistant.askAbout(sel)) }, icon("message", 14), "提问…"),
+      iconButton("copy", "复制", () => {
+        void navigator.clipboard.writeText(info.text);
+        this.popover.hidden = true;
+      }),
+    );
+    this.popover.hidden = false;
+    const host = this.el.getBoundingClientRect();
+    const pw = this.popover.offsetWidth;
+    let x = info.rect.left + info.rect.width / 2 - pw / 2 - host.left;
+    x = Math.max(8, Math.min(x, host.width - pw - 8));
+    let y = info.rect.top - host.top - this.popover.offsetHeight - 8;
+    if (y < 48) y = info.rect.bottom - host.top + 8;
+    this.popover.style.left = `${x}px`;
+    this.popover.style.top = `${y}px`;
+  }
+
+  /** sync refreshes the open paper after a library change. */
+  sync() {
+    if (!this.paper) return;
+    const p = paperById(this.paper.id);
+    if (p) void this.refresh(p);
+  }
+
+  async close() {
+    this.paper = null;
+    this.setDoc(null);
+    this.docKey = "";
+    await this.left.close();
+    await this.right.close();
+    this.loaded = { left: "", right: "" };
+  }
+}
+
+export function popupMenu(anchor: HTMLElement, items: [string, string, () => void][]) {
+  const menu = h(
+    "div.menu",
+    items.map(([ic, label, fn]) => h("button", { onclick: () => (close(), fn()) }, icon(ic, 14), label)),
+  );
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("mousedown", onDown, true);
+  };
+  const onDown = (e: MouseEvent) => {
+    if (!menu.contains(e.target as Node)) close();
+  };
+  document.body.appendChild(menu);
+  const r = anchor.getBoundingClientRect();
+  menu.style.top = `${r.bottom + 4}px`;
+  menu.style.left = `${Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)}px`;
+  setTimeout(() => document.addEventListener("mousedown", onDown, true));
+}
+
+export function confirmDialog(title: string, message: string, okLabel = "确定"): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: boolean) => {
+      if (done) return;
+      done = true;
+      close();
+      resolve(v);
+    };
+    const close = modal(
+      title,
+      h(
+        "div.confirm",
+        h("p", message),
+        h("div.actions", h("button", { onclick: () => finish(false) }, "取消"), h("button.primary", { onclick: () => finish(true) }, okLabel)),
+      ),
+      { width: 460, onClose: () => finish(false) },
+    );
+  });
+}

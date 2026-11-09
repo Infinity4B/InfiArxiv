@@ -1,0 +1,308 @@
+// Package store keeps the app's settings, providers and API keys.
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"infiarxiv/internal/llm"
+)
+
+// Provider is a configured model service.
+type Provider struct {
+	ID      string     `json:"id"`
+	Name    string     `json:"name"`
+	Format  llm.Format `json:"format"`
+	BaseURL string     `json:"baseURL"`
+	// HasKey reports whether an API key is saved; the key itself never
+	// leaves the backend.
+	HasKey bool `json:"hasKey"`
+}
+
+// TranslationSettings choose the model and options of translation.
+type TranslationSettings struct {
+	ProviderID     string `json:"providerId"`
+	Model          string `json:"model"`
+	ThinkingMode   string `json:"thinkingMode"`
+	SourceLanguage string `json:"sourceLanguage"`
+	TargetLanguage string `json:"targetLanguage"`
+	// BatchChars caps the source characters of one request, and
+	// Concurrency how many run at once.
+	BatchChars  int `json:"batchChars"`
+	Concurrency int `json:"concurrency"`
+	// References also translates the bibliography.
+	References bool `json:"references"`
+	// CustomPrompt is added to the translation instructions, e.g. a
+	// glossary.
+	CustomPrompt string `json:"customPrompt"`
+}
+
+// AskSettings choose the model and context of selection questions.
+type AskSettings struct {
+	ProviderID string `json:"providerId"`
+	Model      string `json:"model"`
+	// AnswerLanguage is the language of answers; "" follows the question.
+	AnswerLanguage string `json:"answerLanguage"`
+	MaxTokens      int    `json:"maxTokens"`
+	// ContextChars caps how much of the paper's text goes with a question.
+	ContextChars int `json:"contextChars"`
+	// CustomPrompt is appended to the system prompt.
+	CustomPrompt string `json:"customPrompt"`
+}
+
+// Settings are everything the user configures.
+type Settings struct {
+	Providers   []Provider          `json:"providers"`
+	Translation TranslationSettings `json:"translation"`
+	Ask         AskSettings         `json:"ask"`
+}
+
+// KeyStore keeps API keys out of the settings file.
+type KeyStore interface {
+	Get(name string) (string, error)
+	Set(name, value string) error
+	Delete(name string) error
+}
+
+// Store reads and writes settings.
+type Store struct {
+	path string
+	keys KeyStore
+
+	mu       sync.Mutex
+	settings Settings
+}
+
+func defaults() Settings {
+	return Settings{
+		Providers: []Provider{},
+		Translation: TranslationSettings{
+			BatchChars:     6000,
+			Concurrency:    4,
+			ThinkingMode:   "auto",
+			SourceLanguage: "auto",
+			TargetLanguage: "zh-Hans",
+		},
+		Ask: AskSettings{MaxTokens: 4096, ContextChars: 60000},
+	}
+}
+
+// Open loads settings from path, creating defaults when absent.
+func Open(path string, keys KeyStore) (*Store, error) {
+	s := &Store{path: path, keys: keys, settings: defaults()}
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return nil, err
+	default:
+		if err := json.Unmarshal(data, &s.settings); err != nil {
+			return nil, fmt.Errorf("设置文件无法读取：%w", err)
+		}
+	}
+	s.normalize()
+	return s, nil
+}
+
+func (s *Store) normalize() {
+	d := defaults()
+	st := &s.settings
+	if st.Providers == nil {
+		st.Providers = []Provider{}
+	}
+	if st.Translation.ThinkingMode == "" {
+		st.Translation.ThinkingMode = d.Translation.ThinkingMode
+	}
+	if st.Translation.SourceLanguage == "" {
+		st.Translation.SourceLanguage = d.Translation.SourceLanguage
+	}
+	if st.Translation.TargetLanguage == "" {
+		st.Translation.TargetLanguage = d.Translation.TargetLanguage
+	}
+	if st.Translation.BatchChars <= 0 {
+		st.Translation.BatchChars = d.Translation.BatchChars
+	}
+	st.Translation.BatchChars = min(max(st.Translation.BatchChars, 1000), 30000)
+	if st.Translation.Concurrency <= 0 {
+		st.Translation.Concurrency = d.Translation.Concurrency
+	}
+	st.Translation.Concurrency = min(st.Translation.Concurrency, 16)
+	if st.Ask.MaxTokens <= 0 {
+		st.Ask.MaxTokens = d.Ask.MaxTokens
+	}
+	if st.Ask.ContextChars <= 0 {
+		st.Ask.ContextChars = d.Ask.ContextChars
+	}
+}
+
+func keyName(providerID string) string { return "provider-key:" + providerID }
+
+// Get returns the settings. It does not touch the key store, which may ask
+// the user for permission: HasKey is recorded when a key is saved.
+func (s *Store) Get() Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.settings
+	out.Providers = append([]Provider(nil), s.settings.Providers...)
+	return out
+}
+
+func (s *Store) save() error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s.settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// SaveProvider adds or updates a provider. A non-empty key replaces the
+// saved one; clearKey removes it.
+func (s *Store) SaveProvider(p Provider, key string, clearKey bool) (Provider, error) {
+	p.Name = strings.TrimSpace(p.Name)
+	p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+	if p.Name == "" {
+		return Provider{}, errors.New("请填写服务名称")
+	}
+	if p.Format != llm.FormatOpenAI && p.Format != llm.FormatAnthropic {
+		return Provider{}, errors.New("API 格式只能是 OpenAI 或 Anthropic")
+	}
+	if err := llm.ValidateBaseURL(p.BaseURL); err != nil {
+		return Provider{}, err
+	}
+	s.mu.Lock()
+	var old *Provider
+	for i := range s.settings.Providers {
+		if s.settings.Providers[i].ID == p.ID {
+			old = &s.settings.Providers[i]
+		}
+	}
+	s.mu.Unlock()
+	if p.ID != "" && old == nil {
+		return Provider{}, errors.New("服务不存在")
+	}
+	if p.ID == "" {
+		p.ID = newID()
+	}
+	p.HasKey = old != nil && old.HasKey
+	// The key store may ask the user; keep the settings unlocked meanwhile.
+	key = strings.TrimSpace(key)
+	switch {
+	case key != "":
+		if err := s.keys.Set(keyName(p.ID), key); err != nil {
+			return Provider{}, fmt.Errorf("API Key 保存失败：%w", err)
+		}
+		p.HasKey = true
+	case clearKey:
+		_ = s.keys.Delete(keyName(p.ID))
+		p.HasKey = false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	replaced := false
+	for i := range s.settings.Providers {
+		if s.settings.Providers[i].ID == p.ID {
+			s.settings.Providers[i] = p
+			replaced = true
+		}
+	}
+	if !replaced {
+		s.settings.Providers = append(s.settings.Providers, p)
+	}
+	// The first provider becomes the default of both features.
+	if s.settings.Translation.ProviderID == "" {
+		s.settings.Translation.ProviderID = p.ID
+	}
+	if s.settings.Ask.ProviderID == "" {
+		s.settings.Ask.ProviderID = p.ID
+	}
+	if err := s.save(); err != nil {
+		return Provider{}, err
+	}
+	return p, nil
+}
+
+// DeleteProvider removes a provider and its key.
+func (s *Store) DeleteProvider(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.settings.Providers[:0]
+	for _, p := range s.settings.Providers {
+		if p.ID != id {
+			out = append(out, p)
+		}
+	}
+	s.settings.Providers = out
+	if s.settings.Translation.ProviderID == id {
+		s.settings.Translation.ProviderID = ""
+	}
+	if s.settings.Ask.ProviderID == id {
+		s.settings.Ask.ProviderID = ""
+	}
+	if err := s.save(); err != nil {
+		return err
+	}
+	go func() { _ = s.keys.Delete(keyName(id)) }()
+	return nil
+}
+
+// SaveTranslation replaces the translation settings.
+func (s *Store) SaveTranslation(t TranslationSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings.Translation = t
+	s.normalize()
+	return s.save()
+}
+
+// SaveAsk replaces the question settings.
+func (s *Store) SaveAsk(a AskSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a.ContextChars = min(max(a.ContextChars, 4000), 400000)
+	a.MaxTokens = min(max(a.MaxTokens, 256), 64000)
+	s.settings.Ask = a
+	s.normalize()
+	return s.save()
+}
+
+// Endpoint resolves a provider ID to an endpoint with its key.
+func (s *Store) Endpoint(providerID string) (llm.Endpoint, Provider, error) {
+	s.mu.Lock()
+	var p *Provider
+	for i := range s.settings.Providers {
+		if s.settings.Providers[i].ID == providerID {
+			cp := s.settings.Providers[i]
+			p = &cp
+		}
+	}
+	s.mu.Unlock()
+	if p == nil {
+		return llm.Endpoint{}, Provider{}, errors.New("尚未选择模型服务，请先在设置中配置")
+	}
+	key, err := s.keys.Get(keyName(p.ID))
+	if err != nil {
+		key = ""
+	}
+	return llm.Endpoint{Format: p.Format, BaseURL: p.BaseURL, APIKey: key}, *p, nil
+}

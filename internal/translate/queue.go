@@ -1,0 +1,460 @@
+// Package translate queues translations of papers and runs them one at a
+// time.
+package translate
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"infiarxiv/internal/engine"
+	"infiarxiv/internal/library"
+	"infiarxiv/internal/llm"
+	"infiarxiv/internal/store"
+)
+
+// Status is where a task is.
+type Status string
+
+const (
+	StatusQueued      Status = "queued"
+	StatusPreparing   Status = "preparing"
+	StatusRunning     Status = "running"
+	StatusCompleted   Status = "completed"
+	StatusReview      Status = "review"
+	StatusFailed      Status = "failed"
+	StatusCancelled   Status = "cancelled"
+	StatusInterrupted Status = "interrupted"
+)
+
+func (s Status) active() bool {
+	return s == StatusQueued || s == StatusPreparing || s == StatusRunning
+}
+
+// Task is one translation of one paper.
+type Task struct {
+	ID      string `json:"id"`
+	PaperID string `json:"paperId"`
+	Title   string `json:"title"`
+	Source  string `json:"source"`
+	Target  string `json:"target"`
+	Status  Status `json:"status"`
+	Message string `json:"message"`
+	// Percent is -1 when progress is unknown.
+	Percent   int       `json:"percent"`
+	Model     string    `json:"model"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+
+	// resume keeps what an earlier run of the task translated.
+	resume bool
+}
+
+// Queue runs translation tasks.
+type Queue struct {
+	path     string
+	settings *store.Store
+	lib      *library.Library
+	// OnChange is called with a copy of a task whenever it changes.
+	OnChange func(Task)
+	// OnPaper is called when a paper gets a new translation.
+	OnPaper func(library.Paper)
+	// OnSegments is called with translated paragraphs as they arrive.
+	OnSegments func(paperID, language string, segs []engine.Segment)
+
+	mu      sync.Mutex
+	tasks   []*Task
+	cancel  map[string]context.CancelFunc
+	wake    chan struct{}
+	started bool
+}
+
+// NewQueue loads the tasks saved at path. Tasks that were running when the
+// app quit become interrupted.
+func NewQueue(path string, st *store.Store, lib *library.Library) (*Queue, error) {
+	q := &Queue{path: path, settings: st, lib: lib,
+		cancel: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1)}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		_ = json.Unmarshal(data, &q.tasks)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	for _, t := range q.tasks {
+		if t.Status.active() {
+			t.Status, t.Message, t.Percent = StatusInterrupted, "应用已退出，点击重试继续", -1
+		}
+	}
+	return q, nil
+}
+
+// Start runs the worker.
+func (q *Queue) Start() {
+	q.mu.Lock()
+	if q.started {
+		q.mu.Unlock()
+		return
+	}
+	q.started = true
+	q.mu.Unlock()
+	go q.worker()
+}
+
+func (q *Queue) persistLocked() {
+	data, err := json.MarshalIndent(q.tasks, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := q.path + ".tmp"
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		_ = os.Rename(tmp, q.path)
+	}
+}
+
+func (q *Queue) changed(t *Task, persist bool) {
+	q.mu.Lock()
+	t.UpdatedAt = time.Now()
+	cp := *t
+	if persist {
+		q.persistLocked()
+	}
+	q.mu.Unlock()
+	if q.OnChange != nil {
+		q.OnChange(cp)
+	}
+}
+
+// List returns the tasks, newest first.
+func (q *Queue) List() []Task {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]Task, 0, len(q.tasks))
+	for i := len(q.tasks) - 1; i >= 0; i-- {
+		out = append(out, *q.tasks[i])
+	}
+	return out
+}
+
+func newID() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// Add queues a translation of a paper with the current settings.
+func (q *Queue) Add(paperID string) (Task, error) {
+	p, err := q.lib.Get(paperID)
+	if err != nil {
+		return Task{}, err
+	}
+	s := q.settings.Get().Translation
+	if s.ProviderID == "" || s.Model == "" {
+		return Task{}, errors.New("尚未设置翻译模型，请先在设置中选择服务和模型")
+	}
+	if !engine.LoadLayout(q.lib.Dir(paperID)).Current() {
+		return Task{}, errors.New("还没有这篇论文的段落数据，请在阅读器中打开后再翻译")
+	}
+	q.mu.Lock()
+	for _, t := range q.tasks {
+		if t.PaperID == paperID && t.Target == s.TargetLanguage && t.Status.active() {
+			q.mu.Unlock()
+			return Task{}, errors.New("这篇论文的同语言翻译已在队列中")
+		}
+	}
+	t := &Task{
+		ID: newID(), PaperID: paperID, Title: p.Title,
+		Source: s.SourceLanguage, Target: s.TargetLanguage,
+		Status: StatusQueued, Message: "等待翻译", Percent: -1,
+		CreatedAt: time.Now(),
+	}
+	q.tasks = append(q.tasks, t)
+	q.mu.Unlock()
+	q.changed(t, true)
+	q.poke()
+	return *t, nil
+}
+
+func (q *Queue) poke() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (q *Queue) find(id string) *Task {
+	for _, t := range q.tasks {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+// Cancel stops a running task or unqueues a waiting one.
+func (q *Queue) Cancel(id string) {
+	q.mu.Lock()
+	t := q.find(id)
+	if t == nil {
+		q.mu.Unlock()
+		return
+	}
+	if cancel, ok := q.cancel[id]; ok {
+		q.mu.Unlock()
+		cancel()
+		return
+	}
+	if t.Status == StatusQueued {
+		t.Status, t.Message = StatusCancelled, "已取消"
+	}
+	q.mu.Unlock()
+	q.changed(t, true)
+}
+
+// Retry queues a failed, cancelled or interrupted task again, or one that
+// left paragraphs untranslated: what it translated is kept.
+func (q *Queue) Retry(id string) error {
+	q.mu.Lock()
+	t := q.find(id)
+	if t == nil || !slices.Contains([]Status{StatusFailed, StatusCancelled, StatusInterrupted, StatusReview}, t.Status) {
+		q.mu.Unlock()
+		return nil
+	}
+	t.Status, t.Message, t.Percent = StatusQueued, "等待翻译", -1
+	t.resume = true
+	q.mu.Unlock()
+	q.changed(t, true)
+	q.poke()
+	return nil
+}
+
+// Remove deletes a finished task's record.
+func (q *Queue) Remove(id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for i, t := range q.tasks {
+		if t.ID == id {
+			if t.Status.active() {
+				return errors.New("请先取消正在处理的任务")
+			}
+			q.tasks = append(q.tasks[:i], q.tasks[i+1:]...)
+			q.persistLocked()
+			return nil
+		}
+	}
+	return nil
+}
+
+// ClearFinished deletes the records of every finished task.
+func (q *Queue) ClearFinished() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := q.tasks[:0]
+	for _, t := range q.tasks {
+		if t.Status.active() {
+			out = append(out, t)
+		}
+	}
+	q.tasks = out
+	q.persistLocked()
+}
+
+func (q *Queue) next() *Task {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, t := range q.tasks {
+		if t.Status == StatusQueued {
+			return t
+		}
+	}
+	return nil
+}
+
+func (q *Queue) worker() {
+	for {
+		t := q.next()
+		if t == nil {
+			<-q.wake
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		q.mu.Lock()
+		q.cancel[t.ID] = cancel
+		t.Status, t.Message, t.Percent = StatusPreparing, "准备翻译", -1
+		q.mu.Unlock()
+		q.changed(t, true)
+
+		err := q.execute(ctx, t)
+
+		q.mu.Lock()
+		delete(q.cancel, t.ID)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil || errors.Is(err, context.Canceled):
+			t.Status, t.Message = StatusCancelled, "已取消"
+		default:
+			t.Status, t.Message = StatusFailed, err.Error()
+		}
+		t.Percent = -1
+		q.mu.Unlock()
+		cancel()
+		q.changed(t, true)
+	}
+}
+
+func (q *Queue) execute(ctx context.Context, t *Task) error {
+	p, err := q.lib.Get(t.PaperID)
+	if err != nil {
+		return err
+	}
+	return q.translate(ctx, t, p)
+}
+
+// translate translates a paper's paragraphs.
+// The paper shows the translation from the start, filling in as segments
+// arrive; what was translated stays when the task fails or is cancelled.
+func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
+	dir := q.lib.Dir(t.PaperID)
+	layout := engine.LoadLayout(dir)
+	if layout == nil {
+		return errors.New("没有段落数据，请在阅读器中重新打开这篇论文后再翻译")
+	}
+	s := q.settings.Get().Translation
+	ep, prov, err := q.settings.Endpoint(s.ProviderID)
+	if err != nil {
+		return err
+	}
+	if s.Model == "" {
+		return errors.New("尚未设置翻译模型")
+	}
+	model := prov.Name + " · " + s.Model
+	q.mu.Lock()
+	t.Model = model
+	resume := t.resume
+	t.resume = false
+	q.mu.Unlock()
+
+	hash := layout.Hash()
+	res := engine.LoadResult(dir, t.Target)
+	if res == nil || !resume || res.LayoutHash != hash || res.Model != model {
+		res = &engine.Result{Language: t.Target, Model: model, LayoutHash: hash, Items: map[int]string{}}
+	}
+	res.Complete = false
+	save := func() {
+		_ = engine.SaveResult(dir, res)
+		_ = q.lib.SaveText(t.PaperID, "translated-"+t.Target, engine.PageTexts(layout, res))
+	}
+	save()
+	// PDFs exported from an earlier translation no longer match.
+	if old, err := q.lib.Get(t.PaperID); err == nil {
+		if prev := old.TranslationFor(t.Target); prev != nil {
+			for _, f := range []string{prev.File, prev.Bilingual} {
+				if f != "" && f != old.File {
+					_ = os.Remove(filepath.Join(dir, filepath.Base(f)))
+				}
+			}
+		}
+	}
+	tr := library.Translation{Language: t.Target, Partial: true,
+		Message: "翻译中", Model: model, CreatedAt: time.Now()}
+	paper, err := q.lib.SetTranslation(t.PaperID, tr)
+	if err != nil {
+		return err
+	}
+	if q.OnPaper != nil {
+		q.OnPaper(paper)
+	}
+
+	var extra map[string]any
+	if ep.Format == llm.FormatOpenAI {
+		extra = llm.ThinkingExtra(llm.ResolveThinking(s.ThinkingMode, ep.BaseURL, s.Model))
+	}
+	// What went wrong with requests goes to translation.log, with the paper.
+	logPath := filepath.Join(dir, "translation.log")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if !resume {
+		flags |= os.O_TRUNC
+	}
+	logFile, _ := os.OpenFile(logPath, flags, 0o600)
+	var logMu sync.Mutex
+	logf := func(format string, args ...any) {
+		if logFile == nil {
+			return
+		}
+		logMu.Lock()
+		defer logMu.Unlock()
+		fmt.Fprintf(logFile, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
+	}
+	defer func() {
+		if logFile != nil {
+			logFile.Close()
+		}
+	}()
+	logf("开始翻译：%s，%s → %s，每批 %d 字符，%d 个请求并行", model, t.Source, t.Target, s.BatchChars, s.Concurrency)
+
+	var last engine.Progress
+	tl := &engine.Translator{
+		Logf: logf,
+		Endpoint: ep,
+		Settings: engine.Settings{
+			Model: s.Model, SourceLanguage: t.Source, TargetLanguage: t.Target,
+			BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References,
+			Extra: extra, CustomPrompt: s.CustomPrompt, Title: p.Title, Abstract: p.Abstract,
+		},
+		OnSegments: func(segs []engine.Segment) {
+			if q.OnSegments != nil {
+				q.OnSegments(t.PaperID, t.Target, segs)
+			}
+		},
+		OnProgress: func(pr engine.Progress) {
+			q.mu.Lock()
+			last = pr
+			t.Status = StatusRunning
+			t.Message = fmt.Sprintf("正在翻译 %d / %d 段 · 已发出 %d 个请求", pr.Done, pr.Total, pr.Requests)
+			t.Percent = 100 * pr.DoneChars / max(pr.TotalChars, 1)
+			q.mu.Unlock()
+			q.changed(t, false)
+		},
+		OnBatch: save,
+	}
+	runErr := tl.Run(ctx, layout, res)
+	res.Complete = runErr == nil
+	save()
+
+	q.mu.Lock()
+	pr := last
+	q.mu.Unlock()
+	tr.Partial = runErr != nil
+	tr.Review = len(res.Failed) > 0
+	switch {
+	case runErr != nil:
+		tr.Message = fmt.Sprintf("已翻译 %d / %d 段", len(res.Items), pr.Total)
+	case tr.Review:
+		tr.Message = fmt.Sprintf("%d 段未能翻译，已保留原文", len(res.Failed))
+		if p := tl.Problem(); p != "" {
+			tr.Message += "（主要原因：" + p + "）"
+		}
+	default:
+		tr.Message = fmt.Sprintf("已完成 %d 段，共 %d 个请求", pr.Total, pr.Requests)
+	}
+	if paper, err := q.lib.SetTranslation(t.PaperID, tr); err == nil && q.OnPaper != nil {
+		q.OnPaper(paper)
+	}
+	if runErr != nil {
+		return runErr
+	}
+	q.mu.Lock()
+	t.Status, t.Message, t.Percent = StatusCompleted, tr.Message, 100
+	if tr.Review {
+		t.Status = StatusReview
+	}
+	q.mu.Unlock()
+	return nil
+}

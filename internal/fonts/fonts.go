@@ -1,0 +1,203 @@
+// Package fonts finds the system's Chinese fonts for exported PDFs and
+// writes each face as a standalone TrueType file, which the PDF writer
+// subsets: only the glyphs a document uses are embedded.
+package fonts
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"unicode/utf16"
+)
+
+// Face is a font face inside a file: a TrueType collection holds several.
+type Face struct {
+	File string
+	// Name is the face's PostScript name, or "" for the collection's
+	// first face.
+	Name string
+}
+
+// Pair is a regular face for body text and a bold one for headings.
+type Pair struct {
+	Regular, Bold Face
+}
+
+// candidates are the fonts tried in order. Songti suits papers, which are
+// set in serif type; STHeiti and Arial Unicode are fallbacks. All have
+// TrueType outlines, which subset reliably.
+var candidates = []Pair{
+	{Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"}, Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"}},
+	{Face{"/System/Library/Fonts/STHeiti Light.ttc", ""}, Face{"/System/Library/Fonts/STHeiti Medium.ttc", ""}},
+	{Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}, Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}},
+}
+
+// Prepare writes the regular and bold faces into dir, unless there
+// already, and returns their file names in dir.
+func Prepare(dir string) (regular, bold string, err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", err
+	}
+	for i, c := range candidates {
+		if _, err := os.Stat(c.Regular.File); err != nil {
+			continue
+		}
+		regular = fmt.Sprintf("font%d-regular.ttf", i)
+		bold = fmt.Sprintf("font%d-bold.ttf", i)
+		if err := write(c.Regular, filepath.Join(dir, regular)); err != nil {
+			continue
+		}
+		if err := write(c.Bold, filepath.Join(dir, bold)); err != nil {
+			bold = regular
+		}
+		return regular, bold, nil
+	}
+	return "", "", errors.New("没有找到可嵌入 PDF 的中文字体（宋体、黑体或 Arial Unicode）")
+}
+
+func write(f Face, dest string) error {
+	if st, err := os.Stat(dest); err == nil && st.Size() > 0 {
+		return nil
+	}
+	data, err := os.ReadFile(f.File)
+	if err != nil {
+		return err
+	}
+	out, err := Extract(data, f.Name)
+	if err != nil {
+		return err
+	}
+	tmp := dest + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dest)
+}
+
+// Extract returns the face named name (a PostScript name; "" for the
+// first) of a TrueType collection as a standalone font. A plain font is
+// returned as it is.
+func Extract(data []byte, name string) ([]byte, error) {
+	if len(data) < 12 {
+		return nil, errors.New("字体文件无效")
+	}
+	if string(data[:4]) != "ttcf" {
+		return data, nil
+	}
+	n := int(binary.BigEndian.Uint32(data[8:]))
+	if n <= 0 || 12+4*n > len(data) {
+		return nil, errors.New("字体集合无效")
+	}
+	for i := range n {
+		off := int(binary.BigEndian.Uint32(data[12+4*i:]))
+		if name == "" || postScriptName(data, off) == name {
+			return standalone(data, off)
+		}
+	}
+	return nil, fmt.Errorf("字体集合中没有 %s", name)
+}
+
+type table struct {
+	tag                 [4]byte
+	sum, offset, length uint32
+}
+
+func tables(data []byte, off int) ([]table, error) {
+	if off+12 > len(data) {
+		return nil, errors.New("字体无效")
+	}
+	n := int(binary.BigEndian.Uint16(data[off+4:]))
+	if off+12+16*n > len(data) {
+		return nil, errors.New("字体无效")
+	}
+	out := make([]table, n)
+	for i := range n {
+		r := data[off+12+16*i:]
+		copy(out[i].tag[:], r[:4])
+		out[i].sum = binary.BigEndian.Uint32(r[4:])
+		out[i].offset = binary.BigEndian.Uint32(r[8:])
+		out[i].length = binary.BigEndian.Uint32(r[12:])
+		if int(out[i].offset)+int(out[i].length) > len(data) {
+			return nil, errors.New("字体表越界")
+		}
+	}
+	return out, nil
+}
+
+// standalone copies the face at off and its tables into a new font file.
+func standalone(data []byte, off int) ([]byte, error) {
+	ts, err := tables(data, off)
+	if err != nil {
+		return nil, err
+	}
+	n := len(ts)
+	head := 12 + 16*n
+	size := head
+	for _, t := range ts {
+		size += int(t.length+3) &^ 3
+	}
+	out := make([]byte, size)
+	copy(out[:4], data[off:off+4]) // sfnt version
+	binary.BigEndian.PutUint16(out[4:], uint16(n))
+	es := 0
+	for 1<<(es+1) <= n {
+		es++
+	}
+	binary.BigEndian.PutUint16(out[6:], uint16(16<<es))
+	binary.BigEndian.PutUint16(out[8:], uint16(es))
+	binary.BigEndian.PutUint16(out[10:], uint16(16*n-16<<es))
+	pos := head
+	for i, t := range ts {
+		r := out[12+16*i:]
+		copy(r[:4], t.tag[:])
+		binary.BigEndian.PutUint32(r[4:], t.sum)
+		binary.BigEndian.PutUint32(r[8:], uint32(pos))
+		binary.BigEndian.PutUint32(r[12:], t.length)
+		copy(out[pos:], data[t.offset:t.offset+t.length])
+		pos += int(t.length+3) &^ 3
+	}
+	return out, nil
+}
+
+// postScriptName reads name ID 6 of the face at off.
+func postScriptName(data []byte, off int) string {
+	ts, err := tables(data, off)
+	if err != nil {
+		return ""
+	}
+	for _, t := range ts {
+		if string(t.tag[:]) != "name" || t.length < 6 {
+			continue
+		}
+		o := int(t.offset)
+		count := int(binary.BigEndian.Uint16(data[o+2:]))
+		strs := o + int(binary.BigEndian.Uint16(data[o+4:]))
+		for j := range count {
+			r := o + 6 + 12*j
+			if r+12 > len(data) {
+				break
+			}
+			pid := binary.BigEndian.Uint16(data[r:])
+			nid := binary.BigEndian.Uint16(data[r+6:])
+			l := int(binary.BigEndian.Uint16(data[r+8:]))
+			so := strs + int(binary.BigEndian.Uint16(data[r+10:]))
+			if nid != 6 || so+l > len(data) {
+				continue
+			}
+			b := data[so : so+l]
+			switch pid {
+			case 3, 0: // UTF-16BE
+				u := make([]uint16, len(b)/2)
+				for k := range u {
+					u[k] = binary.BigEndian.Uint16(b[2*k:])
+				}
+				return string(utf16.Decode(u))
+			case 1: // Mac Roman, ASCII for PostScript names
+				return string(b)
+			}
+		}
+	}
+	return ""
+}

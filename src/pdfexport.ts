@@ -1,0 +1,416 @@
+// Exporting a translation as PDF: the original PDF with each translated
+// paragraph covered and set in its place as real, selectable text, in a
+// subset of a system Chinese font. A bilingual PDF interleaves the original
+// pages with the translated ones.
+import fontkit from "@pdf-lib/fontkit";
+import {
+  PDFDocument,
+  type PDFFont,
+  type PDFPage,
+  concatTransformationMatrix,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+  setCharacterSpacing,
+} from "pdf-lib";
+import type { Block } from "./mygo";
+
+export interface ExportPage {
+  /** pdf.js's viewport transform at scale 1, PDF space to top-left page space. */
+  transform: number[];
+  width: number;
+  height: number;
+}
+
+export interface ExportInput {
+  original: Uint8Array;
+  pages: ExportPage[];
+  blocks: Block[];
+  items: Map<number, string>;
+  regular: Uint8Array;
+  bold: Uint8Array;
+  bilingual: boolean;
+  title?: string;
+  onProgress?: (done: number, total: number) => void;
+}
+
+export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Array; bilingual?: Uint8Array }> {
+  const doc = await PDFDocument.load(inp.original, { ignoreEncryption: true, updateMetadata: false });
+  doc.registerFontkit(fontkit);
+  const regular = new Face(await doc.embedFont(inp.regular, { subset: true }));
+  const bold = new Face(await doc.embedFont(inp.bold, { subset: true }));
+  const byPage = new Map<number, Block[]>();
+  for (const b of inp.blocks) {
+    if (!inp.items.get(b.id)) continue;
+    const list = byPage.get(b.page) ?? [];
+    list.push(b);
+    byPage.set(b.page, list);
+  }
+  const pages = doc.getPages();
+  let done = 0;
+  for (const [pageNo, blocks] of byPage) {
+    const page = pages[pageNo - 1];
+    const vp = inp.pages[pageNo - 1];
+    if (!page || !vp) continue;
+    isolate(page);
+    // Draw in the page's visible space, y up from its bottom left, whatever
+    // its crop box and rotation.
+    const ctm = mul(invert(vp.transform), [1, 0, 0, -1, 0, vp.height]);
+    page.pushOperators(pushGraphicsState(), concatTransformationMatrix(ctm[0]!, ctm[1]!, ctm[2]!, ctm[3]!, ctm[4]!, ctm[5]!));
+    for (const b of blocks) drawBlock(page, vp.height, b, inp.items.get(b.id)!, b.kind === "heading" ? bold : regular);
+    page.pushOperators(setCharacterSpacing(0), popGraphicsState());
+    inp.onProgress?.(++done, byPage.size);
+  }
+  if (inp.title) doc.setTitle(inp.title);
+  const translated = await doc.save();
+  if (!inp.bilingual) return { translated };
+
+  // Original page, then its translation.
+  const out = await PDFDocument.create();
+  const orig = await PDFDocument.load(inp.original, { ignoreEncryption: true, updateMetadata: false });
+  const tr = await PDFDocument.load(translated, { updateMetadata: false });
+  const idx = orig.getPageIndices();
+  const [a, b] = [await out.copyPages(orig, idx), await out.copyPages(tr, idx)];
+  idx.forEach((i) => {
+    out.addPage(a[i]!);
+    out.addPage(b[i]!);
+  });
+  if (inp.title) out.setTitle(inp.title);
+  return { translated, bilingual: await out.save() };
+}
+
+/** isolate wraps the page's own content in q … Q, so that what it leaves in
+ * the graphics state does not move what is drawn after it. */
+function isolate(page: PDFPage) {
+  const ctx = page.doc.context;
+  page.node.normalize();
+  const start = ctx.register(ctx.contentStream([pushGraphicsState()]));
+  const end = ctx.register(ctx.contentStream([popGraphicsState()]));
+  page.node.wrapContentStreams(start, end);
+}
+
+function mul(m: number[], n: number[]): number[] {
+  return [
+    m[0]! * n[0]! + m[2]! * n[1]!,
+    m[1]! * n[0]! + m[3]! * n[1]!,
+    m[0]! * n[2]! + m[2]! * n[3]!,
+    m[1]! * n[2]! + m[3]! * n[3]!,
+    m[0]! * n[4]! + m[2]! * n[5]! + m[4]!,
+    m[1]! * n[4]! + m[3]! * n[5]! + m[5]!,
+  ];
+}
+
+function invert(m: number[]): number[] {
+  const [a, b, c, d, e, f] = m as [number, number, number, number, number, number];
+  const det = a * d - b * c;
+  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+}
+
+// ------------------------------------------------------------------ fonts
+
+interface FontkitFont {
+  hasGlyphForCodePoint(cp: number): boolean;
+  glyphForCodePoint(cp: number): unknown;
+  layout(text: string): { glyphs: unknown[] };
+}
+
+/** Face measures and filters text for one embedded font. */
+class Face {
+  private widths = new Map<string, number>();
+  private fk: FontkitFont | null;
+  readonly font: PDFFont;
+  constructor(font: PDFFont) {
+    this.font = font;
+    // The fontkit font behind pdf-lib's embedder, to ask for glyphs.
+    this.fk = (font as unknown as { embedder?: { font?: FontkitFont } }).embedder?.font ?? null;
+    // Map characters to glyphs by the font's cmap alone. fontkit's shaping
+    // applies the font's substitutions whatever features are asked for, and
+    // Chinese fonts substitute punctuation (centred, Traditional Chinese
+    // style, or the vertical forms).
+    const fk = this.fk;
+    if (fk) fk.layout = (text: string) => ({ glyphs: Array.from(text, (ch) => fk.glyphForCodePoint(ch.codePointAt(0)!)) });
+  }
+  /** width of text at size 1, without kerning. */
+  width(text: string): number {
+    let w = 0;
+    for (const ch of text) {
+      let cw = this.widths.get(ch);
+      if (cw === undefined) {
+        cw = this.font.widthOfTextAtSize(ch, 1);
+        this.widths.set(ch, cw);
+      }
+      w += cw;
+    }
+    return w;
+  }
+  /** clean replaces or drops characters the font has no glyph for. */
+  clean(text: string): string {
+    if (!this.fk) return text;
+    let out = "";
+    for (const ch of text) {
+      const cp = ch.codePointAt(0)!;
+      if (this.fk.hasGlyphForCodePoint(cp)) out += ch;
+      else {
+        const sub = substitutes[ch];
+        if (sub && [...sub].every((c) => this.fk!.hasGlyphForCodePoint(c.codePointAt(0)!))) out += sub;
+        else if (/\s/.test(ch)) out += " ";
+      }
+    }
+    return out;
+  }
+}
+
+const substitutes: Record<string, string> = {
+  "−": "-", "∗": "*", "′": "'", "″": "''", "‖": "||", "⋯": "…", "·": "·", "∼": "~", "≈": "≈",
+  "→": "->", "←": "<-", "⇒": "=>", "≤": "<=", "≥": ">=", "≠": "!=", "∈": "∈", "⊙": "(.)", "⊕": "(+)", "⊗": "(x)",
+  "ℓ": "l", "ε": "ε", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", " ": " ", " ": " ", "​": "",
+};
+
+// ------------------------------------------------------------- the text
+
+type Script = 0 | 1 | -1; // normal, superscript, subscript
+
+interface Run {
+  text: string;
+  script: Script;
+}
+
+const greek: Record<string, string> = {
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η", theta: "θ",
+  vartheta: "θ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", rho: "ρ", sigma: "σ",
+  tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω", Gamma: "Γ", Delta: "Δ",
+  Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+};
+const symbols: Record<string, string> = {
+  cdot: "·", times: "×", div: "÷", pm: "±", mp: "∓", leq: "≤", le: "≤", geq: "≥", ge: "≥", neq: "≠", ne: "≠",
+  approx: "≈", sim: "~", simeq: "≃", equiv: "≡", propto: "∝", in: "∈", notin: "∉", subset: "⊂", subseteq: "⊆",
+  supset: "⊃", cup: "∪", cap: "∩", infty: "∞", sum: "∑", prod: "∏", int: "∫", partial: "∂", nabla: "∇",
+  rightarrow: "→", to: "→", leftarrow: "←", gets: "←", Rightarrow: "⇒", Leftarrow: "⇐", leftrightarrow: "↔",
+  mapsto: "↦", ldots: "…", cdots: "⋯", dots: "…", forall: "∀", exists: "∃", circ: "∘", odot: "⊙", oplus: "⊕",
+  otimes: "⊗", top: "⊤", perp: "⊥", langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉",
+  ell: "ℓ", prime: "′", star: "*", ast: "*", vert: "|", mid: "|", Vert: "‖", emptyset: "∅", neg: "¬",
+  land: "∧", lor: "∨", wedge: "∧", vee: "∨", "%": "%", "#": "#", "&": "&", _: "_", "{": "{", "}": "}", $: "$",
+  quad: " ", qquad: "  ", ",": " ", ";": " ", ":": " ", "!": "", " ": " ",
+};
+const named = new Set(["log", "exp", "max", "min", "arg", "sin", "cos", "tan", "lim", "det", "sup", "inf", "softmax", "argmax", "argmin", "Pr", "tanh", "sigmoid"]);
+const dropped = new Set(["left", "right", "big", "Big", "bigg", "Bigg", "displaystyle", "textstyle", "limits", "nolimits"]);
+const wrappers = new Set(["text", "textrm", "textbf", "textit", "mathrm", "mathbf", "mathit", "mathcal", "mathbb", "mathsf", "mathtt", "boldsymbol", "bm", "operatorname", "hat", "tilde", "bar", "vec", "overline", "underline", "widehat", "widetilde", "mathfrak"]);
+
+/** latex turns a formula into runs of text, superscript and subscript:
+ * enough for the inline math of translated prose, not a typesetter. */
+export function latex(src: string): Run[] {
+  let i = 0;
+  const runs: Run[] = [];
+  const push = (text: string, script: Script) => {
+    if (!text) return;
+    const last = runs[runs.length - 1];
+    if (last && last.script === script) last.text += text;
+    else runs.push({ text, script });
+  };
+  // group reads one argument: {…} or a single token, as plain text.
+  const group = (): string => {
+    while (src[i] === " ") i++;
+    if (src[i] === "{") {
+      i++;
+      let depth = 1;
+      const start = i;
+      while (i < src.length && depth) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}") depth--;
+        i++;
+      }
+      return plain(src.slice(start, i - 1));
+    }
+    if (src[i] === "\\") {
+      const m = /^\\([A-Za-z]+|.)/.exec(src.slice(i))!;
+      i += m[0].length;
+      return command(m[1]!);
+    }
+    return src[i++] ?? "";
+  };
+  const command = (name: string): string => {
+    if (greek[name]) return greek[name]!;
+    if (symbols[name] !== undefined) return symbols[name]!;
+    if (named.has(name)) return name;
+    if (dropped.has(name)) return "";
+    if (wrappers.has(name)) return group();
+    if (name === "frac" || name === "dfrac" || name === "tfrac") {
+      const a = group();
+      const b = group();
+      const wrap = (s: string) => ([...s].length > 1 ? `(${s})` : s);
+      return `${wrap(a)}/${wrap(b)}`;
+    }
+    if (name === "sqrt") {
+      const a = group();
+      return [...a].length > 1 ? `√(${a})` : `√${a}`;
+    }
+    return name;
+  };
+  const plain = (s: string) => latex(s).map((r) => r.text).join("");
+  while (i < src.length) {
+    const c = src[i]!;
+    if (c === "^" || c === "_") {
+      i++;
+      push(group(), c === "^" ? 1 : -1);
+    } else if (c === "\\") {
+      const m = /^\\([A-Za-z]+|.)/.exec(src.slice(i))!;
+      i += m[0].length;
+      push(command(m[1]!), 0);
+    } else if (c === "{" || c === "}") i++;
+    else {
+      push(c === "~" ? " " : c, 0);
+      i++;
+    }
+  }
+  return runs;
+}
+
+/** runsOf splits a translation into text and inline math. */
+export function runsOf(text: string): Run[] {
+  const out: Run[] = [];
+  const re = /\$([^$\n]{1,400}?)\$/g;
+  let last = 0;
+  const add = (r: Run) => {
+    const prev = out[out.length - 1];
+    if (prev && prev.script === r.script) prev.text += r.text;
+    else out.push({ ...r });
+  };
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    add({ text: text.slice(last, m.index), script: 0 });
+    for (const r of latex(m[1]!)) add(r);
+    last = m.index + m[0].length;
+  }
+  add({ text: text.slice(last), script: 0 });
+  return out.filter((r) => r.text);
+}
+
+// ----------------------------------------------------------- line breaks
+
+interface Atom {
+  text: string;
+  script: Script;
+  space: boolean;
+  /** Width at size 1. */
+  w: number;
+}
+
+const cjk = /[⺀-鿿豈-﫿　-〿＀-￯]/;
+const noStart = /^[，。、；：？！）」』”’》〉】%,.;:!?)\]}·…—～]/;
+const noEnd = /[（「『“‘《〈【(\[{]$/;
+const scale = (s: Script) => (s === 0 ? 1 : 0.7);
+
+function atomsOf(runs: Run[], face: Face): Atom[] {
+  const atoms: Atom[] = [];
+  for (const r of runs) {
+    const text = face.clean(r.text.replace(/\s+/g, " "));
+    for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
+      const t = m[0];
+      atoms.push({ text: t, script: r.script, space: t.startsWith(" "), w: face.width(t) * scale(r.script) });
+    }
+  }
+  // Keep closing punctuation with what precedes it, opening with what follows.
+  const out: Atom[] = [];
+  for (const a of atoms) {
+    const prev = out[out.length - 1];
+    if (prev && !prev.space && !a.space && a.script === prev.script && (noStart.test(a.text) || noEnd.test(prev.text)) && [...prev.text].length < 8) {
+      prev.text += a.text;
+      prev.w += a.w;
+    } else out.push({ ...a });
+  }
+  return out;
+}
+
+interface Line {
+  atoms: Atom[];
+  w: number;
+}
+
+function breakLines(atoms: Atom[], max: number): Line[] {
+  const lines: Line[] = [];
+  let cur: Line = { atoms: [], w: 0 };
+  const flush = () => {
+    while (cur.atoms.length && cur.atoms[cur.atoms.length - 1]!.space) cur.w -= cur.atoms.pop()!.w;
+    if (cur.atoms.length) lines.push(cur);
+    cur = { atoms: [], w: 0 };
+  };
+  for (const a of atoms) {
+    if (a.space && !cur.atoms.length) continue;
+    if (cur.w + a.w > max && cur.atoms.length) flush();
+    if (a.space && !cur.atoms.length) continue;
+    cur.atoms.push(a);
+    cur.w += a.w;
+  }
+  flush();
+  return lines;
+}
+
+// ------------------------------------------------------------ drawing
+
+const PAD = 0.5;
+const MIN_SCALE = 0.5;
+const ink = rgb(0.08, 0.08, 0.08);
+
+function drawBlock(page: PDFPage, pageH: number, b: Block, text: string, face: Face) {
+  const atoms = atomsOf(runsOf(text), face);
+  const heading = b.kind === "heading";
+  const leading = heading ? 1.2 : 1.32;
+  const maxW = Math.max(1, b.w - 2 * PAD);
+  const layout = (s: number) => {
+    const size = b.size * s;
+    const lines = breakLines(atoms.map((a) => ({ ...a, w: a.w * size })), maxW);
+    return { size, lines, h: lines.length * size * leading };
+  };
+  // The largest size, up to the original's, at which the text fits.
+  let best = layout(1);
+  if (best.h > b.h + 0.5) {
+    let lo = MIN_SCALE;
+    let hi = 1;
+    best = layout(lo);
+    if (best.h <= b.h + 0.5) {
+      for (let k = 0; k < 7; k++) {
+        const mid = (lo + hi) / 2;
+        const l = layout(mid);
+        if (l.h <= b.h + 0.5) ((lo = mid), (best = l));
+        else hi = mid;
+      }
+    }
+  }
+  const { size, lines, h } = best;
+  const boxH = Math.max(b.h, h + 2 * PAD);
+  // Cover the original paragraph (and what overflowing text takes below it).
+  page.drawRectangle({ x: b.x, y: pageH - b.y - boxH, width: b.w, height: boxH, color: rgb(1, 1, 1) });
+  const lineH = size * leading;
+  lines.forEach((line, n) => {
+    const last = n === lines.length - 1;
+    // Justify full lines of prose by spacing their characters.
+    const chars = line.atoms.reduce((k, a) => k + [...a.text].length, 0);
+    const extra = maxW - line.w;
+    const tc = !heading && !last && chars > 1 && extra > 0 && extra < size * 3 ? extra / (chars - 1) : 0;
+    const base = pageH - (b.y + PAD + n * lineH + (lineH - size) / 2 + size * 0.86);
+    let x = b.x + PAD;
+    page.pushOperators(setCharacterSpacing(tc));
+    // Atoms of one script go out as one string.
+    let i = 0;
+    while (i < line.atoms.length) {
+      const script = line.atoms[i]!.script;
+      let s = "";
+      let w = 0;
+      while (i < line.atoms.length && line.atoms[i]!.script === script) {
+        s += line.atoms[i]!.text;
+        w += line.atoms[i]!.w;
+        i++;
+      }
+      const fs = size * scale(script);
+      const dy = script === 1 ? size * 0.36 : script === -1 ? -size * 0.14 : 0;
+      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: face.font, color: ink });
+      x += w + tc * [...s].length;
+    }
+  });
+}
+
+/** toBase64 encodes bytes for the Go bridge, which takes []byte as base64. */
+export function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}

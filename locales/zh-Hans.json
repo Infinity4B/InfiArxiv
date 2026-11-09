@@ -1,0 +1,5 @@
+{
+  "@@locale": "zh-Hans",
+  "settingsMenu": "设置…",
+  "@settingsMenu": { "description": "The app menu's item that opens the settings." }
+}
