@@ -401,7 +401,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 
 	var last engine.Progress
 	tl := &engine.Translator{
-		Logf: logf,
+		Logf:     logf,
 		Endpoint: ep,
 		Settings: engine.Settings{
 			Model: s.Model, SourceLanguage: t.Source, TargetLanguage: t.Target,

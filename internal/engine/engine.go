@@ -262,7 +262,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 		s.BatchChars = 6000
 	}
 	if s.Concurrency <= 0 {
-		s.Concurrency = 4
+		s.Concurrency = 1
 	}
 	t.mu.Lock()
 	if t.budget == 0 {

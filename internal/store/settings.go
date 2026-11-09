@@ -85,7 +85,7 @@ func defaults() Settings {
 		Providers: []Provider{},
 		Translation: TranslationSettings{
 			BatchChars:     6000,
-			Concurrency:    4,
+			Concurrency:    1,
 			ThinkingMode:   "auto",
 			SourceLanguage: "auto",
 			TargetLanguage: "zh-Hans",

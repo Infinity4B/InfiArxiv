@@ -241,7 +241,7 @@ function translationPane(pane: HTMLElement) {
       sourceLanguage: source.value,
       targetLanguage: target.value,
       batchChars: Number(batch.value) || 6000,
-      concurrency: Number(concurrency.value) || 4,
+      concurrency: Number(concurrency.value) || 1,
       references: refs.checked,
       customPrompt: custom.value,
     };
@@ -263,7 +263,7 @@ function translationPane(pane: HTMLElement) {
     h(
       "div.grid2",
       field("每个请求的最大字符数", batch, "多个段落合并成一个请求，模型能看到上下文，译文更连贯，请求也少得多。默认 6000。"),
-      field("同时进行的请求数", concurrency, "默认 4。遇到服务限流（429）时可调小。"),
+      field("同时进行的请求数", concurrency, "默认 1，一次只发一个请求。服务允许时可调大以加快翻译；遇到限流（429）时调回 1。"),
     ),
     h("label.check", refs, " 翻译参考文献"),
     field("附加要求", custom, "会加入翻译提示词，适合放术语表或风格要求。"),
