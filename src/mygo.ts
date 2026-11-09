@@ -141,6 +141,8 @@ export interface Request {
   threadId: string;
   selection: Selection;
   question: string;
+  providerId?: string;
+  model?: string;
 }
 
 export interface SearchResult {
@@ -199,6 +201,7 @@ export interface Thread {
   id: string;
   paperId: string;
   selection: Selection;
+  providerId?: string;
   model: string;
   turns: Turn[];
   createdAt: string;
@@ -248,6 +251,7 @@ export interface Turn {
   error?: string;
   at: string;
   usage?: Totals;
+  model?: string;
 }
 
 // ---- Services ----
@@ -277,6 +281,13 @@ export const SettingsService = {
   /** SaveAsk saves the question settings. */
   saveAsk(a: AskSettings): Promise<void> {
     return call("SettingsService.SaveAsk", a);
+  },
+  /**
+   * SaveAskModel makes a provider's model the default of new question
+   * threads; the assistant panel saves the model the user picks here.
+   */
+  saveAskModel(providerID: string, model: string): Promise<void> {
+    return call("SettingsService.SaveAskModel", providerID, model);
   },
   /**
    * SavePrice sets what a provider's model costs per million tokens, to

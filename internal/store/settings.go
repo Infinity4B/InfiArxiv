@@ -312,6 +312,32 @@ func (s *Store) SaveAsk(a AskSettings) error {
 	return s.save()
 }
 
+// SaveAskModel makes a provider's model the default of questions, keeping
+// the other question settings. The assistant panel's model picker saves
+// the user's choice here so new threads keep using it.
+func (s *Store) SaveAskModel(providerID, model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return errors.New("请填写模型名称")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.hasProvider(providerID) {
+		return errors.New("服务不存在")
+	}
+	s.settings.Ask.ProviderID, s.settings.Ask.Model = providerID, model
+	return s.save()
+}
+
+func (s *Store) hasProvider(id string) bool {
+	for _, p := range s.settings.Providers {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // Price returns the price of a provider's model; unset if unknown.
 func (s *Store) Price(providerID, model string) llm.Price {
 	s.mu.Lock()
