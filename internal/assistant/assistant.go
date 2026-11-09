@@ -27,6 +27,8 @@ type Turn struct {
 	At    time.Time `json:"at"`
 	// Usage is the tokens an answer took, and its cost.
 	Usage *llm.Totals `json:"usage,omitempty"`
+	// Model is the model that answered; a thread may switch models.
+	Model string `json:"model,omitempty"`
 }
 
 // Thread is a conversation about one selection.
@@ -34,10 +36,14 @@ type Thread struct {
 	ID        string    `json:"id"`
 	PaperID   string    `json:"paperId"`
 	Selection Selection `json:"selection"`
-	Model     string    `json:"model"`
-	Turns     []Turn    `json:"turns"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	// ProviderID and Model are the model the thread asks; continuing the
+	// thread keeps them. Threads saved before they were kept have no
+	// provider and use the settings' model.
+	ProviderID string    `json:"providerId,omitempty"`
+	Model      string    `json:"model"`
+	Turns      []Turn    `json:"turns"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 	// prompt is the first user message as sent to the model, with the
 	// paper's context; follow-ups reuse it so the model keeps that context.
 	Prompt string `json:"prompt,omitempty"`
@@ -50,6 +56,10 @@ type Request struct {
 	ThreadID string    `json:"threadId"` // "" starts a new thread
 	Sel      Selection `json:"selection"`
 	Question string    `json:"question"`
+	// ProviderID and Model choose the model; empty uses the thread's, or
+	// else the settings'.
+	ProviderID string `json:"providerId,omitempty"`
+	Model      string `json:"model,omitempty"`
 }
 
 // Assistant answers questions and keeps the threads of each paper.
@@ -106,6 +116,22 @@ func (a *Assistant) Threads(paperID string) ([]Thread, error) {
 	}
 	sort.Slice(ts, func(i, j int) bool { return ts[i].UpdatedAt.After(ts[j].UpdatedAt) })
 	return ts, nil
+}
+
+// Thread returns a saved thread.
+func (a *Assistant) Thread(paperID, threadID string) (Thread, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ts, err := a.load(paperID)
+	if err != nil {
+		return Thread{}, err
+	}
+	for _, t := range ts {
+		if t.ID == threadID {
+			return t, nil
+		}
+	}
+	return Thread{}, errors.New("对话不存在")
 }
 
 // DeleteThread removes a thread.
@@ -182,35 +208,27 @@ func (a *Assistant) material(paperID string, sel Selection) (Material, error) {
 	return m, nil
 }
 
-// Ask streams an answer to req through onDelta and returns the thread with
-// the new turns, the answer priced by price. thinkingMode is one of
+// Ask streams an answer to req from ep's model m through onDelta and
+// returns the thread with the new turns, the answer priced by price. The
+// thread keeps m for its next questions. thinkingMode is one of
 // llm.ThinkingModes. A stopped or failed answer is kept with its error.
-func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, model string, maxTokens int, thinkingMode string, price llm.Price, o Options, req Request, onDelta func(string) error) (Thread, error) {
+func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxTokens int, thinkingMode string, price llm.Price, o Options, req Request, onDelta func(string) error) (Thread, error) {
 	question := strings.TrimSpace(req.Question)
 	if question == "" {
 		return Thread{}, errors.New("请输入问题")
 	}
-	if strings.TrimSpace(model) == "" {
+	model := strings.TrimSpace(m.Model)
+	if model == "" {
 		return Thread{}, errors.New("尚未设置提问模型，请先在设置中选择")
 	}
 	var t Thread
 	if req.ThreadID != "" {
-		a.mu.Lock()
-		ts, err := a.load(req.PaperID)
-		a.mu.Unlock()
-		if err != nil {
+		var err error
+		if t, err = a.Thread(req.PaperID, req.ThreadID); err != nil {
 			return Thread{}, err
 		}
-		for _, x := range ts {
-			if x.ID == req.ThreadID {
-				t = x
-			}
-		}
-		if t.ID == "" {
-			return Thread{}, errors.New("对话不存在")
-		}
 	} else {
-		m, err := a.material(req.PaperID, req.Sel)
+		mat, err := a.material(req.PaperID, req.Sel)
 		if err != nil {
 			return Thread{}, err
 		}
@@ -219,10 +237,10 @@ func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, model string, maxT
 			ID: newID(), PaperID: req.PaperID, Selection: req.Sel, CreatedAt: now,
 			Turns:  []Turn{},
 			System: SystemPrompt(o),
-			Prompt: FirstPrompt(m, req.Sel, question, o),
+			Prompt: FirstPrompt(mat, req.Sel, question, o),
 		}
 	}
-	t.Model = model
+	t.ProviderID, t.Model = m.ProviderID, model
 
 	// The model sees the first question inside the context prompt and the
 	// later ones as they were typed.
@@ -247,7 +265,7 @@ func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, model string, maxT
 	answer, tot, err := stream(ctx, ep, llm.Request{
 		Model: model, System: t.System, Messages: msgs, MaxTokens: maxTokens,
 	}, thinkingMode, onDelta)
-	turn := Turn{Role: "assistant", Content: answer, At: time.Now()}
+	turn := Turn{Role: "assistant", Content: answer, At: time.Now(), Model: model}
 	if tot.Requests > 0 {
 		tot = tot.Priced(price)
 		turn.Usage = &tot

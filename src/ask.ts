@@ -2,7 +2,8 @@
 // threads.
 import { Channel } from "mygo-runtime";
 import { renderMarkdown } from "./markdown";
-import { AssistantService, type Request, type Selection, type Thread } from "./mygo";
+import { openModelMenu, type ModelChoice } from "./modelpick";
+import { AssistantService, SettingsService, type Request, type Selection, type Thread } from "./mygo";
 import { settings } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, relTime, run, toast, usageText } from "./ui";
 
@@ -35,6 +36,7 @@ export class AssistantPanel {
   private draft: Draft | null = null;
   private showList = false;
   private channel: Channel<string> | null = null;
+  private closeModelMenu: (() => void) | null = null;
   /** Page the reader shows, for questions without a selection. */
   currentPage = 1;
   currentView: "original" | "translated" = "original";
@@ -82,22 +84,73 @@ export class AssistantPanel {
     this.input.style.height = `${Math.min(this.input.scrollHeight, 180)}px`;
   }
 
+  /**
+   * choice is the model the next question goes to: the open thread's, or
+   * for a new thread the questions' default, which is the model last
+   * picked. Threads saved before they kept a provider, and threads whose
+   * provider was removed, use the default, as the backend does.
+   */
+  private choice(): ModelChoice | null {
+    const s = settings.value;
+    if (!s) return null;
+    const usable = (providerId: string | undefined, model: string | undefined) =>
+      !!providerId && !!model?.trim() && s.providers.some((p) => p.id === providerId);
+    const t = this.current;
+    if (t && usable(t.providerId, t.model)) return { providerId: t.providerId!, model: t.model };
+    if (usable(s.ask.providerId, s.ask.model)) return { providerId: s.ask.providerId, model: s.ask.model };
+    return null;
+  }
+
   private renderMeta() {
     const meta = this.el.querySelector(".ask-meta");
     if (!meta) return;
     const s = settings.value;
-    const prov = s?.providers.find((p) => p.id === s.ask.providerId);
-    clear(
-      meta,
-      prov && s?.ask.model
-        ? h("span", `${prov.name} · ${s.ask.model}`)
-        : h("span.warn", "尚未设置提问模型（设置 → 提问）"),
-      h("button.link", { onclick: () => void this.preview() }, "查看上下文"),
+    const c = this.choice();
+    const prov = c && s?.providers.find((p) => p.id === c.providerId);
+    const btn: HTMLButtonElement = h(
+      "button.model-pick",
+      {
+        title: prov ? `${prov.name} · ${c.model}（点击切换模型）` : "选择提问模型",
+        disabled: !!this.channel,
+        onclick: () => this.toggleModelMenu(btn),
+      },
+      prov ? h("span.model-pick-name", h("span.model-pick-prov", prov.name), ` · ${c.model}`) : h("span.warn", "选择提问模型"),
+      icon("chevronDown", 12),
     );
+    clear(meta, btn, h("button.link", { onclick: () => void this.preview() }, "查看上下文"));
+  }
+
+  private toggleModelMenu(anchor: HTMLElement) {
+    // The menu closes itself on clicks outside it but not on its button.
+    if (document.querySelector(".model-menu")) return this.closeModelMenu?.();
+    // Models the paper's threads used are offered too.
+    const used = this.threads.filter((t) => t.providerId && t.model).map((t) => ({ providerId: t.providerId!, model: t.model }));
+    this.closeModelMenu = openModelMenu(anchor, this.choice(), used, (c) => void this.pickModel(c)) ?? null;
+  }
+
+  /**
+   * pickModel switches the open thread to c, and makes c the default of
+   * new threads (saved in the question settings).
+   */
+  private async pickModel(c: ModelChoice) {
+    if (this.current) {
+      // The backend saves the thread's model with its next answer.
+      this.current.providerId = c.providerId;
+      this.current.model = c.model;
+    }
+    this.renderMeta();
+    const s = settings.value;
+    if (s?.ask.providerId === c.providerId && s.ask.model === c.model) return;
+    const ok = await run(async () => {
+      await SettingsService.saveAskModel(c.providerId, c.model);
+      return true;
+    });
+    if (ok) settings.set(await SettingsService.get());
   }
 
   async setPaper(id: string | null) {
     if (this.channel) this.stop();
+    this.closeModelMenu?.();
     this.paperId = id;
     this.current = null;
     this.draft = null;
@@ -144,6 +197,7 @@ export class AssistantPanel {
       threadId: this.current?.id ?? "",
       selection: this.selectionForRequest(),
       question,
+      ...this.choice(),
     };
   }
 
@@ -186,7 +240,8 @@ export class AssistantPanel {
       id: "",
       paperId: this.paperId,
       selection: req.selection,
-      model: "",
+      providerId: req.providerId,
+      model: req.model ?? "",
       turns: [],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -243,6 +298,7 @@ export class AssistantPanel {
     clear(this.sendBtn, icon(this.channel ? "stop" : "send"));
     this.sendBtn.title = this.channel ? "停止" : "发送";
     this.sendBtn.classList.toggle("stop", !!this.channel);
+    this.renderMeta();
   }
 
   private scrollToEnd(onlyIfNear = false) {
@@ -253,6 +309,7 @@ export class AssistantPanel {
 
   private render() {
     this.renderQuote();
+    this.renderMeta();
     if (!this.paperId) {
       clear(this.body, h("div.ask-empty", icon("book", 28), h("p", "打开一篇论文后，划选文字即可提问。")));
       return;
@@ -295,7 +352,9 @@ export class AssistantPanel {
                   return md;
                 })(),
                 turn.error ? h("div.msg-error", icon("alert", 14), turn.error) : null,
-                usageText(turn.usage) ? h("div.msg-usage", usageText(turn.usage)) : null,
+                turn.model || usageText(turn.usage)
+                  ? h("div.msg-usage", [turn.model, usageText(turn.usage)].filter(Boolean).join(" · "))
+                  : null,
                 turn.content
                   ? h(
                       "div.msg-tools",

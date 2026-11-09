@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -123,6 +124,16 @@ func (SettingsService) SaveAsk(a store.AskSettings) error {
 		return errors.New("思考模式无效")
 	}
 	return c.settings.SaveAsk(a)
+}
+
+// SaveAskModel makes a provider's model the default of new question
+// threads; the assistant panel saves the model the user picks here.
+func (SettingsService) SaveAskModel(providerID, model string) error {
+	c, err := app.get()
+	if err != nil {
+		return err
+	}
+	return c.settings.SaveAskModel(providerID, model)
 }
 
 // SavePrice sets what a provider's model costs per million tokens, to
@@ -730,13 +741,25 @@ func (AssistantService) Ask(ctx context.Context, req assistant.Request, deltas *
 	if err != nil {
 		return assistant.Thread{}, err
 	}
-	a := c.settings.Get().Ask
-	ep, _, err := c.settings.Endpoint(a.ProviderID)
+	s := c.settings.Get()
+	a := s.Ask
+	var thread *assistant.Thread
+	if req.ThreadID != "" {
+		t, err := c.assistant.Thread(req.PaperID, req.ThreadID)
+		if err != nil {
+			return assistant.Thread{}, err
+		}
+		thread = &t
+	}
+	m := assistant.ResolveModel(req, thread, assistant.Choice{ProviderID: a.ProviderID, Model: a.Model}, func(id string) bool {
+		return slices.ContainsFunc(s.Providers, func(p store.Provider) bool { return p.ID == id })
+	})
+	ep, _, err := c.settings.Endpoint(m.ProviderID)
 	if err != nil {
 		return assistant.Thread{}, err
 	}
-	price := c.settings.Price(a.ProviderID, a.Model)
-	return c.assistant.Ask(ctx, ep, a.Model, a.MaxTokens, a.ThinkingMode, price, askOptions(a), req, deltas.Send)
+	price := c.settings.Price(m.ProviderID, m.Model)
+	return c.assistant.Ask(ctx, ep, m, a.MaxTokens, a.ThinkingMode, price, askOptions(a), req, deltas.Send)
 }
 
 // Threads lists a paper's question threads, newest first.
