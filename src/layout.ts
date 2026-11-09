@@ -4,7 +4,7 @@
 // reading order. Pure functions, so they run in Node for tests.
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 2;
+export const LAYOUT_VERSION = 3;
 
 export interface TextItem {
   str: string;
@@ -187,6 +187,29 @@ function median(xs: number[]): number {
   return s[Math.floor(s.length / 2)] ?? 0;
 }
 
+/** gutter reports whether the gap between a and b, pieces on one baseline,
+ * is a strip of white space running down the page: the edge of a table or
+ * figure set beside the text, or of another column. The lines just above
+ * and below keep clear of it on both sides, and on the left they are a
+ * column of text: wide lines that end where a does. (Table cells are
+ * narrow, and their columns stay joined in rows.) */
+function gutter(lines: Line[], a: Line, b: Line): boolean {
+  const s = Math.max(a.size, b.size);
+  const mid = (a.x1 + b.x0) / 2;
+  let left = 0;
+  let right = 0;
+  for (const l of lines) {
+    if (l === a || l === b) continue;
+    const d = Math.abs(l.base - a.base);
+    if (d < 0.5 * s || d > 3 * s) continue;
+    if (l.x1 <= mid) {
+      if (l.x1 - l.x0 >= 8 * s && Math.abs(l.x1 - a.x1) < s) left++;
+    } else if (l.x0 >= mid) right++;
+    else return false;
+  }
+  return left >= 2 && right >= 2;
+}
+
 /** linesOf groups a page's runs into lines. */
 export function linesOf(p: PageText): Line[] {
   const lines: Line[] = [];
@@ -217,7 +240,7 @@ export function linesOf(p: PageText): Line[] {
       if (b.base - a.base > 0.5 * a.size) break;
       const s = Math.max(a.size, b.size);
       const gap = b.x0 - a.x1;
-      if (Math.abs(a.base - b.base) < 0.3 * s && gap > -0.5 * s && gap < 1.2 * s) {
+      if (Math.abs(a.base - b.base) < 0.3 * s && gap > -0.5 * s && gap < 1.2 * s && !(gap > 0.3 * s && gutter(lines, a, b))) {
         for (const r of b.runs) addRun(a, r);
         lines.splice(j, 1);
         j = i; // a grew: look again
@@ -281,6 +304,8 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
       if (ov < 0.5 * Math.min(l.x1 - l.x0, b.x1 - b.x0)) continue;
       // A wide line below a column is not part of it.
       if (l.x0 < b.x0 - 3 * s && l.x1 > b.x1 + 3 * s) continue;
+      // Nor is one that runs on past a table or figure set beside it.
+      if (besides(sorted, b, l, s)) continue;
       const score = ov / Math.max(l.x1 - l.x0, b.x1 - b.x0);
       if (score > bestScore) ((best = b), (bestScore = score));
     }
@@ -328,6 +353,8 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
   done.sort((a, b) => (b.x1 - b.x0) * (b.bottom - b.top) - (a.x1 - a.x0) * (a.bottom - a.top));
   for (let i = done.length - 1; i >= 0; i--) {
     const small = done[i]!;
+    // A caption is never part of a paragraph.
+    if (captionRE.test(small.lines[0]!.text)) continue;
     const host = done.find((b, j) => j < i && inside(small, b));
     if (!host) continue;
     host.lines.push(...small.lines);
@@ -340,6 +367,23 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
   }
   for (const b of done) finishBlock(b, st);
   return done;
+}
+
+/** besides reports whether line l, wider than block b, a column of text,
+ * would take in something set beside b: a line next to b, in the stretch
+ * l adds. (In a table, a wide row below a column of cells is let be.) */
+function besides(lines: Line[], b: RawBlock, l: Line, s: number): boolean {
+  const lo = l.x0 < b.x0 - 3 * s;
+  const hi = l.x1 > b.x1 + 3 * s;
+  if (!lo && !hi) return false;
+  // Justified text: most lines fill the column from edge to edge.
+  const full = b.lines.filter((x) => Math.abs(x.x0 - b.x0) < s && Math.abs(x.x1 - b.x1) < s).length;
+  if (b.lines.length < 2 || full < 0.6 * b.lines.length || b.x1 - b.x0 < 10 * s) return false;
+  return lines.some(
+    (o) =>
+      o !== l && o.bottom > b.top && o.top < b.bottom &&
+      ((hi && o.x0 >= b.x1 && o.x0 < l.x1) || (lo && o.x1 <= b.x0 && o.x1 > l.x0)),
+  );
 }
 
 /** inside reports whether most of a lies within b. */
