@@ -119,6 +119,9 @@ func (SettingsService) SaveAsk(a store.AskSettings) error {
 	if err != nil {
 		return err
 	}
+	if a.ThinkingMode != "" && !contains(llm.ThinkingModes, a.ThinkingMode) {
+		return errors.New("思考模式无效")
+	}
 	return c.settings.SaveAsk(a)
 }
 
@@ -733,7 +736,7 @@ func (AssistantService) Ask(ctx context.Context, req assistant.Request, deltas *
 		return assistant.Thread{}, err
 	}
 	price := c.settings.Price(a.ProviderID, a.Model)
-	return c.assistant.Ask(ctx, ep, a.Model, a.MaxTokens, price, askOptions(a), req, deltas.Send)
+	return c.assistant.Ask(ctx, ep, a.Model, a.MaxTokens, a.ThinkingMode, price, askOptions(a), req, deltas.Send)
 }
 
 // Threads lists a paper's question threads, newest first.

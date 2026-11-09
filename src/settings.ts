@@ -250,20 +250,25 @@ function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
 
 // --------------------------------------------------------- translation
 
-function translationPane(pane: HTMLElement) {
-  const t = settings.value!.translation;
-  const prov = providerSelect(t.providerId);
-  const model = modelInput(t.model, () => prov.value, "tr-models");
-  const thinking = h(
+/** The thinking modes of llm.ThinkingModes, with `recommended` marked. */
+function thinkingSelect(value: string, recommended: string) {
+  return h(
     "select",
     [
-      ["auto", "自动匹配（推荐）"],
+      ["auto", "自动匹配"],
       ["service-default", "服务默认"],
       ["enable-thinking-false", "关闭思考（enable_thinking=false）"],
       ["thinking-disabled", "关闭思考（thinking: disabled）"],
       ["reasoning-none", "关闭思考（reasoning_effort=none）"],
-    ].map(([v, l]) => h("option", { value: v, selected: v === t.thinkingMode }, l)),
+    ].map(([v, l]) => h("option", { value: v, selected: v === value }, v === recommended ? `${l}（推荐）` : l)),
   );
+}
+
+function translationPane(pane: HTMLElement) {
+  const t = settings.value!.translation;
+  const prov = providerSelect(t.providerId);
+  const model = modelInput(t.model, () => prov.value, "tr-models");
+  const thinking = thinkingSelect(t.thinkingMode, "auto");
   const source = h(
     "select",
     h("option", { value: "auto", selected: t.sourceLanguage === "auto" }, "自动检测"),
@@ -325,6 +330,7 @@ function askPane(pane: HTMLElement) {
   const a = settings.value!.ask;
   const prov = providerSelect(a.providerId);
   const model = modelInput(a.model, () => prov.value, "ask-models");
+  const thinking = thinkingSelect(a.thinkingMode, "service-default");
   const lang = h("input", { value: a.answerLanguage, placeholder: "留空则跟随提问语言，如：简体中文" });
   const ctx = h("input", { type: "number", min: 4000, max: 400000, step: 1000, value: String(a.contextChars) });
   const maxTokens = h("input", { type: "number", min: 256, max: 64000, step: 256, value: String(a.maxTokens) });
@@ -334,9 +340,10 @@ function askPane(pane: HTMLElement) {
     const next: AskSettings = {
       providerId: prov.value,
       model: model.input.value.trim(),
+      thinkingMode: thinking.value,
       answerLanguage: lang.value.trim(),
       contextChars: Number(ctx.value) || 60000,
-      maxTokens: Number(maxTokens.value) || 4096,
+      maxTokens: Number(maxTokens.value) || 8192,
       customPrompt: custom.value,
     };
     const saved = await run(async () => {
@@ -355,11 +362,16 @@ function askPane(pane: HTMLElement) {
     field("服务", prov),
     field("模型", model.el),
     price.el,
+    field(
+      "思考模式",
+      thinking,
+      "“服务默认”保留模型的思考，适合需要推理的问题；想更快、更省，可以改为“自动匹配”（对已知模型关闭思考）或直接选一种关闭思考的方式。只对 OpenAI 格式的服务生效。",
+    ),
     field("回答语言", lang),
     h(
       "div.grid2",
       field("论文上下文上限（字符）", ctx, "论文正文不超过上限时整篇发送，否则发送首页和划选处附近的页面。60000 字符约合 1.5–2 万 tokens。"),
-      field("回答最大 tokens", maxTokens),
+      field("回答最大 tokens", maxTokens, "包括模型思考用掉的 tokens。思考用完额度、还没写出回答时，会自动加倍重试一次。默认 8192。"),
     ),
     field("附加提示词", custom),
     h("div.actions", h("div.spacer"), h("button.primary", { onclick: save }, "保存")),

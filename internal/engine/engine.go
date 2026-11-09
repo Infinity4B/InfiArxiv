@@ -490,14 +490,10 @@ func (t *Translator) adapt(err error) bool {
 		go t.logf("服务不接受这么大的输出额度，降到 %d tokens 后重试", t.budget)
 		return true
 	}
-	if len(t.extra) > 0 {
-		for k := range t.extra {
-			if strings.Contains(body, k) || regexp.MustCompile(`(?i)unrecognized|unknown|not supported|unsupported|extra (fields|inputs)`).MatchString(body) {
-				t.extra = nil
-				go t.logf("服务不支持关闭思考的参数，改为不带该参数重试")
-				return true
-			}
-		}
+	if llm.RejectsExtra(err, t.extra) {
+		t.extra = nil
+		go t.logf("服务不支持关闭思考的参数，改为不带该参数重试")
+		return true
 	}
 	return false
 }
