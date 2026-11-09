@@ -49,6 +49,8 @@ type TranslationSettings struct {
 type AskSettings struct {
 	ProviderID string `json:"providerId"`
 	Model      string `json:"model"`
+	// ThinkingMode is one of llm.ThinkingModes.
+	ThinkingMode string `json:"thinkingMode"`
 	// AnswerLanguage is the language of answers; "" follows the question.
 	AnswerLanguage string `json:"answerLanguage"`
 	MaxTokens      int    `json:"maxTokens"`
@@ -100,7 +102,9 @@ func defaults() Settings {
 			SourceLanguage: "auto",
 			TargetLanguage: "zh-Hans",
 		},
-		Ask: AskSettings{MaxTokens: 4096, ContextChars: 60000},
+		// Questions keep the model's reasoning by default, as it helps
+		// with explanations; the budget leaves room for it.
+		Ask: AskSettings{ThinkingMode: "service-default", MaxTokens: 8192, ContextChars: 60000},
 	}
 }
 
@@ -147,6 +151,9 @@ func (s *Store) normalize() {
 		st.Translation.Concurrency = d.Translation.Concurrency
 	}
 	st.Translation.Concurrency = min(st.Translation.Concurrency, 16)
+	if st.Ask.ThinkingMode == "" {
+		st.Ask.ThinkingMode = d.Ask.ThinkingMode
+	}
 	if st.Ask.MaxTokens <= 0 {
 		st.Ask.MaxTokens = d.Ask.MaxTokens
 	}

@@ -7,6 +7,7 @@ import { call, event, type Channel } from "mygo-runtime";
 export interface AskSettings {
   providerId: string;
   model: string;
+  thinkingMode: string;
   answerLanguage: string;
   maxTokens: number;
   contextChars: number;

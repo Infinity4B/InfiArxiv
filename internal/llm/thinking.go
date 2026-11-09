@@ -1,7 +1,9 @@
 package llm
 
 import (
+	"errors"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -104,4 +106,25 @@ func ThinkingExtra(mode string) map[string]any {
 		return map[string]any{"reasoning_effort": "none"}
 	}
 	return nil
+}
+
+var unknownFieldRE = regexp.MustCompile(`(?i)unrecognized|unknown|not supported|unsupported|extra (fields|inputs)`)
+
+// RejectsExtra reports whether err is a service refusing the fields of
+// extra (HTTP 400 naming one of them, or unknown fields in general), so
+// the same request can go again without them.
+func RejectsExtra(err error, extra map[string]any) bool {
+	var apiErr *APIError
+	if len(extra) == 0 || !errors.As(err, &apiErr) || apiErr.Status != 400 {
+		return false
+	}
+	if unknownFieldRE.MatchString(apiErr.Body) {
+		return true
+	}
+	for k := range extra {
+		if strings.Contains(apiErr.Body, k) {
+			return true
+		}
+	}
+	return false
 }
