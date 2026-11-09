@@ -4,7 +4,7 @@
 // reading order. Pure functions, so they run in Node for tests.
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 3;
+export const LAYOUT_VERSION = 4;
 
 export interface TextItem {
   str: string;
@@ -254,6 +254,10 @@ export function linesOf(p: PageText): Line[] {
 const terminal = /[.!?:;。！？：；]["”’')\]]*$/;
 const numbered = /^(?:\d{1,2}(?:\.\d{1,2})*\.?|[A-Z](?:\.\d{1,2})+\.?|[A-Z]\.?|[IVX]+\.)\s+\p{Lu}/u;
 const captionRE = /^(?:Figure|Fig\.|Table|Algorithm|Listing)\s*[A-Z]?\d+(?:\.\d+)?\s*[.:|]/i;
+// The label of a paragraph set in bold, as in a Q&A or a remark: "Q4:",
+// "A1.", "Remark 2.", "Observation:".
+const runInLabel =
+  /^(?:[QA]\d{1,2}\s*[.:)]|(?:Remark|Observation|Finding|Takeaway|Insight|Question|Answer|Example|Note)\s*(?:\d{1,2}(?:\.\d{1,2})*)?\s*[.:])/;
 const referencesRE = /^(?:\d+\.?\s*|[A-Z]\.?\s+)?(?:references|bibliography|literature cited)$/i;
 
 interface Stats {
@@ -319,10 +323,13 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
       const bigHeading =
         isHeading && best.heading && l.size >= st.size * 1.12 && Math.abs(l.size - last.size) < 0.5 && best.lines.length < 3 && !numbered.test(l.text);
       // A bold phrase opening a paragraph ("Model Architecture BERT's …")
-      // fills its line and the next line goes on: it is no heading.
+      // fills its line and the next line goes on: it is no heading. Nor is
+      // a labelled one ("Q4: … A4: …", "Remark 2.") with text below it.
       const runIn =
         best.heading && best.lines.length === 1 && !isHeading && !numbered.test(last.text) &&
-        last.x1 >= l.x1 - 1.5 * s && Math.abs(last.x0 - l.x0) < 1.5 * s && !terminal.test(last.text);
+        Math.abs(last.x0 - l.x0) < 1.5 * s &&
+        (runInLabel.test(last.text) ||
+          (!terminal.test(last.text) && (last.x1 >= l.x1 - 1.5 * s || continues(last, l) || fills(sorted, last, l))));
       if (runIn) best.heading = false;
       const split =
         (!bigHeading && !runIn && (isHeading || best.heading)) ||
@@ -367,6 +374,32 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
   }
   for (const b of done) finishBlock(b, st);
   return done;
+}
+
+/** continues reports whether line l goes on with the sentence line a
+ * leaves open: l starts in lower case, or a breaks off at a hyphen or a
+ * word that cannot end a heading. */
+function continues(a: Line, l: Line): boolean {
+  return /^\p{Ll}/u.test(l.text) || /(?:\p{L}-|\b(?:a|an|the|of|in|on|at|for|to|with|and|or|by|from|that|which|is|are))$/iu.test(a.text);
+}
+
+/** fills reports whether line a, narrower than the next line l, still
+ * fills the measure of the text above it: at least two wide lines of the
+ * same column just above end where a ends, with something set beside them
+ * (a table or figure, as in a wrapped figure whose short lines a ends). */
+function fills(lines: Line[], a: Line, l: Line): boolean {
+  const s = a.size;
+  if (l.x1 < a.x1 + 3 * s) return false;
+  let n = 0;
+  let top = a.top;
+  for (const o of lines) {
+    if (o === a || Math.abs(o.size - s) > 0.16 * s) continue;
+    const d = a.base - o.base;
+    if (d < 0.5 * s || d > 5 * s) continue;
+    if (o.x0 < a.x0 - 1.5 * s || o.x0 > a.x0 + 3 * s || o.x1 - o.x0 < 8 * s) continue;
+    if (Math.abs(o.x1 - a.x1) < 1.5 * s) ((n += 1), (top = Math.min(top, o.top)));
+  }
+  return n >= 2 && lines.some((o) => o.x0 > a.x1 + 0.5 * s && o.x0 < l.x1 && o.bottom > top && o.top < a.bottom);
 }
 
 /** besides reports whether line l, wider than block b, a column of text,

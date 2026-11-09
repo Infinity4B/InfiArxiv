@@ -98,6 +98,14 @@ func TestPlanKeepsOrderAndSize(t *testing.T) {
 	}
 }
 
+// Labels like "Q4:" are kept as written, so that batches agree on them.
+func TestSystemPromptKeepsParagraphLabels(t *testing.T) {
+	p := systemPrompt(Settings{TargetLanguage: "zh-CN"})
+	if !strings.Contains(p, `"Q1:", "A1:"`) || !strings.Contains(p, "exactly as written") {
+		t.Fatalf("system prompt does not ask to keep paragraph labels:\n%s", p)
+	}
+}
+
 func TestRunBatchesAndStreams(t *testing.T) {
 	var requests atomic.Int32
 	var bodies []string
