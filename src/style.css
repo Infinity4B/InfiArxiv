@@ -237,6 +237,7 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
   display: flex; flex-direction: column;
 }
 .menu button { border: 0; background: transparent; justify-content: flex-start; height: 30px; gap: 8px; }
+.menu-sep { height: 1px; margin: 4px 6px; background: var(--border); flex: none; }
 
 /* ------------------------------------------------------------ assistant */
 .ask-panel {

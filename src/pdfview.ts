@@ -19,6 +19,19 @@ export interface SelectionInfo {
   translated: boolean;
 }
 
+/** What a view shows: its zoom and the place it is scrolled to, in terms
+ * that another view of the same PDF can show too. */
+export interface ViewState {
+  scale: number;
+  /** The scale fits the page width, and refits as the view resizes. */
+  fit: boolean;
+  /** The page at the view's top edge, and the fraction of it above the edge. */
+  page: number;
+  top: number;
+  /** The fraction of that page's width left of the view's horizontal centre. */
+  x: number;
+}
+
 export class PdfView {
   readonly el: HTMLDivElement;
   private viewerEl: HTMLDivElement;
@@ -27,6 +40,11 @@ export class PdfView {
   private viewer: PDFViewer;
   private doc: pdfjs.PDFDocumentProxy | null = null;
   private loadingTask: pdfjs.PDFDocumentLoadingTask | null = null;
+  /** Settles once pdf.js has laid out the pages of the loading document. */
+  private pagesReady: Promise<void> = Promise.resolve();
+  private settlePages = () => {};
+  /** Counts setViewState calls, so that only the latest one scrolls. */
+  private stateSeq = 0;
   onPage: ((page: number, total: number) => void) | null = null;
   onScale: ((scale: number) => void) | null = null;
   /** Called when pdf.js has drawn a page (again), e.g. to add a layer. */
@@ -59,6 +77,7 @@ export class PdfView {
     this.linkService.setViewer(this.viewer);
     this.eventBus.on("pagesinit", () => {
       this.viewer.currentScaleValue = "page-width";
+      this.settlePages();
     });
     this.eventBus.on("pagechanging", (e: { pageNumber: number }) => {
       this.onPage?.(e.pageNumber, this.viewer.pagesCount);
@@ -112,6 +131,7 @@ export class PdfView {
     });
     const doc = await this.loadingTask.promise;
     this.doc = doc;
+    this.pagesReady = new Promise((resolve) => (this.settlePages = resolve));
     this.viewer.setDocument(doc);
     this.linkService.setDocument(doc);
     if (page > 1) {
@@ -123,6 +143,8 @@ export class PdfView {
   }
 
   async close() {
+    // Nothing waits for the pages of a document that is going away.
+    this.settlePages();
     if (this.loadingTask) {
       await this.loadingTask.destroy().catch(() => {});
       this.loadingTask = null;
@@ -152,6 +174,9 @@ export class PdfView {
   set scale(s: number) {
     this.viewer.currentScale = Math.max(0.3, Math.min(s, 5));
   }
+  get fitsWidth() {
+    return this.viewer.currentScaleValue === "page-width";
+  }
   fitWidth() {
     this.viewer.currentScaleValue = "page-width";
   }
@@ -159,25 +184,54 @@ export class PdfView {
     this.scale = this.scale * factor;
   }
 
-  /** Position as page plus fraction through it, for syncing two views. */
-  get position(): number {
-    const c = this.el;
-    const pages = this.viewerEl.querySelectorAll<HTMLElement>(".page");
-    const top = c.scrollTop;
-    for (const p of pages) {
-      if (p.offsetTop + p.offsetHeight > top) {
-        const n = Number(p.dataset.pageNumber ?? 1);
-        return n + Math.max(0, (top - p.offsetTop) / p.offsetHeight);
-      }
-    }
-    return 1;
+  /** ready settles once the pages of the open document are laid out. */
+  get ready(): Promise<void> {
+    return this.pagesReady;
   }
-  set position(pos: number) {
-    const n = Math.floor(pos);
-    const p = this.pageDiv(n);
+
+  get viewState(): ViewState {
+    const c = this.el;
+    const state: ViewState = { scale: this.scale, fit: this.fitsWidth, page: 1, top: 0, x: 0.5 };
+    for (const p of this.viewerEl.querySelectorAll<HTMLElement>(".page")) {
+      if (p.offsetTop + p.offsetHeight <= c.scrollTop) continue;
+      state.page = Number(p.dataset.pageNumber ?? 1);
+      state.top = Math.max(0, (c.scrollTop - p.offsetTop) / p.offsetHeight);
+      state.x = (c.scrollLeft + c.clientWidth / 2 - p.offsetLeft) / p.offsetWidth;
+      break;
+    }
+    return state;
+  }
+
+  /** setViewState shows what another view shows. It zooms first, then
+   * scrolls on the next frame, once pdf.js has laid the pages out at the
+   * new scale and kept its own place; only the latest call scrolls. */
+  async setViewState(s: ViewState): Promise<void> {
+    const seq = ++this.stateSeq;
+    await this.pagesReady;
+    if (seq !== this.stateSeq || !this.doc) return;
+    if (this.zoomTo(s)) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (seq !== this.stateSeq || !this.doc) return;
+    }
+    const p = this.pageDiv(s.page);
     if (!p) return;
-    const top = p.offsetTop + (pos - n) * p.offsetHeight;
-    if (Math.abs(this.el.scrollTop - top) >= 1) this.el.scrollTop = top;
+    const c = this.el;
+    const clamp = (v: number, max: number) => Math.max(0, Math.min(v, max));
+    const top = clamp(p.offsetTop + s.top * p.offsetHeight, c.scrollHeight - c.clientHeight);
+    const left = clamp(p.offsetLeft + s.x * p.offsetWidth - c.clientWidth / 2, c.scrollWidth - c.clientWidth);
+    if (Math.abs(c.scrollTop - top) >= 1) c.scrollTop = top;
+    if (Math.abs(c.scrollLeft - left) >= 1) c.scrollLeft = left;
+  }
+
+  /** zoomTo takes the scale of a state, and tells whether it changed. */
+  private zoomTo(s: ViewState): boolean {
+    const before = this.scale;
+    if (s.fit) {
+      if (!this.fitsWidth) this.fitWidth();
+    } else if (this.fitsWidth || Math.abs(before - s.scale) > before * 1e-3) {
+      this.scale = s.scale;
+    }
+    return this.scale !== before;
   }
 
   /** pageDiv returns the element of a page (1-based). */

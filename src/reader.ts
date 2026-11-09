@@ -67,16 +67,25 @@ export class Reader {
       view.onUserInput = () => (this.driver = view);
       // Only the view the user drives moves the other, once per frame:
       // writing the scroll position of the view being scrolled would
-      // fight its momentum scrolling.
+      // fight its momentum scrolling. The other takes its scale too, and
+      // its horizontal place when zoomed in.
       view.el.addEventListener("scroll", () => {
         if (this.mode !== "split" || this.driver !== view || this.syncFrame) return;
         this.syncFrame = requestAnimationFrame(() => {
           this.syncFrame = 0;
-          const other = view === this.left ? this.right : this.left;
-          other.position = view.position;
+          void this.other(view).setViewState(view.viewState);
         });
       }, { passive: true });
-      view.el.addEventListener("mouseup", () => setTimeout(() => this.onSelect(view), 0));
+      // A right or control click keeps the selection that was there before
+      // it; WebKit selects the word under the pointer as it opens a menu.
+      let hadSelection = false;
+      view.el.addEventListener("mousedown", (e) => {
+        if (e.button === 2 || e.ctrlKey) hadSelection = !!view.selection();
+      });
+      view.el.addEventListener("contextmenu", (e) => this.contextMenu(e, view, hadSelection));
+      view.el.addEventListener("mouseup", (e) => {
+        if (e.button === 0 && !e.ctrlKey) setTimeout(() => this.onSelect(view), 0);
+      });
     }
     document.addEventListener("mousedown", (e) => {
       if (!this.popover.contains(e.target as Node)) this.popover.hidden = true;
@@ -99,6 +108,17 @@ export class Reader {
 
   private get primary(): PdfView {
     return this.left;
+  }
+
+  private other(view: PdfView): PdfView {
+    return view === this.left ? this.right : this.left;
+  }
+
+  /** syncView makes one view show what the other shows: scale, page, and
+   * the place in the page across and down. */
+  private async syncView(from: PdfView) {
+    await from.ready;
+    await this.other(from).setViewState(from.viewState);
   }
 
   private translation(p = this.paper): Translation | undefined {
@@ -198,7 +218,7 @@ export class Reader {
       this.loaded.right = p.file;
       await this.load(this.right, p, p.file, "");
     }
-    if (this.mode === "split") requestAnimationFrame(() => (this.right.position = this.left.position));
+    if (this.mode === "split") requestAnimationFrame(() => void this.syncView(this.left));
     const v = this.primary;
     this.pageLabel.textContent = v.pages ? `${v.page} / ${v.pages}` : "–";
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
@@ -227,8 +247,10 @@ export class Reader {
   }
 
   private zoom(f: number) {
-    this.left.zoom(f);
-    this.right.zoom(f);
+    // Both views take one scale, even if they had different ones.
+    const scale = this.primary.scale * f;
+    this.left.scale = scale;
+    this.right.scale = scale;
   }
   private fit() {
     this.left.fitWidth();
@@ -432,9 +454,31 @@ export class Reader {
     this.showPopover(view, info);
   }
 
+  /** contextMenu offers to sync the two views, and, over a selection,
+   * what the selection's toolbar offers. */
+  private contextMenu(e: MouseEvent, view: PdfView, hadSelection: boolean) {
+    if (!this.paper || !view.document) return;
+    e.preventDefault();
+    this.popover.hidden = true;
+    const info = hadSelection ? view.selection() : null;
+    // The word WebKit selected for its own menu is not the user's.
+    if (!info && view.selection()) window.getSelection()?.removeAllRanges();
+    const items: MenuItem[] = [];
+    if (info) {
+      const sel = selectionContext(info);
+      items.push(["copy", "复制", () => void navigator.clipboard.writeText(info.text)]);
+      items.push(null);
+      for (const a of quickActions) items.push([a.icon, a.label, () => this.assistant.askAbout(sel, a.question)]);
+      items.push(["message", "提问…", () => this.assistant.askAbout(sel)]);
+      items.push(null);
+    }
+    const off = this.mode === "split" ? undefined : "仅在并排模式下可用";
+    items.push(["columns", "同步位置和缩放到另一侧", () => void this.syncView(view), off]);
+    popupMenu({ x: e.clientX, y: e.clientY }, items);
+  }
+
   private showPopover(view: PdfView, info: SelectionInfo) {
-    const kind = info.translated ? "translated" : "original";
-    const sel = { text: info.text, page: info.page, view: kind as "original" | "translated", before: info.before, after: info.after };
+    const sel = selectionContext(info);
     clear(
       this.popover,
       quickActions.map((a) =>
@@ -475,10 +519,25 @@ export class Reader {
   }
 }
 
-export function popupMenu(anchor: HTMLElement, items: [string, string, () => void][]) {
+/** selectionContext is what the assistant is asked about a selection. */
+function selectionContext(info: SelectionInfo) {
+  const view: "original" | "translated" = info.translated ? "translated" : "original";
+  return { text: info.text, page: info.page, view, before: info.before, after: info.after };
+}
+
+/** A menu item: icon, label, action, and, if it is disabled, why; null
+ * separates groups. */
+export type MenuItem = [icon: string, label: string, action: () => void, disabled?: string] | null;
+
+/** popupMenu opens a menu under an element, or at a point in the window. */
+export function popupMenu(at: HTMLElement | { x: number; y: number }, items: MenuItem[]) {
   const menu = h(
     "div.menu",
-    items.map(([ic, label, fn]) => h("button", { onclick: () => (close(), fn()) }, icon(ic, 14), label)),
+    items.map((item) => {
+      if (!item) return h("div.menu-sep");
+      const [ic, label, fn, disabled] = item;
+      return h("button", { disabled: !!disabled, title: disabled, onclick: () => (close(), fn()) }, icon(ic, 14), label);
+    }),
   );
   const close = () => {
     menu.remove();
@@ -488,9 +547,16 @@ export function popupMenu(anchor: HTMLElement, items: [string, string, () => voi
     if (!menu.contains(e.target as Node)) close();
   };
   document.body.appendChild(menu);
-  const r = anchor.getBoundingClientRect();
-  menu.style.top = `${r.bottom + 4}px`;
-  menu.style.left = `${Math.min(r.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8)}px`;
+  const w = menu.offsetWidth;
+  let x = at instanceof HTMLElement ? at.getBoundingClientRect().right - w : at.x;
+  let y = at instanceof HTMLElement ? at.getBoundingClientRect().bottom + 4 : at.y;
+  // At a point, the menu opens up or to the left where it would not fit.
+  if (!(at instanceof HTMLElement)) {
+    if (x + w > window.innerWidth - 8) x -= w;
+    if (y + menu.offsetHeight > window.innerHeight - 8) y -= menu.offsetHeight;
+  }
+  menu.style.top = `${Math.max(8, y)}px`;
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
   setTimeout(() => document.addEventListener("mousedown", onDown, true));
 }
 
