@@ -25,7 +25,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 3
+const LayoutVersion = 4
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -720,6 +720,7 @@ Rules:
 - Keep citations ([12], (Vaswani et al., 2017)), numbers, URLs, code, and the names of people, models, datasets and methods unchanged.
 - Write mathematics as inline LaTeX between $ signs, e.g. $O(n^2 \cdot d)$ or $d_{\text{model}}$, repairing symbols the extraction garbled. Never use $$ or \[ \].
 - A segment with kind="heading" is a heading: keep its numbering and translate it concisely. kind="caption" is a figure or table caption: keep its label, e.g. "Figure 1:", translated.
+- Keep short labels that open a paragraph, such as "Q1:", "A1:", "C1." or "RQ2:", exactly as written, the same in every segment of the paper; translate only the text after them.
 - Never merge, split, skip or reorder segments.
 `)
 	if c := strings.TrimSpace(s.CustomPrompt); c != "" {
