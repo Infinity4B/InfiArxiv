@@ -207,6 +207,47 @@ function modelInput(value: string, provider: () => string, id: string) {
   return { input, el: h("div.row", input, list, fetchBtn) };
 }
 
+/** priceField edits what the chosen service's model costs, to estimate the
+ * cost of translations and answers. Each model keeps its own price. */
+function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
+  const num = (placeholder: string) => h("input", { type: "number", min: 0, step: "any", placeholder });
+  const input = num("0");
+  const cached = num("同输入");
+  const output = num("0");
+  const currency = h("select", h("option", { value: "CNY" }, "人民币 ¥"), h("option", { value: "USD" }, "美元 $"));
+  const load = () => {
+    const p = settings.value!.prices?.[`${prov.value}/${model.value.trim()}`];
+    input.value = p?.input ? String(p.input) : "";
+    cached.value = p?.cachedInput ? String(p.cachedInput) : "";
+    output.value = p?.output ? String(p.output) : "";
+    currency.value = p?.currency || "CNY";
+  };
+  prov.addEventListener("change", load);
+  model.addEventListener("input", load);
+  load();
+  const save = async () => {
+    const m = model.value.trim();
+    if (!prov.value || !m) return;
+    await SettingsService.savePrice(prov.value, m, {
+      input: Number(input.value) || 0,
+      cachedInput: Number(cached.value) || 0,
+      output: Number(output.value) || 0,
+      currency: currency.value,
+    });
+  };
+  // A div, not field()'s label, as each input has its own label.
+  const el = h(
+    "div.field",
+    h("span.field-label", "价格（可选，每百万 tokens）"),
+    h("div.price-row", h("label", "输入", input), h("label", "缓存命中输入", cached), h("label", "输出", output), currency),
+    h(
+      "span.field-hint",
+      "按服务和模型分别保存，用于估算翻译和回答的费用。留空则只统计 tokens；缓存命中价格留空时按输入价格计算。服务自己报告费用时（如 OpenRouter）以服务报告为准。",
+    ),
+  );
+  return { el, save };
+}
+
 // --------------------------------------------------------- translation
 
 function translationPane(pane: HTMLElement) {
@@ -232,6 +273,7 @@ function translationPane(pane: HTMLElement) {
   const batch = h("input", { type: "number", min: 1000, max: 30000, step: 1000, value: String(t.batchChars) });
   const concurrency = h("input", { type: "number", min: 1, max: 16, step: 1, value: String(t.concurrency) });
   const refs = h("input", { type: "checkbox", checked: t.references });
+  const price = priceField(prov, model.input);
   const custom = h("textarea", { rows: 3, placeholder: "例如：术语表 attention → 注意力；token → 词元。译文使用书面语。" }, t.customPrompt);
   const save = async () => {
     const next: TranslationSettings = {
@@ -245,7 +287,12 @@ function translationPane(pane: HTMLElement) {
       references: refs.checked,
       customPrompt: custom.value,
     };
-    if (await run(() => SettingsService.saveTranslation(next)) !== undefined) {
+    const saved = await run(async () => {
+      await SettingsService.saveTranslation(next);
+      await price.save();
+      return true;
+    });
+    if (saved) {
       await reload();
       toast("翻译设置已保存", "success");
     }
@@ -258,6 +305,7 @@ function translationPane(pane: HTMLElement) {
     ),
     field("服务", prov),
     field("模型", model.el, "建议选择快速、便宜的非推理模型，如 deepseek-chat、qwen-plus、gpt-4.1-mini、claude-haiku 系列。"),
+    price.el,
     field("思考模式", thinking, "“自动匹配”会对已知支持的模型关闭思考，以提高速度、降低成本。"),
     h("div.grid2", field("源语言", source), field("目标语言", target)),
     h(
@@ -280,6 +328,7 @@ function askPane(pane: HTMLElement) {
   const lang = h("input", { value: a.answerLanguage, placeholder: "留空则跟随提问语言，如：简体中文" });
   const ctx = h("input", { type: "number", min: 4000, max: 400000, step: 1000, value: String(a.contextChars) });
   const maxTokens = h("input", { type: "number", min: 256, max: 64000, step: 256, value: String(a.maxTokens) });
+  const price = priceField(prov, model.input);
   const custom = h("textarea", { rows: 4, placeholder: "例如：我是该领域的初学者，请多用类比解释。" }, a.customPrompt);
   const save = async () => {
     const next: AskSettings = {
@@ -290,7 +339,12 @@ function askPane(pane: HTMLElement) {
       maxTokens: Number(maxTokens.value) || 4096,
       customPrompt: custom.value,
     };
-    if (await run(() => SettingsService.saveAsk(next)) !== undefined) {
+    const saved = await run(async () => {
+      await SettingsService.saveAsk(next);
+      await price.save();
+      return true;
+    });
+    if (saved) {
       await reload();
       toast("提问设置已保存", "success");
     }
@@ -300,6 +354,7 @@ function askPane(pane: HTMLElement) {
     h("p.pane-intro", "划线提问可以使用与翻译不同的模型。建议选择理解力强的模型，如 claude-sonnet / claude-opus、gpt-5、deepseek-reasoner、qwen-max。"),
     field("服务", prov),
     field("模型", model.el),
+    price.el,
     field("回答语言", lang),
     h(
       "div.grid2",

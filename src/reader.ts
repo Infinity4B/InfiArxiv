@@ -6,7 +6,7 @@ import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { exportPDF, toBase64 } from "./pdfexport";
 import { PdfView, type SelectionInfo } from "./pdfview";
 import { fontURL, languageNames, paperById, paperURL, settings, tasks } from "./state";
-import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast } from "./ui";
+import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 
 type Mode = "original" | "translated" | "split";
@@ -134,7 +134,12 @@ export class Reader {
       this.docKey = "";
       if (this.mode === "original") this.mode = "split";
     } else if (after && before?.partial && !after.partial) {
-      toast(after.review ? `翻译完成：${after.message}` : "翻译完成", after.review ? "info" : "success");
+      const usage = usageText(after.usage);
+      toast(
+        `${after.review ? `翻译完成：${after.message}` : "翻译完成"}${usage ? `\n${usage}` : ""}`,
+        after.review ? "info" : "success",
+        usage ? 8000 : 3200,
+      );
     }
     this.renderToolbar();
     await this.layout();
@@ -249,10 +254,11 @@ export class Reader {
     if (task) {
       translateArea = h(
         "div.task-pill",
-        { title: task.message },
+        { title: [task.message, usageText(task.usage)].filter(Boolean).join("\n") },
         h("div.task-pill-bar", { style: { width: `${Math.max(task.percent, 0)}%` } }),
         h("span.spinner"),
         h("span.task-pill-text", task.message || "翻译中"),
+        usageText(task.usage, true) ? h("span.task-pill-usage", usageText(task.usage, true)) : null,
         iconButton("x", "取消翻译", () => void run(() => TranslatorService.cancel(task.id))),
       );
     } else if (!tr) {
@@ -262,6 +268,7 @@ export class Reader {
     } else {
       translateArea = h(
         "div.row-tight",
+        usageText(tr.usage, true) ? h("span.muted.small.usage-chip", { title: `翻译用量：${usageText(tr.usage)}` }, usageText(tr.usage, true)) : null,
         tr.review ? h("span.muted.small", { title: tr.message }, "⚠ 部分段落未翻译") : null,
         tr.review ? h("button", { title: `${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), "补译") : null,
         h("button", { title: "导出译文 PDF 或对照版 PDF", onclick: (e: MouseEvent) => this.exportMenu(e) }, icon("download", 14), "导出 PDF"),

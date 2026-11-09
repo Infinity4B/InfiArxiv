@@ -56,8 +56,14 @@ type Request struct {
 // Usage reports token counts when the service returns them, and how the
 // answer ended.
 type Usage struct {
+	// InputTokens counts the whole prompt, CachedTokens the part of it the
+	// service read from its prompt cache, which most bill for less.
 	InputTokens  int `json:"inputTokens"`
+	CachedTokens int `json:"cachedTokens,omitempty"`
 	OutputTokens int `json:"outputTokens"`
+	// Cost is what the service says the request cost, in US dollars, where
+	// it says so (OpenRouter does).
+	Cost float64 `json:"cost,omitempty"`
 	// Truncated is set when the answer stopped at MaxTokens.
 	Truncated bool `json:"truncated,omitempty"`
 	// ReasoningChars counts the reasoning a model streamed before (or
@@ -202,6 +208,9 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 	if r.Temperature != nil {
 		body["temperature"] = *r.Temperature
 	}
+	if openRouter(e.BaseURL) {
+		body["usage"] = map[string]any{"include": true} // report the cost
+	}
 	for k, v := range r.Extra {
 		if _, taken := body[k]; !taken {
 			body[k] = v
@@ -231,10 +240,7 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 				} `json:"message"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
-			Usage struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-			} `json:"usage"`
+			Usage *openAIUsage `json:"usage"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&full); err != nil {
 			return "", usage, fmt.Errorf("模型响应无法解析：%w", err)
@@ -246,7 +252,7 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 				return out.String(), usage, err
 			}
 		}
-		usage = Usage{InputTokens: full.Usage.PromptTokens, OutputTokens: full.Usage.CompletionTokens}
+		full.Usage.into(&usage)
 		if len(full.Choices) > 0 {
 			usage.Truncated = full.Choices[0].FinishReason == "length"
 			usage.ReasoningChars = len([]rune(full.Choices[0].Message.ReasoningContent))
@@ -269,11 +275,8 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 				} `json:"delta"`
 				FinishReason *string `json:"finish_reason"`
 			} `json:"choices"`
-			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-			} `json:"usage"`
-			Error any `json:"error"`
+			Usage *openAIUsage `json:"usage"`
+			Error any          `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return nil
@@ -282,9 +285,7 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 			b, _ := json.Marshal(chunk.Error)
 			return &APIError{Status: 200, Body: `{"error":` + string(b) + `}`}
 		}
-		if chunk.Usage != nil {
-			usage.InputTokens, usage.OutputTokens = chunk.Usage.PromptTokens, chunk.Usage.CompletionTokens
-		}
+		chunk.Usage.into(&usage)
 		for _, c := range chunk.Choices {
 			usage.ReasoningChars += len([]rune(c.Delta.ReasoningContent)) + len([]rune(c.Delta.Reasoning))
 			if c.FinishReason != nil && *c.FinishReason == "length" {
@@ -343,7 +344,7 @@ func (e Endpoint) streamAnthropic(ctx context.Context, r Request, onDelta func(s
 		}
 		switch ev.Type {
 		case "message_start":
-			usage.InputTokens = ev.Message.Usage.InputTokens
+			ev.Message.Usage.into(&usage)
 		case "content_block_delta":
 			usage.ReasoningChars += len([]rune(ev.Delta.Thinking))
 			if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
@@ -353,7 +354,8 @@ func (e Endpoint) streamAnthropic(ctx context.Context, r Request, onDelta func(s
 				}
 			}
 		case "message_delta":
-			usage.OutputTokens = ev.Usage.OutputTokens
+			// Final counts; some services only send them here.
+			ev.Usage.into(&usage)
 			usage.Truncated = ev.Delta.StopReason == "max_tokens"
 		case "message_stop":
 			return ErrStop
@@ -374,13 +376,62 @@ type anthropicEvent struct {
 		StopReason string `json:"stop_reason"`
 	} `json:"delta"`
 	Message struct {
-		Usage struct {
-			InputTokens int `json:"input_tokens"`
-		} `json:"usage"`
+		Usage anthropicUsage `json:"usage"`
 	} `json:"message"`
-	Usage struct {
-		OutputTokens int `json:"output_tokens"`
-	} `json:"usage"`
+	Usage anthropicUsage `json:"usage"`
+}
+
+// anthropicUsage is the usage of a message event. Its input_tokens leave
+// out the tokens read from or written to the prompt cache.
+type anthropicUsage struct {
+	InputTokens  *int `json:"input_tokens"`
+	CacheRead    int  `json:"cache_read_input_tokens"`
+	CacheWrite   int  `json:"cache_creation_input_tokens"`
+	OutputTokens *int `json:"output_tokens"`
+}
+
+func (a anthropicUsage) into(u *Usage) {
+	// A later event may repeat the input count as 0; keep the real one.
+	if a.InputTokens != nil && (*a.InputTokens > 0 || u.InputTokens == 0) {
+		u.InputTokens = *a.InputTokens + a.CacheRead + a.CacheWrite
+		u.CachedTokens = a.CacheRead
+	}
+	if a.OutputTokens != nil {
+		u.OutputTokens = *a.OutputTokens
+	}
+}
+
+// openAIUsage is the usage of an OpenAI-format answer, with the cache
+// counts of the services that report them their own way.
+type openAIUsage struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	PromptTokensDetails *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+	CacheHitTokens int      `json:"prompt_cache_hit_tokens"` // DeepSeek
+	CachedTokens   int      `json:"cached_tokens"`           // Moonshot
+	Cost           *float64 `json:"cost"`                    // OpenRouter
+}
+
+func (o *openAIUsage) into(u *Usage) {
+	if o == nil {
+		return
+	}
+	u.InputTokens, u.OutputTokens = o.PromptTokens, o.CompletionTokens
+	u.CachedTokens = max(o.CacheHitTokens, o.CachedTokens)
+	if o.PromptTokensDetails != nil {
+		u.CachedTokens = max(u.CachedTokens, o.PromptTokensDetails.CachedTokens)
+	}
+	u.CachedTokens = min(u.CachedTokens, u.InputTokens)
+	if o.Cost != nil {
+		u.Cost = *o.Cost
+	}
+}
+
+func openRouter(base string) bool {
+	u, err := url.Parse(strings.TrimSpace(base))
+	return err == nil && strings.EqualFold(u.Hostname(), "openrouter.ai")
 }
 
 // ErrStop ends ReadSSE without an error.

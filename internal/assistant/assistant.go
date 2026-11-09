@@ -25,6 +25,8 @@ type Turn struct {
 	// Error is set when the answer failed or was stopped.
 	Error string    `json:"error,omitempty"`
 	At    time.Time `json:"at"`
+	// Usage is the tokens an answer took, and its cost.
+	Usage *llm.Totals `json:"usage,omitempty"`
 }
 
 // Thread is a conversation about one selection.
@@ -181,8 +183,9 @@ func (a *Assistant) material(paperID string, sel Selection) (Material, error) {
 }
 
 // Ask streams an answer to req through onDelta and returns the thread with
-// the new turns. A stopped or failed answer is kept with its error.
-func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, model string, maxTokens int, o Options, req Request, onDelta func(string) error) (Thread, error) {
+// the new turns, the answer priced by price. A stopped or failed answer is
+// kept with its error.
+func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, model string, maxTokens int, price llm.Price, o Options, req Request, onDelta func(string) error) (Thread, error) {
 	question := strings.TrimSpace(req.Question)
 	if question == "" {
 		return Thread{}, errors.New("请输入问题")
@@ -241,10 +244,16 @@ func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, model string, maxT
 	}
 	t.Turns = append(t.Turns, Turn{Role: "user", Content: question, At: time.Now()})
 
-	answer, _, err := ep.Stream(ctx, llm.Request{
+	answer, usage, err := ep.Stream(ctx, llm.Request{
 		Model: model, System: t.System, Messages: msgs, MaxTokens: maxTokens,
 	}, onDelta)
 	turn := Turn{Role: "assistant", Content: answer, At: time.Now()}
+	if usage.InputTokens > 0 || usage.OutputTokens > 0 {
+		var tot llm.Totals
+		tot.Add(usage)
+		tot = tot.Priced(price)
+		turn.Usage = &tot
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			turn.Error = "已停止"

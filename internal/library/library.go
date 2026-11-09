@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"infiarxiv/internal/arxiv"
+	"infiarxiv/internal/llm"
 )
 
 // Translation is a translation of a paper's paragraphs into one language,
@@ -36,6 +37,8 @@ type Translation struct {
 	Message   string    `json:"message"`
 	Model     string    `json:"model"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Usage is the tokens the translation took, and its cost.
+	Usage *llm.Totals `json:"usage,omitempty"`
 }
 
 // Paper is a paper in the library.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +63,15 @@ type Settings struct {
 	Providers   []Provider          `json:"providers"`
 	Translation TranslationSettings `json:"translation"`
 	Ask         AskSettings         `json:"ask"`
+	// Prices are what the user pays for each model of each provider,
+	// keyed by PriceKey, to tell what a translation or an answer cost.
+	Prices map[string]llm.Price `json:"prices"`
+}
+
+// PriceKey is the key of a provider's model in Settings.Prices. Provider
+// IDs are hex, so the first slash ends one; model names may hold more.
+func PriceKey(providerID, model string) string {
+	return providerID + "/" + strings.TrimSpace(model)
 }
 
 // KeyStore keeps API keys out of the settings file.
@@ -117,6 +127,9 @@ func (s *Store) normalize() {
 	if st.Providers == nil {
 		st.Providers = []Provider{}
 	}
+	if st.Prices == nil {
+		st.Prices = map[string]llm.Price{}
+	}
 	if st.Translation.ThinkingMode == "" {
 		st.Translation.ThinkingMode = d.Translation.ThinkingMode
 	}
@@ -151,6 +164,7 @@ func (s *Store) Get() Settings {
 	defer s.mu.Unlock()
 	out := s.settings
 	out.Providers = append([]Provider(nil), s.settings.Providers...)
+	out.Prices = maps.Clone(s.settings.Prices)
 	return out
 }
 
@@ -259,6 +273,11 @@ func (s *Store) DeleteProvider(id string) error {
 	if s.settings.Ask.ProviderID == id {
 		s.settings.Ask.ProviderID = ""
 	}
+	for k := range s.settings.Prices {
+		if strings.HasPrefix(k, id+"/") {
+			delete(s.settings.Prices, k)
+		}
+	}
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -283,6 +302,35 @@ func (s *Store) SaveAsk(a AskSettings) error {
 	a.MaxTokens = min(max(a.MaxTokens, 256), 64000)
 	s.settings.Ask = a
 	s.normalize()
+	return s.save()
+}
+
+// Price returns the price of a provider's model; unset if unknown.
+func (s *Store) Price(providerID, model string) llm.Price {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings.Prices[PriceKey(providerID, model)]
+}
+
+// SavePrice sets the price of a provider's model; an unset price removes it.
+func (s *Store) SavePrice(providerID, model string, p llm.Price) error {
+	if providerID == "" || strings.TrimSpace(model) == "" {
+		return errors.New("请先选择服务和模型")
+	}
+	if p.Input < 0 || p.CachedInput < 0 || p.Output < 0 {
+		return errors.New("价格不能为负数")
+	}
+	if p.Currency != "USD" {
+		p.Currency = "CNY"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := PriceKey(providerID, model)
+	if p.Set() {
+		s.settings.Prices[key] = p
+	} else {
+		delete(s.settings.Prices, key)
+	}
 	return s.save()
 }
 

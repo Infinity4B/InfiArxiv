@@ -4,7 +4,7 @@ import { Channel } from "mygo-runtime";
 import { renderMarkdown } from "./markdown";
 import { AssistantService, type Request, type Selection, type Thread } from "./mygo";
 import { settings } from "./state";
-import { clear, errorMessage, h, icon, iconButton, modal, relTime, run, toast } from "./ui";
+import { clear, errorMessage, h, icon, iconButton, modal, relTime, run, toast, usageText } from "./ui";
 
 export interface QuickAction {
   label: string;
@@ -295,6 +295,7 @@ export class AssistantPanel {
                   return md;
                 })(),
                 turn.error ? h("div.msg-error", icon("alert", 14), turn.error) : null,
+                usageText(turn.usage) ? h("div.msg-usage", usageText(turn.usage)) : null,
                 turn.content
                   ? h(
                       "div.msg-tools",

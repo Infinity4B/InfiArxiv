@@ -5,7 +5,7 @@ import { LibraryService, SettingsService, TranslatorService, events, type Librar
 import { Reader, popupMenu } from "./reader";
 import { openSettings } from "./settings";
 import { languageNames, openPaperId, paperById, papers, settings, tasks, upsertPaper, upsertTask } from "./state";
-import { clear, h, icon, iconButton, relTime, run, shortAuthors, toast } from "./ui";
+import { clear, h, icon, iconButton, relTime, run, shortAuthors, toast, usageText } from "./ui";
 import "./style.css";
 
 const assistant = new AssistantPanel();
@@ -218,6 +218,7 @@ function taskRow(t: Task) {
     { class: t.status },
     h("div.task-title", { onclick: () => paperById(t.paperId) && openPaperId.set(t.paperId) }, t.title),
     h("div.task-msg", `${statusText[t.status] ?? t.status} · ${t.message}`),
+    usageText(t.usage) ? h("div.task-usage", usageText(t.usage)) : null,
     active ? h("div.bar", { class: t.percent < 0 ? "indeterminate" : "" }, h("div.fill", { style: { width: `${t.percent < 0 ? 100 : t.percent}%` } })) : null,
     h(
       "div.task-foot",

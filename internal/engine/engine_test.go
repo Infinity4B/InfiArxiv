@@ -69,6 +69,7 @@ func mockModel(t *testing.T, drop func(req int, ids []string) map[string]bool, r
 			d, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": chunk}}}})
 			fmt.Fprintf(w, "data: %s\n\n", d)
 		}
+		fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d}}\n\n", 100, len(text))
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 }
@@ -122,6 +123,9 @@ func TestRunBatchesAndStreams(t *testing.T) {
 	}
 	if streamed.Load() != 60 {
 		t.Fatalf("streamed %d segments", streamed.Load())
+	}
+	if u := res.Usage; u.Requests != int(requests.Load()) || u.InputTokens != 100*u.Requests || u.OutputTokens == 0 || u.Unreported != 0 {
+		t.Fatalf("usage = %+v after %d requests", u, requests.Load())
 	}
 	if res.Items[7] != "译"+l.Blocks[7].Text {
 		t.Fatalf("item 7 = %q", res.Items[7])

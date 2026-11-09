@@ -122,6 +122,16 @@ func (SettingsService) SaveAsk(a store.AskSettings) error {
 	return c.settings.SaveAsk(a)
 }
 
+// SavePrice sets what a provider's model costs per million tokens, to
+// estimate what translations and answers cost. An empty price removes it.
+func (SettingsService) SavePrice(providerID, model string, p llm.Price) error {
+	c, err := app.get()
+	if err != nil {
+		return err
+	}
+	return c.settings.SavePrice(providerID, model, p)
+}
+
 // ListModels asks a provider for its models.
 func (SettingsService) ListModels(ctx context.Context, providerID string) ([]string, error) {
 	c, err := app.get()
@@ -722,7 +732,8 @@ func (AssistantService) Ask(ctx context.Context, req assistant.Request, deltas *
 	if err != nil {
 		return assistant.Thread{}, err
 	}
-	return c.assistant.Ask(ctx, ep, a.Model, a.MaxTokens, askOptions(a), req, deltas.Send)
+	price := c.settings.Price(a.ProviderID, a.Model)
+	return c.assistant.Ask(ctx, ep, a.Model, a.MaxTokens, price, askOptions(a), req, deltas.Send)
 }
 
 // Threads lists a paper's question threads, newest first.

@@ -1,5 +1,7 @@
 // Small DOM helpers shared by the views.
 
+import type { Totals } from "./mygo";
+
 type Child = Node | string | number | false | null | undefined | Child[];
 type Attrs = Record<string, unknown> & {
   class?: string;
@@ -173,4 +175,36 @@ export function relTime(iso: string | undefined): string {
 export function shortAuthors(authors: string[] | undefined, n = 3): string {
   if (!authors?.length) return "";
   return authors.length > n ? `${authors.slice(0, n).join(", ")} 等` : authors.join(", ");
+}
+
+const count = (n: number) => n.toLocaleString("en-US");
+
+function compactCount(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}k`;
+  return `${(n / 1e6).toFixed(2)}M`;
+}
+
+/** costText writes an amount with its currency sign; small amounts keep
+ * two significant digits. */
+export function costText(v: number, currency = "CNY"): string {
+  const sign = currency === "USD" ? "$" : "¥";
+  const digits = v >= 1 ? 2 : Math.min(Math.max(2, 1 - Math.floor(Math.log10(v))), 6);
+  return `${sign}${v.toFixed(digits)}`;
+}
+
+/** usageText describes the tokens a translation or an answer took and what
+ * it cost, or "" when nothing was sent. compact keeps it to a few words. */
+export function usageText(u: Totals | null | undefined, compact = false): string {
+  if (!u?.requests) return "";
+  if ((u.unreported ?? 0) >= u.requests) return compact ? "" : "服务未返回 token 用量";
+  const cost = u.cost ? costText(u.cost, u.currency) : "";
+  if (compact) return `${compactCount(u.inputTokens + u.outputTokens)} tokens${cost ? ` · ${cost}` : ""}`;
+  const parts = [
+    `输入 ${count(u.inputTokens)}${u.cachedTokens ? `（缓存命中 ${count(u.cachedTokens)}）` : ""}`,
+    `输出 ${count(u.outputTokens)} tokens`,
+  ];
+  if (cost) parts.push(`费用约 ${cost}`);
+  if (u.unreported) parts.push(`${u.unreported} 个请求未返回用量`);
+  return parts.join(" · ");
 }

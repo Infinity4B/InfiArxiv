@@ -53,6 +53,8 @@ type Task struct {
 	Model     string    `json:"model"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+	// Usage is the tokens the translation has taken so far, and its cost.
+	Usage *llm.Totals `json:"usage,omitempty"`
 
 	// resume keeps what an earlier run of the task translated.
 	resume bool
@@ -347,6 +349,18 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		res = &engine.Result{Language: t.Target, Model: model, LayoutHash: hash, Items: map[int]string{}}
 	}
 	res.Complete = false
+	// The price when the translation starts prices all of it.
+	price := q.settings.Price(s.ProviderID, s.Model)
+	usage := func(u llm.Totals) *llm.Totals {
+		if u.Requests == 0 {
+			return nil
+		}
+		u = u.Priced(price)
+		return &u
+	}
+	q.mu.Lock()
+	t.Usage = usage(res.Usage)
+	q.mu.Unlock()
 	save := func() {
 		_ = engine.SaveResult(dir, res)
 		_ = q.lib.SaveText(t.PaperID, "translated-"+t.Target, engine.PageTexts(layout, res))
@@ -363,7 +377,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		}
 	}
 	tr := library.Translation{Language: t.Target, Partial: true,
-		Message: "翻译中", Model: model, CreatedAt: time.Now()}
+		Message: "翻译中", Model: model, CreatedAt: time.Now(), Usage: usage(res.Usage)}
 	paper, err := q.lib.SetTranslation(t.PaperID, tr)
 	if err != nil {
 		return err
@@ -419,6 +433,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 			t.Status = StatusRunning
 			t.Message = fmt.Sprintf("正在翻译 %d / %d 段 · 已发出 %d 个请求", pr.Done, pr.Total, pr.Requests)
 			t.Percent = 100 * pr.DoneChars / max(pr.TotalChars, 1)
+			t.Usage = usage(pr.Usage)
 			q.mu.Unlock()
 			q.changed(t, false)
 		},
@@ -433,6 +448,10 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	q.mu.Unlock()
 	tr.Partial = runErr != nil
 	tr.Review = len(res.Failed) > 0
+	tr.Usage = usage(res.Usage)
+	if tr.Usage != nil {
+		logf("用量：%s", tr.Usage)
+	}
 	switch {
 	case runErr != nil:
 		tr.Message = fmt.Sprintf("已翻译 %d / %d 段", len(res.Items), pr.Total)
@@ -452,6 +471,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	}
 	q.mu.Lock()
 	t.Status, t.Message, t.Percent = StatusCompleted, tr.Message, 100
+	t.Usage = tr.Usage
 	if tr.Review {
 		t.Status = StatusReview
 	}

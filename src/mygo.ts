@@ -113,6 +113,13 @@ export interface Preset {
   hint: string;
 }
 
+export interface Price {
+  input: number;
+  cachedInput?: number;
+  output: number;
+  currency: string;
+}
+
 /** PromptPreview is what a question would send to the model. */
 export interface PromptPreview {
   system: string;
@@ -165,6 +172,7 @@ export interface Settings {
   providers: Provider[];
   translation: TranslationSettings;
   ask: AskSettings;
+  prices: Record<string, Price>;
 }
 
 export type SortBy = string;
@@ -183,6 +191,7 @@ export interface Task {
   model: string;
   createdAt: string;
   updatedAt: string;
+  usage?: Totals;
 }
 
 export interface Thread {
@@ -197,6 +206,17 @@ export interface Thread {
   system?: string;
 }
 
+export interface Totals {
+  requests: number;
+  unreported?: number;
+  inputTokens: number;
+  cachedTokens?: number;
+  outputTokens: number;
+  reportedCost?: number;
+  cost?: number;
+  currency?: string;
+}
+
 export interface Translation {
   language: string;
   partial?: boolean;
@@ -206,6 +226,7 @@ export interface Translation {
   message: string;
   model: string;
   createdAt: string;
+  usage?: Totals;
 }
 
 export interface TranslationSettings {
@@ -225,6 +246,7 @@ export interface Turn {
   content: string;
   error?: string;
   at: string;
+  usage?: Totals;
 }
 
 // ---- Services ----
@@ -254,6 +276,13 @@ export const SettingsService = {
   /** SaveAsk saves the question settings. */
   saveAsk(a: AskSettings): Promise<void> {
     return call("SettingsService.SaveAsk", a);
+  },
+  /**
+   * SavePrice sets what a provider's model costs per million tokens, to
+   * estimate what translations and answers cost. An empty price removes it.
+   */
+  savePrice(providerID: string, model: string, p: Price): Promise<void> {
+    return call("SettingsService.SavePrice", providerID, model, p);
   },
   /**
    * SaveProvider adds or updates a provider. A non-empty key replaces the

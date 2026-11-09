@@ -110,9 +110,11 @@ type Result struct {
 	// Items maps block IDs to their translations.
 	Items map[int]string `json:"items"`
 	// Failed lists blocks the model did not translate.
-	Failed    []int     `json:"failed,omitempty"`
-	Complete  bool      `json:"complete"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Failed   []int `json:"failed,omitempty"`
+	Complete bool  `json:"complete"`
+	// Usage adds up the requests of every run that built the result.
+	Usage     llm.Totals `json:"usage"`
+	UpdatedAt time.Time  `json:"updatedAt"`
 }
 
 // ResultFile is the name of the translation into language.
@@ -163,6 +165,8 @@ type Progress struct {
 	DoneChars     int
 	TotalChars    int
 	ActiveBatches int
+	// Usage is Result.Usage so far.
+	Usage llm.Totals
 }
 
 // Translator sends batches to a model.
@@ -274,7 +278,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 
 	var mu sync.Mutex // guards res and prog
 	var todo []int
-	prog := Progress{}
+	prog := Progress{Usage: res.Usage}
 	for _, b := range l.Blocks {
 		if !Translatable(b, s.References) {
 			continue
@@ -352,7 +356,14 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 					})
 					mu.Lock()
 					prog.ActiveBatches--
+					// A request the service refused costs nothing; one cut
+					// short after it began answering does.
+					if err == nil || usage.InputTokens > 0 || usage.OutputTokens > 0 {
+						res.Usage.Add(usage)
+						prog.Usage = res.Usage
+					}
 					mu.Unlock()
+					report()
 					var retry []*batch
 					switch {
 					case ctx.Err() != nil:
