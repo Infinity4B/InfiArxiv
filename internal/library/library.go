@@ -61,6 +61,8 @@ type Paper struct {
 	OpenedAt     time.Time     `json:"openedAt,omitzero"`
 	LastPage     int           `json:"lastPage,omitempty"`
 	Translations []Translation `json:"translations"`
+	// Tags are the library categories the paper is in, in no set order.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // TranslationFor returns the translation into language, if any.
@@ -202,6 +204,7 @@ func clone(p *Paper) Paper {
 	c.Authors = slices.Clone(p.Authors)
 	c.Categories = slices.Clone(p.Categories)
 	c.Translations = slices.Clone(p.Translations)
+	c.Tags = slices.Clone(p.Tags)
 	return c
 }
 
@@ -303,6 +306,7 @@ func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
 	if old, ok := l.papers[p.ID]; ok {
 		// Re-adding keeps translations and preferences.
 		p.Translations, p.Starred, p.AddedAt, p.OpenedAt, p.LastPage = old.Translations, old.Starred, old.AddedAt, old.OpenedAt, old.LastPage
+		p.Tags = old.Tags
 		if p.Version != old.Version {
 			// A new version invalidates translations and extracted text.
 			p.Translations = []Translation{}
