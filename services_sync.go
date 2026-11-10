@@ -158,6 +158,8 @@ func (s *syncer) publish(res *davsync.Result) {
 		storage.RemovePaperFiles(s.c.paths, p.ID)
 		_ = PaperRemoved.Broadcast(p.ID)
 	}
+	// The category list may have changed with the index.
+	categoriesChanged(s.c)
 }
 
 // auto syncs in the background when syncing is on.

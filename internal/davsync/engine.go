@@ -40,9 +40,6 @@ const (
 	tmpDir     = metaDir + "/tmp"
 	deletedDir = metaDir + "/deleted"
 
-	// CategoriesFile is the library's category list, merged like the index.
-	CategoriesFile = "categories.json"
-
 	// staleTemp is how old another computer's upload left in tmp/ must be
 	// to be taken as abandoned.
 	staleTemp = 24 * time.Hour
@@ -374,7 +371,7 @@ func buildTree(entries []Entry) *remoteTree {
 		switch {
 		case !nested && e.Dir:
 			t.dirs[dir] = true
-		case !nested && (dir == library.IndexFile || dir == CategoriesFile):
+		case !nested && (dir == library.IndexFile || dir == library.CategoriesFile):
 			t.files[dir] = e
 		case e.Dir:
 			if dir == metaDir {
@@ -1326,7 +1323,7 @@ func (r *run) diff(before, after []library.Paper) {
 // name: a name added on either side is kept, and one removed on either
 // side since the last sync is removed.
 func (r *run) syncCategories() error {
-	remoteData, err := r.rootFile(CategoriesFile)
+	remoteData, err := r.rootFile(library.CategoriesFile)
 	if err != nil {
 		return err
 	}
@@ -1336,7 +1333,7 @@ func (r *run) syncCategories() error {
 	}
 	var merged []string
 	var exists bool
-	err = r.lib.UpdateRootFile(CategoriesFile, func(data []byte) ([]byte, error) {
+	err = r.lib.UpdateRootFile(library.CategoriesFile, func(data []byte) ([]byte, error) {
 		if r.lib.Root() != r.root {
 			return nil, errMoved
 		}
@@ -1371,7 +1368,7 @@ func (r *run) syncCategories() error {
 	if err != nil {
 		return err
 	}
-	return r.putRootFile(CategoriesFile, data)
+	return r.putRootFile(library.CategoriesFile, data)
 }
 
 // MergeList merges two versions of a list of names that were base at the

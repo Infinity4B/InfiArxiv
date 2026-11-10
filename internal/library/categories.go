@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -161,6 +162,7 @@ func (l *Library) SetTags(id string, tags []string) (Paper, error) {
 	if len(p.Tags) == 0 {
 		p.Tags = nil
 	}
+	p.ModifiedAt = time.Now()
 	return clone(p), l.saveWithCategoriesLocked(listed)
 }
 
@@ -182,6 +184,7 @@ func (l *Library) AddTag(id, name string) (Paper, error) {
 	listed := l.categoriesLocked()
 	if !slices.Contains(p.Tags, name) {
 		p.Tags = append(slices.Clone(p.Tags), name)
+		p.ModifiedAt = time.Now()
 	}
 	return clone(p), l.saveWithCategoriesLocked(listed)
 }
@@ -242,7 +245,7 @@ func (l *Library) RenameCategory(from, to string) ([]string, error) {
 		} else {
 			tags[j] = to
 		}
-		p.Tags, changed = tags, true
+		p.Tags, p.ModifiedAt, changed = tags, time.Now(), true
 	}
 	if changed {
 		if err := l.saveLocked(); err != nil {
@@ -270,6 +273,7 @@ func (l *Library) DeleteCategory(name string) ([]string, error) {
 		if len(p.Tags) == 0 {
 			p.Tags = nil
 		}
+		p.ModifiedAt = time.Now()
 		changed = true
 	}
 	if changed {

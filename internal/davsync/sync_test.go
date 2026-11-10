@@ -468,12 +468,12 @@ func TestCategoriesMerge(t *testing.T) {
 	srv := newServer(t)
 	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
 	writeCats := func(d *device, cats string) {
-		if err := d.lib.UpdateRootFile(CategoriesFile, func([]byte) ([]byte, error) { return []byte(cats), nil }); err != nil {
+		if err := d.lib.UpdateRootFile(library.CategoriesFile, func([]byte) ([]byte, error) { return []byte(cats), nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
 	readCats := func(d *device) string {
-		data, _ := os.ReadFile(filepath.Join(d.lib.Root(), CategoriesFile))
+		data, _ := os.ReadFile(filepath.Join(d.lib.Root(), library.CategoriesFile))
 		return strings.Join(strings.Fields(string(data)), "")
 	}
 	writeCats(a, `["KV Cache","推理"]`)
@@ -582,5 +582,52 @@ func TestTombstonesSeenOnEveryServer(t *testing.T) {
 				t.Error("C uploaded the deleted paper again")
 			}
 		})
+	}
+}
+
+func TestTagsAndCategoriesSync(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.add(t, "2401.00002", "two")
+	if _, err := a.lib.CreateCategory("待读"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	b.sync(t)
+	// Each puts a different paper in a category of its own.
+	if _, err := a.lib.AddTag("2401.00001", "KV Cache"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.lib.AddTag("2401.00002", "对齐"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.lib.ReorderCategories([]string{"对齐", "待读"}); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	b.sync(t)
+	a.sync(t)
+	for _, d := range []*device{a, b} {
+		p1, _ := d.paper(t, "2401.00001")
+		p2, _ := d.paper(t, "2401.00002")
+		if !slices.Equal(p1.Tags, []string{"KV Cache"}) || !slices.Equal(p2.Tags, []string{"对齐"}) {
+			t.Errorf("%s: tags %q %q", d.name, p1.Tags, p2.Tags)
+		}
+		cats := d.lib.Categories()
+		for _, c := range []string{"待读", "KV Cache", "对齐"} {
+			if !slices.Contains(cats, c) {
+				t.Errorf("%s: categories %q lack %q", d.name, cats, c)
+			}
+		}
+	}
+	// A category deleted on one is deleted on the other.
+	if _, err := a.lib.DeleteCategory("待读"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	b.sync(t)
+	if slices.Contains(b.lib.Categories(), "待读") {
+		t.Errorf("B kept the deleted category: %q", b.lib.Categories())
 	}
 }
