@@ -3,6 +3,7 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { fitScale, sideSlack } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { pageText } from "./pagetext";
@@ -269,25 +270,14 @@ export class Overlay {
       this.pending.delete(el);
       const b = this.doc.blocks[Number(el.dataset.id)];
       if (!b) continue;
-      const fits = () => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1;
       el.classList.remove("overflow");
-      let f = 1;
-      let over = false;
-      this.setFont(el, b, f);
-      if (!fits()) {
-        let lo = MIN_FIT;
-        let hi = 1;
-        this.setFont(el, b, lo);
-        if (fits()) {
-          for (let i = 0; i < 6; i++) {
-            const mid = (lo + hi) / 2;
-            this.setFont(el, b, mid);
-            if (fits()) lo = mid;
-            else hi = mid;
-          }
-        } else over = true; // grows below its box instead
-        f = lo;
-      }
+      const { scale: f, over } = fitScale((scale) => {
+        this.setFont(el, b, scale);
+        return {
+          tall: el.scrollHeight > el.clientHeight + 1,
+          wide: el.scrollWidth > el.clientWidth + sideSlack(parseFloat(getComputedStyle(el).fontSize)),
+        };
+      }, MIN_FIT);
       this.fits.set(b.id, f);
       if (over) this.overflowing.add(b.id);
       else this.overflowing.delete(b.id);
