@@ -17,7 +17,8 @@ const layout = analyze(pages);
 const j = process.argv.indexOf("--json");
 if (j > 0) writeFileSync(process.argv[j + 1]!, JSON.stringify(layout));
 for (const b of layout.blocks) {
-  console.log(`#${b.id} p${b.page} ${b.kind.padEnd(9)} [${b.x.toFixed(0)},${b.y.toFixed(0)} ${b.w.toFixed(0)}x${b.h.toFixed(0)}] s${b.size} L${b.lines}  ${b.text.slice(0, 110)}`);
+  console.log(`#${b.id} p${b.page} ${b.kind.padEnd(9)} [${b.x.toFixed(0)},${b.y.toFixed(0)} ${b.w.toFixed(0)}x${b.h.toFixed(0)}] s${b.size} L${b.lines}${b.next !== undefined ? ` →#${b.next}` : ""}  ${b.text.slice(0, 110)}`);
 }
 const chars = layout.blocks.reduce((n, b) => n + b.text.length, 0);
-console.error(`${layout.blocks.length} blocks, ${chars} chars, ${doc.numPages} pages`);
+const links = layout.blocks.filter((b) => b.next !== undefined).length;
+console.error(`${layout.blocks.length} blocks, ${chars} chars, ${doc.numPages} pages, ${links} continued`);

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 4
+const LayoutVersion = 5
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -43,6 +44,10 @@ type Block struct {
 	// Kind is "text", "heading", "caption" or "reference".
 	Kind string `json:"kind"`
 	Text string `json:"text"`
+	// Next is the ID of the block the paragraph goes on in when a column or
+	// page break, or a table or figure set beside it, broke it off; 0 if
+	// it ends in this one. The parts are translated as one paragraph.
+	Next int `json:"next,omitempty"`
 }
 
 // Page is the size of a page in points.
@@ -78,10 +83,14 @@ func SaveLayout(dir string, l *Layout) error {
 	if len(l.Blocks) == 0 {
 		return errors.New("没有在 PDF 中找到可翻译的文字（可能是扫描版 PDF，目前不支持）")
 	}
+	continued := map[int]bool{}
 	for i := range l.Blocks {
 		b := &l.Blocks[i]
-		if b.ID != i {
+		if b.ID != i || b.Next != 0 && (b.Next <= i || b.Next >= len(l.Blocks) || continued[b.Next]) {
 			return errors.New("段落编号无效")
+		}
+		if b.Next != 0 {
+			continued[b.Next] = true
 		}
 		b.Text = strings.TrimSpace(b.Text)
 	}
@@ -222,22 +231,54 @@ func Translatable(b Block, references bool) bool {
 	return letters >= 2
 }
 
+// units groups ids into what is translated as one segment, in reading
+// order: the blocks of a paragraph broken across blocks (see Block.Next),
+// as far as they are all in ids, or else a single block.
+func units(blocks []Block, ids []int) [][]int {
+	in := map[int]bool{}
+	for _, id := range ids {
+		in[id] = true
+	}
+	continued := map[int]bool{}
+	for _, id := range ids {
+		if n := blocks[id].Next; n > id && in[n] {
+			continued[n] = true
+		}
+	}
+	var out [][]int
+	for _, id := range ids {
+		if continued[id] {
+			continue // in the unit of the block it continues
+		}
+		u := []int{id}
+		for n := blocks[id].Next; n > u[len(u)-1] && n < len(blocks) && in[n]; n = blocks[n].Next {
+			u = append(u, n)
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
 // plan packs the blocks of todo into batches of about max source
 // characters, keeping reading order. A batch ends early at a heading once
-// it is more than half full, so that sections stay together.
+// it is more than half full, so that sections stay together. The blocks of
+// a broken paragraph always share a batch.
 func plan(blocks []Block, todo []int, max int) []*batch {
 	var out []*batch
 	cur := &batch{}
-	for _, id := range todo {
-		b := blocks[id]
-		n := len([]rune(b.Text))
+	for _, u := range units(blocks, todo) {
+		b := blocks[u[0]]
+		n := 0
+		for _, id := range u {
+			n += len([]rune(blocks[id].Text))
+		}
 		full := cur.chars > 0 && (cur.chars+n > max || len(cur.ids) >= 120 ||
 			b.Kind == "heading" && cur.chars > max/2)
 		if full {
 			out = append(out, cur)
 			cur = &batch{}
 		}
-		cur.ids = append(cur.ids, id)
+		cur.ids = append(cur.ids, u...)
 		cur.chars += n
 	}
 	if len(cur.ids) > 0 {
@@ -277,21 +318,33 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 	t.mu.Unlock()
 
 	var mu sync.Mutex // guards res and prog
-	var todo []int
+	var todo, all []int
 	prog := Progress{Usage: res.Usage}
 	for _, b := range l.Blocks {
-		if !Translatable(b, s.References) {
-			continue
+		if Translatable(b, s.References) {
+			all = append(all, b.ID)
 		}
-		n := len([]rune(b.Text))
+	}
+	// A broken paragraph is translated whole: a part translated on its own
+	// (by a version that did not join them) is translated again with the
+	// rest.
+	for _, u := range units(l.Blocks, all) {
+		if slices.ContainsFunc(u, func(id int) bool { _, ok := res.Items[id]; return !ok }) {
+			for _, id := range u {
+				delete(res.Items, id)
+			}
+		}
+	}
+	for _, id := range all {
+		n := len([]rune(l.Blocks[id].Text))
 		prog.Total++
 		prog.TotalChars += n
-		if _, ok := res.Items[b.ID]; ok {
+		if _, ok := res.Items[id]; ok {
 			prog.Done++
 			prog.DoneChars += n
 			continue
 		}
-		todo = append(todo, b.ID)
+		todo = append(todo, id)
 	}
 	res.Failed = nil
 	report := func() {
@@ -585,11 +638,12 @@ const stallTimeout = 2 * time.Minute
 var errStalled = errors.New("模型服务长时间没有响应")
 
 // request sends one batch and calls onSegments with each segment as its
-// closing tag arrives. It returns the IDs it got.
+// closing tag arrives, the parts of a broken paragraph together. It
+// returns the block IDs it got.
 func (t *Translator) request(ctx context.Context, system string, l *Layout, b *batch, onSegments func([]Segment)) (map[int]bool, llm.Usage, error) {
-	want := map[int]bool{}
-	for _, id := range b.ids {
-		want[id] = true
+	want := map[int][]int{} // segment ID: its blocks
+	for _, u := range units(l.Blocks, b.ids) {
+		want[u[0]] = u
 	}
 	got := map[int]bool{}
 	var buf strings.Builder
@@ -601,9 +655,21 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 		for _, m := range ms {
 			id := atoi(text[m[2]:m[3]])
 			body := cleanSegment(text[m[4]:m[5]])
-			if want[id] && !got[id] && body != "" {
-				got[id] = true
-				segs = append(segs, Segment{ID: id, Text: body})
+			u := want[id]
+			if u == nil || got[id] || body == "" {
+				continue
+			}
+			parts := []string{body}
+			if len(u) > 1 {
+				weights := make([]int, len(u))
+				for i, bid := range u {
+					weights[i] = len([]rune(l.Blocks[bid].Text))
+				}
+				parts = splitTranslation(body, weights)
+			}
+			for i, bid := range u {
+				got[bid] = true
+				segs = append(segs, Segment{ID: bid, Text: parts[i]})
 			}
 		}
 		if len(ms) > 0 {
@@ -712,7 +778,7 @@ func systemPrompt(s Settings) string {
 		fmt.Fprintf(&b, "Abstract (context only, do not output it): %s\n", abs)
 	}
 	b.WriteString(`
-The input is a run of consecutive segments in reading order, each written as <seg id="N">…</seg>. The text was extracted from a PDF, so it may contain line-break hyphens, stray spaces and garbled math symbols. A paragraph broken by a column or page break arrives as several segments: translate each fragment so that consecutive fragments read as one continuous paragraph, but keep each fragment's content in its own segment.
+The input is a run of consecutive segments in reading order, each written as <seg id="N">…</seg>. The text was extracted from a PDF, so it may contain line-break hyphens, stray spaces and garbled math symbols. A paragraph that a column or page break, or a table or figure beside it, broke apart has been joined back into one segment: translate it as one paragraph.
 
 Rules:
 - Answer with every segment, in the same order, as <seg id="N">translation</seg>, one per line, and nothing else: no notes, no code fences.
@@ -729,16 +795,22 @@ Rules:
 	return b.String()
 }
 
+// userPrompt writes the blocks of ids as segments, a broken paragraph as
+// one, under the ID of its first block.
 func userPrompt(l *Layout, ids []int) string {
 	var b strings.Builder
-	for _, id := range ids {
-		blk := l.Blocks[id]
+	for _, u := range units(l.Blocks, ids) {
+		blk := l.Blocks[u[0]]
 		kind := ""
 		if blk.Kind == "heading" || blk.Kind == "caption" {
 			kind = ` kind="` + blk.Kind + `"`
 		}
-		text := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(blk.Text)
-		fmt.Fprintf(&b, "<seg id=\"%d\"%s>%s</seg>\n", id, kind, text)
+		parts := make([]string, len(u))
+		for i, id := range u {
+			parts[i] = l.Blocks[id].Text
+		}
+		text := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(joinParts(parts))
+		fmt.Fprintf(&b, "<seg id=\"%d\"%s>%s</seg>\n", u[0], kind, text)
 	}
 	return b.String()
 }

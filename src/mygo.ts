@@ -25,6 +25,7 @@ export interface Block {
   lines: number;
   kind: string;
   text: string;
+  next?: number;
 }
 
 /** Category is an arXiv subject to browse. */
