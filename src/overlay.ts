@@ -401,26 +401,109 @@ export class Overlay {
 
 const escapeHTML = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
-/** renderInline turns a translation into HTML, with <b>…</b> as bold and
- * $…$ as KaTeX; everything else is text. */
-export function renderInline(text: string): string {
-  return boldRuns(text)
-    .map((r) => (r.bold ? `<strong>${renderMath(r.text)}</strong>` : renderMath(r.text)))
-    .join("");
+interface Piece {
+  text: string;
+  math: boolean;
+  bold: boolean;
+  /** The unbreakable group the piece is in, around one formula. */
+  nobr?: number;
 }
 
-function renderMath(text: string): string {
-  let out = "";
-  const re = /\$([^$\n]{1,400}?)\$/g;
-  let last = 0;
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    out += escapeHTML(text.slice(last, m.index));
-    try {
-      out += katex.renderToString(m[1]!, { throwOnError: false, output: "html", strict: "ignore" });
-    } catch {
-      out += escapeHTML(m[0]);
-    }
-    last = m.index + m[0].length;
+/** What may not break from the formula after it: opening punctuation and
+ * the letters of the word the formula goes on (H in H$_2$). */
+const glueBefore = /[（「『《〈【〔［｛]?[^\s⺀-鿿豈-﫿　-〿＀-￯]*$/;
+/** What may not break from the formula before it: the rest of the word,
+ * and closing punctuation. */
+const glueAfter = /^[^\s⺀-鿿豈-﫿　-〿＀-￯]*[，。、；：？！）」』》〉】〕］｝％～]*/;
+
+/** renderInline turns a translation into HTML, with <b>…</b> as bold and
+ * $…$ as KaTeX; everything else is text. WebKit may break a line on either
+ * side of a formula's boxes whatever is next to them, so each formula goes
+ * in an unbreakable span with the punctuation and letters it holds on to:
+ * （$H_2$）。 never leaves ）。 at the start of a line. */
+export function renderInline(text: string): string {
+  const pieces: Piece[] = [];
+  for (const r of boldRuns(text)) {
+    // Text and formulas alternate.
+    r.text.split(/(\$[^$\n]{1,400}?\$)/).forEach((t, i) => {
+      if (t) pieces.push({ text: t, math: i % 2 === 1, bold: r.bold });
+    });
   }
-  return out + escapeHTML(text.slice(last));
+  const out: Piece[] = [];
+  let groups = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i]!;
+    if (!p.math) {
+      out.push(p);
+      continue;
+    }
+    const prev = out[out.length - 1];
+    const g = prev?.math ? prev.nobr! : ++groups;
+    if (prev && !prev.math && prev.nobr === undefined) {
+      const tail = glueBefore.exec(prev.text)![0];
+      if (tail) {
+        prev.text = prev.text.slice(0, prev.text.length - tail.length);
+        out.push({ text: tail, math: false, bold: prev.bold, nobr: g });
+      }
+    }
+    out.push({ ...p, nobr: g });
+    const next = pieces[i + 1];
+    if (next && !next.math) {
+      const head = glueAfter.exec(next.text)![0];
+      if (head) {
+        out.push({ text: head, math: false, bold: next.bold, nobr: g });
+        next.text = next.text.slice(head.length);
+      }
+    }
+  }
+  let html = "";
+  let open: number | undefined;
+  for (const p of out) {
+    if (!p.text) continue;
+    if (p.nobr !== open) {
+      if (open !== undefined) html += "</span>";
+      if (p.nobr !== undefined) html += `<span class="tr-nobr">`;
+      open = p.nobr;
+    }
+    const inner = p.math ? tex(p.text) : escapeHTML(p.text);
+    html += p.bold ? `<strong>${inner}</strong>` : inner;
+  }
+  return open === undefined ? html : html + "</span>";
+}
+
+/** tex renders $…$ with KaTeX, or leaves it as text if it cannot. */
+function tex(src: string): string {
+  try {
+    return breakInside(katex.renderToString(src.slice(1, -1), { throwOnError: false, output: "html", strict: "ignore" }));
+  } catch {
+    return escapeHTML(src);
+  }
+}
+
+/** breakInside lets a formula in an unbreakable span break again where
+ * KaTeX lets it, between its boxes after the first. WebKit takes a break
+ * before a box from the elements it starts, so the formula's own element
+ * may not wrap, or the line could break before its first box. */
+function breakInside(html: string): string {
+  const open = /<span class="katex-html"[^>]*>/.exec(html);
+  // A \\ in the formula breaks its line by a rule for the boxes alone.
+  if (!open || html.includes("katex-newline")) return html;
+  const start = open.index + open[0].length;
+  if (!html.startsWith("<span", start)) return html;
+  const first = spanEnd(html, start);
+  const end = spanEnd(html, open.index) - "</span>".length;
+  if (first < 0 || end <= first) return html;
+  return `${html.slice(0, first)}<span class="tr-wrap">${html.slice(first, end)}</span>${html.slice(end)}`;
+}
+
+/** spanEnd returns where the <span> element that starts at i ends, or -1. */
+function spanEnd(html: string, i: number): number {
+  const re = /<span\b|<\/span>/g;
+  re.lastIndex = i;
+  let depth = 0;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    depth += m[0] === "</span>" ? -1 : 1;
+    if (depth === 0) return m.index + m[0].length;
+  }
+  return -1;
 }

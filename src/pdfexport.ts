@@ -292,63 +292,95 @@ export function runsOf(text: string): Run[] {
 
 // ----------------------------------------------------------- line breaks
 
-interface Atom {
+/** Metrics measures and filters text for one font: Face, or a stand-in in
+ * tests. */
+export interface Metrics {
+  width(text: string): number;
+  clean(text: string): string;
+}
+
+export interface Atom<F extends Metrics = Face> {
   text: string;
   script: Script;
-  face: Face;
+  face: F;
   space: boolean;
   /** Width at size 1. */
   w: number;
+  /** No line may break before this atom: it is closing punctuation, follows
+   * opening punctuation, or goes on a word across a change of script or
+   * face (H, then the subscript 2). */
+  glue?: boolean;
 }
 
-const cjk = /[⺀-鿿豈-﫿　-〿＀-￯]/;
+const cjk = /[⺀-鿿豈-﫿　-〿＀-￯]/;
 const noStart = /^[，。、；：？！）」』”’》〉】%,.;:!?)\]}·…—～]/;
 const noEnd = /[（「『“‘《〈【(\[{]$/;
 const scale = (s: Script) => (s === 0 ? 1 : 0.7);
 
 /** atomsOf breaks runs into what a line may break between, in face, or
- * in bold for bold runs. */
-function atomsOf(runs: Run[], face: Face, bold: Face): Atom[] {
-  const atoms: Atom[] = [];
+ * in bold for bold runs. It keeps the Chinese rules for line breaks, no
+ * closing punctuation at the start of a line and no opening one at its end,
+ * by gluing atoms to the one before them, whatever their script and face. */
+export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F): Atom<F>[] {
+  const atoms: Atom<F>[] = [];
   for (const r of runs) {
     const f = r.bold ? bold : face;
     const text = f.clean(r.text.replace(/\s+/g, " "));
-    for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
+    for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
       const t = m[0];
       atoms.push({ text: t, script: r.script, face: f, space: t.startsWith(" "), w: f.width(t) * scale(r.script) });
     }
   }
-  // Keep closing punctuation with what precedes it, opening with what follows.
-  const out: Atom[] = [];
-  for (const a of atoms) {
-    const prev = out[out.length - 1];
-    if (prev && !prev.space && !a.space && a.script === prev.script && a.face === prev.face && (noStart.test(a.text) || noEnd.test(prev.text)) && [...prev.text].length < 8) {
-      prev.text += a.text;
-      prev.w += a.w;
-    } else out.push({ ...a });
-  }
-  return out;
+  let prev = -1; // the last atom that is not a space
+  atoms.forEach((a, i) => {
+    if (a.space) return;
+    const p = atoms[prev];
+    if (p) {
+      // With the spaces between them, which would let the line break there.
+      if (noStart.test(a.text) || noEnd.test(p.text)) for (let k = prev + 1; k <= i; k++) atoms[k]!.glue = true;
+      // Within one run, a word is one atom already.
+      else if (prev === i - 1 && !cjk.test(p.text.slice(-1)) && !cjk.test(a.text[0]!)) a.glue = true;
+    }
+    prev = i;
+  });
+  return atoms;
 }
 
-interface Line {
-  atoms: Atom[];
+export interface Line<F extends Metrics = Face> {
+  atoms: Atom<F>[];
   w: number;
 }
 
-function breakLines(atoms: Atom[], max: number): Line[] {
-  const lines: Line[] = [];
-  let cur: Line = { atoms: [], w: 0 };
+/** breakLines fills lines up to max wide, breaking only before atoms that
+ * are not glued to the one before them. A glued chain wider than a line is
+ * broken where it has to be. */
+export function breakLines<F extends Metrics>(atoms: Atom<F>[], max: number): Line<F>[] {
+  const lines: Line<F>[] = [];
+  let cur: Line<F> = { atoms: [], w: 0 };
   const flush = () => {
     while (cur.atoms.length && cur.atoms[cur.atoms.length - 1]!.space) cur.w -= cur.atoms.pop()!.w;
     if (cur.atoms.length) lines.push(cur);
     cur = { atoms: [], w: 0 };
   };
-  for (const a of atoms) {
-    if (a.space && !cur.atoms.length) continue;
-    if (cur.w + a.w > max && cur.atoms.length) flush();
-    if (a.space && !cur.atoms.length) continue;
+  const put = (a: Atom<F>) => {
+    if (a.space && !cur.atoms.length) return;
     cur.atoms.push(a);
     cur.w += a.w;
+  };
+  for (let i = 0; i < atoms.length; ) {
+    // The chain: this atom and those glued to it.
+    let j = i + 1;
+    while (atoms[j]?.glue) j++;
+    const chain = atoms.slice(i, j);
+    i = j;
+    const w = chain.reduce((s, a) => s + a.w, 0);
+    if (cur.w + w > max && cur.atoms.length) flush();
+    if (w <= max) chain.forEach(put);
+    // Wider than a line: break inside it, as if nothing were glued.
+    else for (const a of chain) {
+      if (cur.w + a.w > max && cur.atoms.length) flush();
+      put(a);
+    }
   }
   flush();
   return lines;
