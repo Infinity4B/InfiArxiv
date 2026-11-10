@@ -1,0 +1,58 @@
+import { describe, expect, it, vi } from "vitest";
+
+// A stand-in for KaTeX, to read the structure around its boxes: one box,
+// or for a formula with = in it, KaTeX's own shape with a box on each side.
+const box = (s: string) => `<span class="katex-base"><span class="mord">${s}</span></span>`;
+vi.mock("katex", () => ({
+  default: {
+    renderToString: (src: string) =>
+      src.includes("=")
+        ? `<span class="katex"><span class="katex-html" aria-hidden="true">${src.split("=").map(box).join("")}</span></span>`
+        : `<k>${src}</k>`,
+  },
+}));
+const { renderInline } = await import("./overlay");
+
+describe("renderInline", () => {
+  it("keeps a formula with the brackets and stop around it", () => {
+    expect(renderInline("称为重击者（$H_2$）。$H_2$ 为摆脱")).toBe(
+      `称为重击者<span class="tr-nobr">（<k>H_2</k>）。</span><span class="tr-nobr"><k>H_2</k></span> 为摆脱`,
+    );
+  });
+
+  it("keeps the letters a formula goes on", () => {
+    expect(renderInline("水是 H$_2$O，对吧")).toBe(`水是 <span class="tr-nobr">H<k>_2</k>O，</span>对吧`);
+  });
+
+  it("leaves a formula between spaces or Chinese characters on its own", () => {
+    expect(renderInline("设 $x$ 为输入，记作$y$即可")).toBe(
+      `设 <span class="tr-nobr"><k>x</k></span> 为输入，记作<span class="tr-nobr"><k>y</k></span>即可`,
+    );
+  });
+
+  it("keeps bold, across the edge of the bold span", () => {
+    expect(renderInline("<b>重击者（$H_2$</b>）：是")).toBe(
+      `<strong>重击者</strong><span class="tr-nobr"><strong>（</strong><strong><k>H_2</k></strong>）：</span>是`,
+    );
+    expect(renderInline("<b>主要结果</b>：好")).toBe(`<strong>主要结果</strong>：好`);
+  });
+
+  it("escapes text, in and out of the span", () => {
+    expect(renderInline(`a<c & "d" ($x$)>`)).toBe(`a&lt;c &amp; "d" <span class="tr-nobr">(<k>x</k>)&gt;</span>`.replace(`"d"`, "&quot;d&quot;"));
+  });
+
+  it("puts adjacent formulas in one span", () => {
+    expect(renderInline("值 $a$$b$。")).toBe(`值 <span class="tr-nobr"><k>a</k><k>b</k>。</span>`);
+  });
+
+  it("lets a formula break between its boxes, but not before the first", () => {
+    expect(renderInline("（$a=b=c$）")).toBe(
+      `<span class="tr-nobr">（<span class="katex"><span class="katex-html" aria-hidden="true">${box("a")}` +
+        `<span class="tr-wrap">${box("b")}${box("c")}</span></span></span>）</span>`,
+    );
+  });
+
+  it("leaves text without formulas alone", () => {
+    expect(renderInline("没有公式，<b>粗体</b>。")).toBe("没有公式，<strong>粗体</strong>。");
+  });
+});

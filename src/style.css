@@ -454,6 +454,11 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .tr-block.caption { text-align: left; }
 .tr-block.overflow { height: auto !important; overflow: visible; z-index: 1; box-shadow: 0 2px 6px rgba(0,0,0,0.12); }
 .tr-block .katex { font-size: 1em; }
+/* A formula with the punctuation next to it, which may not start or end a
+   line (see renderInline). The formula still breaks where KaTeX lets it,
+   between its boxes after the first. */
+.tr-nobr { white-space: nowrap; }
+.tr-wrap { white-space: normal; }
 .tr-block ::selection { background: rgba(198, 40, 40, 0.28); }
 body.peek-original .tr-layer { visibility: hidden; }
 .tr-probe { position: absolute; left: 0; top: 0; height: 0; visibility: hidden; }
