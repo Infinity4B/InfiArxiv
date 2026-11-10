@@ -1,0 +1,555 @@
+package davsync
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"infiarxiv/internal/library"
+)
+
+func TestAddAndTranslateReachesOtherDevice(t *testing.T) {
+	for _, depth := range []string{"", "refuse", "shallow"} {
+		t.Run("depth="+depth, func(t *testing.T) {
+			srv := newServer(t)
+			srv.depth = depth
+			a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+			a.add(t, "2401.00001", "one")
+			a.translate(t, "2401.00001", "译文")
+			res := a.sync(t)
+			if res.Uploaded != 3 {
+				t.Errorf("A uploaded %d files, want 3", res.Uploaded)
+			}
+			if _, ok := srv.read(t, "2401.00001/translated.zh-Hans.pdf"); !ok {
+				t.Fatal("translated PDF not on the server")
+			}
+			res = b.sync(t)
+			if len(res.Changed) != 1 || res.Changed[0].ID != "2401.00001" {
+				t.Fatalf("B: changed %v", res.Changed)
+			}
+			p, ok := b.paper(t, "2401.00001")
+			if !ok {
+				t.Fatal("B lacks the paper")
+			}
+			if tr := p.TranslationFor("zh-Hans"); tr == nil || tr.File != "translated.zh-Hans.pdf" {
+				t.Fatalf("B's translation: %+v", tr)
+			}
+			for _, f := range []string{"paper.pdf", "translation.zh-Hans.json", "translated.zh-Hans.pdf"} {
+				want, _ := a.read(t, "2401.00001/"+f)
+				if got, _ := b.read(t, "2401.00001/"+f); got != want {
+					t.Errorf("B's %s = %q, want %q", f, got, want)
+				}
+			}
+			// Nothing is left behind in tmp/.
+			if left := srv.list(t, tmpDir); len(left) != 0 {
+				t.Errorf("tmp/ holds %v", left)
+			}
+		})
+	}
+}
+
+func TestEditsToDifferentPapersBothSurvive(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.add(t, "2401.00002", "two")
+	a.sync(t)
+	b.sync(t)
+
+	if _, err := a.lib.Update("2401.00001", func(p *library.Paper) { p.Title = "Renamed on A" }); err != nil {
+		t.Fatal(err)
+	}
+	a.translate(t, "2401.00001", "A 的译文")
+	if _, err := b.lib.Update("2401.00002", func(p *library.Paper) { p.Starred = true }); err != nil {
+		t.Fatal(err)
+	}
+	b.add(t, "2401.00003", "three")
+	a.sync(t)
+	b.sync(t)
+	a.sync(t)
+
+	for _, d := range []*device{a, b} {
+		p1, _ := d.paper(t, "2401.00001")
+		p2, _ := d.paper(t, "2401.00002")
+		_, has3 := d.paper(t, "2401.00003")
+		if p1.Title != "Renamed on A" || p1.TranslationFor("zh-Hans") == nil || !p2.Starred || !has3 {
+			t.Errorf("%s: paper 1 %q translated %v, paper 2 starred %v, has paper 3 %v", d.name, p1.Title, p1.TranslationFor("zh-Hans") != nil, p2.Starred, has3)
+		}
+		if got, _ := d.read(t, "2401.00001/translation.zh-Hans.json"); !strings.Contains(got, "A 的译文") {
+			t.Errorf("%s: translation %q", d.name, got)
+		}
+	}
+}
+
+func TestSamePaperEditedOnBothKeepsNewerAndMergesTranslations(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.sync(t)
+	b.sync(t)
+	a.translate(t, "2401.00001", "译文")
+	time.Sleep(5 * time.Millisecond)
+	if _, err := b.lib.Update("2401.00001", func(p *library.Paper) { p.Title = "Renamed on B" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.lib.MarkOpened("2401.00001", 7); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	b.sync(t)
+	a.sync(t)
+	for _, d := range []*device{a, b} {
+		p, _ := d.paper(t, "2401.00001")
+		if p.Title != "Renamed on B" || p.TranslationFor("zh-Hans") == nil || p.LastPage != 7 {
+			t.Errorf("%s: %q, translation %v, page %d", d.name, p.Title, p.TranslationFor("zh-Hans"), p.LastPage)
+		}
+	}
+}
+
+func TestConflictKeepsCopy(t *testing.T) {
+	for _, localNewer := range []bool{true, false} {
+		t.Run(map[bool]string{true: "local newer", false: "remote newer"}[localNewer], func(t *testing.T) {
+			srv := newServer(t)
+			a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+			a.add(t, "2401.00001", "one")
+			a.translate(t, "2401.00001", "original")
+			a.sync(t)
+			b.sync(t)
+
+			rel := "2401.00001/translation.zh-Hans.json"
+			a.write(t, rel, "edited on A")
+			a.sync(t)
+			b.write(t, rel, "edited on B, longer")
+			if localNewer {
+				b.setMTime(t, rel, time.Now().Add(time.Hour))
+			} else {
+				b.setMTime(t, rel, time.Now().Add(-time.Hour))
+			}
+			res := b.sync(t)
+			if res.Conflicts != 1 {
+				t.Fatalf("conflicts = %d", res.Conflicts)
+			}
+			a.sync(t)
+
+			winner, loser := "edited on B, longer", "edited on A"
+			if !localNewer {
+				winner, loser = loser, winner
+			}
+			for _, d := range []*device{a, b} {
+				if got, _ := d.read(t, rel); got != winner {
+					t.Errorf("%s: %s = %q, want %q", d.name, rel, got, winner)
+				}
+				var copies []string
+				for _, f := range d.files(t, "2401.00001") {
+					if strings.Contains(f, "冲突") {
+						copies = append(copies, f)
+					}
+				}
+				if len(copies) != 1 {
+					t.Fatalf("%s: conflict copies %v", d.name, copies)
+				}
+				if got, _ := d.read(t, "2401.00001/"+copies[0]); got != loser {
+					t.Errorf("%s: copy %s = %q, want %q", d.name, copies[0], got, loser)
+				}
+				if !strings.HasPrefix(copies[0], "translation.zh-Hans (冲突 ") || !strings.HasSuffix(copies[0], ").json") {
+					t.Errorf("copy named %q", copies[0])
+				}
+			}
+			// Settled: syncing again changes nothing.
+			if res := b.sync(t); res.Uploaded+res.Downloaded+res.Conflicts != 0 {
+				t.Errorf("third sync did %+v", res)
+			}
+		})
+	}
+}
+
+func TestDeletePropagatesAndIsNotResurrected(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.add(t, "2401.00002", "two")
+	a.sync(t)
+	b.sync(t)
+	// C has a copy of the library made before the deletion, and never
+	// synced: nothing tells it the paper went but the tombstone.
+	c := newDevice(t, srv, "C")
+	c.add(t, "2401.00001", "one")
+
+	if err := a.lib.Delete("2401.00001"); err != nil {
+		t.Fatal(err)
+	}
+	a.m.NoteDeleted("2401.00001")
+	a.sync(t)
+	if _, ok := srv.read(t, "2401.00001/paper.pdf"); ok {
+		t.Error("the deleted paper's folder is still on the server")
+	}
+	if names := srv.list(t, deletedDir); len(names) != 1 || !strings.HasPrefix(names[0], "2401.00001~") {
+		t.Errorf("tombstones: %v", names)
+	}
+
+	res := b.sync(t)
+	if len(res.Removed) != 1 {
+		t.Errorf("B removed %v", res.Removed)
+	}
+	c.sync(t)
+	for _, d := range []*device{a, b, c} {
+		if _, ok := d.paper(t, "2401.00001"); ok {
+			t.Errorf("%s still has the deleted paper", d.name)
+		}
+		if files := d.files(t, "2401.00001"); files != nil {
+			t.Errorf("%s still has its files: %v", d.name, files)
+		}
+		if _, ok := d.paper(t, "2401.00002"); !ok {
+			t.Errorf("%s lost the other paper", d.name)
+		}
+	}
+	if _, ok := srv.read(t, "2401.00001/paper.pdf"); ok {
+		t.Error("C uploaded the deleted paper again")
+	}
+	idx, _ := srv.read(t, library.IndexFile)
+	if strings.Contains(idx, "2401.00001\"") {
+		t.Error("the server's index names the deleted paper")
+	}
+}
+
+func TestDeletionNotNotedIsFoundToo(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.sync(t)
+	b.sync(t)
+	if err := b.lib.Delete("2401.00001"); err != nil {
+		t.Fatal(err)
+	}
+	b.sync(t)
+	a.sync(t)
+	if _, ok := a.paper(t, "2401.00001"); ok {
+		t.Error("A still has the paper deleted on B")
+	}
+}
+
+func TestPaperAddedAgainAfterDeletionStays(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.sync(t)
+	b.sync(t)
+	if err := a.lib.Delete("2401.00001"); err != nil {
+		t.Fatal(err)
+	}
+	a.m.NoteDeleted("2401.00001")
+	a.sync(t)
+	time.Sleep(5 * time.Millisecond)
+	// Added again later, on B, which has not synced the deletion.
+	if _, err := b.lib.Update("2401.00001", func(p *library.Paper) { p.Title = "Kept on B" }); err != nil {
+		t.Fatal(err)
+	}
+	b.sync(t)
+	a.sync(t)
+	for _, d := range []*device{a, b} {
+		p, ok := d.paper(t, "2401.00001")
+		if !ok || p.Title != "Kept on B" {
+			t.Fatalf("%s: paper %v %q", d.name, ok, p.Title)
+		}
+		if _, ok := d.read(t, "2401.00001/paper.pdf"); !ok {
+			t.Errorf("%s lacks the PDF", d.name)
+		}
+	}
+}
+
+func TestInterruptedUploadResumes(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", strings.Repeat("x", 1<<16))
+	a.add(t, "2401.00002", "two")
+	before, _ := os.ReadFile(filepath.Join(a.lib.Root(), library.IndexFile))
+	srv.failPut = func(path string) bool { return strings.Contains(path, "/tmp/") && !strings.Contains(path, "library.json") }
+	if _, err := a.m.Run(context.Background(), a.config()); err == nil {
+		t.Fatal("sync with a broken upload succeeded")
+	} else if st := a.m.Status(); st.LastError == "" || st.Running {
+		t.Errorf("status %+v", st)
+	}
+	// Nothing half written is in place, and the library is untouched.
+	if _, ok := srv.read(t, "2401.00001/paper.pdf"); ok {
+		t.Error("a half uploaded file is in place")
+	}
+	if after, _ := os.ReadFile(filepath.Join(a.lib.Root(), library.IndexFile)); string(after) != string(before) {
+		t.Error("the local index changed")
+	}
+	srv.failPut = nil
+	a.sync(t)
+	if left := srv.list(t, tmpDir); len(left) != 0 {
+		t.Errorf("tmp/ holds %v", left)
+	}
+	b.sync(t)
+	want, _ := a.read(t, "2401.00001/paper.pdf")
+	if got, _ := b.read(t, "2401.00001/paper.pdf"); got != want {
+		t.Error("B's PDF differs")
+	}
+}
+
+func TestInterruptedDownloadLeavesLibraryWhole(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.sync(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	b.m.OnStatus = func(s Status) {
+		if s.Progress.Total > 0 {
+			cancel()
+		}
+	}
+	if _, err := b.m.Run(ctx, b.config()); !errors.Is(err, ErrCanceled) {
+		t.Fatalf("err = %v, want ErrCanceled", err)
+	}
+	b.m.OnStatus = nil
+	if _, ok := b.paper(t, "2401.00001"); ok {
+		t.Error("B lists a paper whose files did not arrive")
+	}
+	b.sync(t)
+	if _, ok := b.paper(t, "2401.00001"); !ok {
+		t.Error("B lacks the paper after syncing again")
+	}
+}
+
+func TestWrongPassword(t *testing.T) {
+	srv := newServer(t)
+	a := newDevice(t, srv, "A")
+	a.add(t, "2401.00001", "one")
+	before, _ := os.ReadFile(filepath.Join(a.lib.Root(), library.IndexFile))
+	cfg := a.config()
+	cfg.Password = "wrong"
+	_, err := a.m.Run(context.Background(), cfg)
+	if !errors.Is(err, ErrAuth) {
+		t.Fatalf("err = %v, want ErrAuth", err)
+	}
+	if !strings.Contains(err.Error(), "密码") {
+		t.Errorf("message %q", err)
+	}
+	if _, err := Test(context.Background(), cfg); !errors.Is(err, ErrAuth) {
+		t.Errorf("Test: %v", err)
+	}
+	after, _ := os.ReadFile(filepath.Join(a.lib.Root(), library.IndexFile))
+	if string(after) != string(before) {
+		t.Error("the local index changed")
+	}
+	if st := a.m.Status(); !strings.Contains(st.LastError, "密码") {
+		t.Errorf("status error %q", st.LastError)
+	}
+}
+
+func TestUnreachableServer(t *testing.T) {
+	srv := newServer(t)
+	a := newDevice(t, srv, "A")
+	cfg := a.config()
+	srv.Close()
+	_, err := a.m.Run(context.Background(), cfg)
+	if err == nil || !strings.Contains(err.Error(), "无法连接") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUnchangedFilesNotTransferred(t *testing.T) {
+	srv := newServer(t)
+	srv.depth = "refuse"
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", strings.Repeat("big ", 1<<16))
+	a.translate(t, "2401.00001", "译文")
+	a.sync(t)
+	b.sync(t)
+
+	srv.reset()
+	a.sync(t)
+	b.sync(t)
+	if n, p := srv.count("GET"), srv.count("PUT"); n != 0 || p != 0 {
+		t.Errorf("syncing unchanged libraries made %d GETs and %d PUTs", n, p)
+	}
+	// A file touched but not changed is not uploaded either.
+	a.setMTime(t, "2401.00001/paper.pdf", time.Now().Add(time.Minute))
+	srv.reset()
+	if res := a.sync(t); res.Uploaded != 0 || srv.count("PUT") != 0 {
+		t.Errorf("touched file uploaded: %+v", res)
+	}
+	// A changed file is the only one transferred.
+	a.write(t, "2401.00001/translation.zh-Hans.json", `{"items":{"0":"新译文"}}`)
+	a.sync(t)
+	srv.reset()
+	if res := b.sync(t); res.Downloaded != 1 {
+		t.Errorf("B downloaded %d files", res.Downloaded)
+	}
+	srv.mu.Lock()
+	gets := srv.gets
+	srv.mu.Unlock()
+	for p := range gets {
+		if strings.HasSuffix(p, ".pdf") {
+			t.Errorf("B downloaded %s again", p)
+		}
+	}
+}
+
+func TestBusyPaperIsLeftAlone(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.sync(t)
+	b.sync(t)
+	a.write(t, "2401.00001/translation.zh-Hans.json", "from A")
+	a.sync(t)
+	b.m.Busy = func(id string) bool { return id == "2401.00001" }
+	res := b.sync(t)
+	if !slices.Contains(res.Skipped, "2401.00001") {
+		t.Errorf("skipped %v", res.Skipped)
+	}
+	if _, ok := b.read(t, "2401.00001/translation.zh-Hans.json"); ok {
+		t.Error("a busy paper's file was replaced")
+	}
+	b.m.Busy = nil
+	b.sync(t)
+	if got, _ := b.read(t, "2401.00001/translation.zh-Hans.json"); got != "from A" {
+		t.Errorf("after: %q", got)
+	}
+}
+
+func TestMovedLibraryIsNotTransferredAgain(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "one")
+	a.translate(t, "2401.00001", "译文")
+	a.sync(t)
+	b.sync(t)
+	dest := filepath.Join(t.TempDir(), "moved")
+	if err := a.lib.Move(dest, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	srv.reset()
+	res := a.sync(t)
+	if res.Uploaded+res.Downloaded+res.Deleted+res.Conflicts != 0 || srv.count("PUT") != 0 {
+		t.Errorf("after moving: %+v, %d PUTs", res, srv.count("PUT"))
+	}
+}
+
+func TestAnotherLibraryOpenedLosesNothing(t *testing.T) {
+	srv := newServer(t)
+	a := newDevice(t, srv, "A")
+	a.add(t, "2401.00001", "one")
+	a.sync(t)
+	// Another library, with a different copy of the same paper and none
+	// of the first one's other files.
+	other := filepath.Join(t.TempDir(), "other")
+	o, err := library.Open(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	od := deviceWith(t, srv, "A2", o)
+	od.add(t, "2401.00001", "a different copy")
+	if err := a.lib.Switch(other, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	copies := 0
+	for _, f := range a.files(t, "2401.00001") {
+		if strings.Contains(f, "冲突") {
+			copies++
+		}
+	}
+	if copies != 1 {
+		t.Errorf("conflict copies: %v", a.files(t, "2401.00001"))
+	}
+}
+
+func TestCategoriesMerge(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	writeCats := func(d *device, cats string) {
+		if err := d.lib.UpdateRootFile(CategoriesFile, func([]byte) ([]byte, error) { return []byte(cats), nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readCats := func(d *device) string {
+		data, _ := os.ReadFile(filepath.Join(d.lib.Root(), CategoriesFile))
+		return strings.Join(strings.Fields(string(data)), "")
+	}
+	writeCats(a, `["KV Cache","推理"]`)
+	a.sync(t)
+	b.sync(t)
+	if got := readCats(b); got != `["KVCache","推理"]` {
+		t.Fatalf("B's categories: %s", got)
+	}
+	writeCats(a, `["KV Cache","推理","对齐"]`)
+	writeCats(b, `["推理"]`)
+	a.sync(t)
+	b.sync(t)
+	a.sync(t)
+	for _, d := range []*device{a, b} {
+		if got := readCats(d); got != `["推理","对齐"]` {
+			t.Errorf("%s: %s", d.name, got)
+		}
+	}
+}
+
+func TestOneSyncAtATime(t *testing.T) {
+	srv := newServer(t)
+	a := newDevice(t, srv, "A")
+	a.add(t, "2401.00001", "one")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a.m.Busy = func(string) bool {
+		select {
+		case <-started:
+		default:
+			close(started)
+			<-release
+		}
+		return false
+	}
+	done := make(chan error)
+	go func() {
+		_, err := a.m.Run(context.Background(), a.config())
+		done <- err
+	}()
+	<-started
+	if _, err := a.m.Run(context.Background(), a.config()); !errors.Is(err, ErrRunning) {
+		t.Errorf("second sync: %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTestConnection(t *testing.T) {
+	srv := newServer(t)
+	a := newDevice(t, srv, "A")
+	msg, err := Test(context.Background(), a.config())
+	if err != nil || !strings.Contains(msg, "还不存在") {
+		t.Errorf("before: %q, %v", msg, err)
+	}
+	a.add(t, "2401.00001", "one")
+	a.sync(t)
+	msg, err = Test(context.Background(), a.config())
+	if err != nil || !strings.Contains(msg, "已有文库") {
+		t.Errorf("after: %q, %v", msg, err)
+	}
+}
+
+func TestConflictName(t *testing.T) {
+	at := time.Date(2026, 11, 10, 15, 4, 5, 0, time.Local)
+	if got := ConflictName("2401.00001/paper.pdf", "Mac:mini", at); got != "2401.00001/paper (冲突 Mac-mini 2026-11-10 150405).pdf" {
+		t.Error(got)
+	}
+}
+
+func TestMergeList(t *testing.T) {
+	got := MergeList([]string{"a", "b", "c"}, []string{"a", "c", "d"}, []string{"b", "c", "a", "e"}, true)
+	if !slices.Equal(got, []string{"a", "c", "d", "e"}) {
+		t.Error(got)
+	}
+	if got := MergeList([]string{"a"}, []string{"b"}, []string{"a"}, false); !slices.Equal(got, []string{"b", "a"}) {
+		t.Error(got)
+	}
+}
