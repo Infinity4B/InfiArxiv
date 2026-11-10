@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 5
+const LayoutVersion = 6
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -43,6 +43,8 @@ type Block struct {
 	Lines int `json:"lines"`
 	// Kind is "text", "heading", "caption" or "reference".
 	Kind string `json:"kind"`
+	// Text is the block's text, with the spans set in bold within it marked
+	// <b>…</b>; see Plain.
 	Text string `json:"text"`
 	// Next is the ID of the block the paragraph goes on in when a column or
 	// page break, or a table or figure set beside it, broke it off; 0 if
@@ -217,13 +219,16 @@ type batch struct {
 	attempt int
 }
 
+// chars is the length of a block's text, in characters, tags aside.
+func chars(b Block) int { return len([]rune(Plain(b.Text))) }
+
 // Translatable reports whether a block goes to the model.
 func Translatable(b Block, references bool) bool {
 	if b.Kind == "reference" && !references {
 		return false
 	}
 	letters := 0
-	for _, r := range b.Text {
+	for _, r := range Plain(b.Text) {
 		if unicode.IsLetter(r) {
 			letters++
 		}
@@ -270,7 +275,7 @@ func plan(blocks []Block, todo []int, max int) []*batch {
 		b := blocks[u[0]]
 		n := 0
 		for _, id := range u {
-			n += len([]rune(blocks[id].Text))
+			n += chars(blocks[id])
 		}
 		full := cur.chars > 0 && (cur.chars+n > max || len(cur.ids) >= 120 ||
 			b.Kind == "heading" && cur.chars > max/2)
@@ -336,7 +341,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 		}
 	}
 	for _, id := range all {
-		n := len([]rune(l.Blocks[id].Text))
+		n := chars(l.Blocks[id])
 		prog.Total++
 		prog.TotalChars += n
 		if _, ok := res.Items[id]; ok {
@@ -398,7 +403,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 							}
 							res.Items[sg.ID] = sg.Text
 							prog.Done++
-							prog.DoneChars += len([]rune(l.Blocks[sg.ID].Text))
+							prog.DoneChars += chars(l.Blocks[sg.ID])
 							fresh = append(fresh, sg)
 						}
 						mu.Unlock()
@@ -591,11 +596,11 @@ func (t *Translator) retries(ctx context.Context, l *Layout, b *batch, got map[i
 			return []*batch{{ids: missing, chars: b.chars, attempt: b.attempt + 1}}
 		}
 	}
-	chars := 0
+	n := 0
 	for _, id := range missing {
-		chars += len([]rune(l.Blocks[id].Text))
+		n += chars(l.Blocks[id])
 	}
-	size := max(chars/2, 1)
+	size := max(n/2, 1)
 	if len(missing) <= 2 {
 		size = 1 // one block per request
 	}
@@ -654,16 +659,19 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 		var segs []Segment
 		for _, m := range ms {
 			id := atoi(text[m[2]:m[3]])
-			body := cleanSegment(text[m[4]:m[5]])
 			u := want[id]
-			if u == nil || got[id] || body == "" {
+			if u == nil || got[id] {
+				continue
+			}
+			body := cleanSegment(text[m[4]:m[5]], slices.ContainsFunc(u, func(bid int) bool { return hasBold(l.Blocks[bid].Text) }))
+			if body == "" {
 				continue
 			}
 			parts := []string{body}
 			if len(u) > 1 {
 				weights := make([]int, len(u))
 				for i, bid := range u {
-					weights[i] = len([]rune(l.Blocks[bid].Text))
+					weights[i] = chars(l.Blocks[bid])
 				}
 				parts = splitTranslation(body, weights)
 			}
@@ -739,10 +747,12 @@ func atoi(s string) int {
 }
 
 // cleanSegment trims a translation and undoes escapes models sometimes add.
-func cleanSegment(s string) string {
+// It keeps the translation's well-formed bold spans if the source has
+// bold (bold), and drops any other bold tags.
+func cleanSegment(s string, bold bool) string {
 	s = strings.TrimSpace(s)
 	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
-	return s
+	return strings.TrimSpace(cleanBold(s, bold))
 }
 
 var languageNames = map[string]string{
@@ -787,6 +797,7 @@ Rules:
 - Write mathematics as inline LaTeX between $ signs, e.g. $O(n^2 \cdot d)$ or $d_{\text{model}}$, repairing symbols the extraction garbled. Never use $$ or \[ \].
 - A segment with kind="heading" is a heading: keep its numbering and translate it concisely. kind="caption" is a figure or table caption: keep its label, e.g. "Figure 1:", translated.
 - Keep short labels that open a paragraph, such as "Q1:", "A1:", "C1." or "RQ2:", exactly as written, the same in every segment of the paper; translate only the text after them.
+- Text set in bold is marked <b>…</b>. Put the same tags around the words of your translation that render the bold text, as many spans as the segment has: never add <b> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
 - Never merge, split, skip or reorder segments.
 `)
 	if c := strings.TrimSpace(s.CustomPrompt); c != "" {
@@ -809,7 +820,7 @@ func userPrompt(l *Layout, ids []int) string {
 		for i, id := range u {
 			parts[i] = l.Blocks[id].Text
 		}
-		text := strings.NewReplacer("<", "&lt;", ">", "&gt;").Replace(joinParts(parts))
+		text := promptText(joinParts(parts))
 		fmt.Fprintf(&b, "<seg id=\"%d\"%s>%s</seg>\n", u[0], kind, text)
 	}
 	return b.String()
@@ -829,7 +840,7 @@ func PageTexts(l *Layout, res *Result) []string {
 				text = tr
 			}
 		}
-		pages[b.Page-1].WriteString(text)
+		pages[b.Page-1].WriteString(Plain(text))
 		pages[b.Page-1].WriteString("\n")
 	}
 	out := make([]string, len(pages))

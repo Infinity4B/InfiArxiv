@@ -60,13 +60,37 @@ func unspaced(r rune) bool {
 // where a sentence or clause ends near the proportional point, else at a
 // space or between characters of a script without spaces; never inside
 // $…$ math or a word, if it can be helped, and no part is left empty
-// while the text has enough characters.
+// while the text has enough characters. The cuts are found in the text
+// without its bold tags; a bold span a cut goes through is closed at the
+// end of one part and opened again at the start of the next.
 func splitTranslation(text string, weights []int) []string {
 	k := len(weights)
 	if k <= 1 {
 		return []string{text}
 	}
-	r := []rune(text)
+	r, spans := parseBold(text, tagRE)
+	out := make([]string, 0, k)
+	start := 0
+	for _, end := range append(cutPoints(r, weights), len(r)) {
+		a, b := start, end
+		for a < b && unicode.IsSpace(r[a]) {
+			a++
+		}
+		for b > a && unicode.IsSpace(r[b-1]) {
+			b--
+		}
+		var sb strings.Builder
+		writeBold(&sb, r, spans, a, b, nil)
+		out = append(out, sb.String())
+		start = end
+	}
+	return out
+}
+
+// cutPoints finds where splitTranslation cuts the runes r: len(weights)-1
+// indices, in order.
+func cutPoints(r []rune, weights []int) []int {
+	k := len(weights)
 	n := len(r)
 	total := 0
 	for _, w := range weights {
@@ -87,7 +111,7 @@ func splitTranslation(text string, weights []int) []string {
 	// the proportional point.
 	worth := min(max(float64(n)/25, 3), 15)
 
-	out := make([]string, 0, k)
+	out := make([]int, 0, k-1)
 	start, acc := 0, 0
 	for p := 0; p < k-1; p++ {
 		acc += max(weights[p], 1)
@@ -113,10 +137,10 @@ func splitTranslation(text string, weights []int) []string {
 			// All math, or too short: cut at the point itself.
 			best = min(max(int(math.Round(target)), start), n)
 		}
-		out = append(out, strings.TrimSpace(string(r[start:best])))
+		out = append(out, best)
 		start = best
 	}
-	return append(out, strings.TrimSpace(string(r[start:])))
+	return out
 }
 
 // mathCuts marks the cuts (before rune i) that fall inside a $…$ span.

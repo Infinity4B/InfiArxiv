@@ -128,6 +128,8 @@ export class PdfView {
       wasmUrl: assets + "wasm/",
       iccUrl: assets + "iccs/",
       enableXfa: false,
+      // Fonts keep their real names, which tell bold text apart (see pageText).
+      fontExtraProperties: true,
     });
     const doc = await this.loadingTask.promise;
     this.doc = doc;
