@@ -4,7 +4,7 @@
 // reading order. Pure functions, so they run in Node for tests.
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 5;
+export const LAYOUT_VERSION = 6;
 
 export interface TextItem {
   str: string;
@@ -25,6 +25,9 @@ export interface PageText {
   items: TextItem[];
   /** Font ascent and descent by fontName, as pdf.js's styles give them. */
   styles?: Record<string, { ascent?: number; descent?: number }>;
+  /** The fonts by fontName: their real names ("ABCDEF+NimbusRomNo9L-Medi"),
+   * and whether pdf.js knows them to be bold. */
+  fonts?: Record<string, { name?: string; bold?: boolean }>;
 }
 
 export interface Block {
@@ -37,6 +40,9 @@ export interface Block {
   size: number;
   lines: number;
   kind: "text" | "heading" | "caption" | "reference";
+  /** The block's text, with the spans set in bold within it, if any, marked
+   * <b>…</b> (never in a heading, which is bold as a whole). Nothing else
+   * in it is markup: a "<" is a "<". */
   text: string;
   /** The block the paragraph goes on in, when a column or page break, or
    * a table or figure set beside it, broke it off. */
@@ -58,6 +64,7 @@ interface Run {
   bottom: number;
   size: number;
   font: string;
+  bold: boolean;
 }
 
 interface Line {
@@ -70,6 +77,9 @@ interface Line {
   size: number;
   font: string;
   text: string;
+  /** The font each UTF-16 code unit of text is set in ("" for the spaces
+   * between runs). */
+  fonts: string[];
 }
 
 interface RawBlock {
@@ -83,6 +93,8 @@ interface RawBlock {
   /** The share of the text in each font. */
   fonts: Map<string, number>;
   text: string;
+  /** The text before NFKC, with the font of each code unit. */
+  styled: Styled;
   kind: Block["kind"] | "skip";
   heading: boolean;
 }
@@ -124,9 +136,26 @@ function runsOf(p: PageText): Run[] {
       bottom: base + size * descent,
       size,
       font: it.fontName,
+      bold: boldFont(p.fonts?.[it.fontName]),
     });
   }
   return out;
+}
+
+/** boldFont reports whether a font is a bold face, from its name. */
+export function boldFont(f: { name?: string; bold?: boolean } | undefined): boolean {
+  if (!f) return false;
+  if (f.bold) return true;
+  const name = (f.name ?? "").replace(/^[A-Z]{6}\+/, "");
+  return (
+    /bold|black|heavy|demi|extrab|ultrab/i.test(name) ||
+    // URW Nimbus (Times), as pdfTeX's psnfss sets it.
+    /-Medi(?:Ital)?$/i.test(name) ||
+    // TeX's Computer Modern, Latin Modern and cm-super bold faces.
+    /^(?:CMBX|CMB\d|CMSSBX|CMBSY|CMMIB|ECBX|ECBI|ECSX|SFBX|SFBI|SFBO|SFSX)/i.test(name) ||
+    // Linux Libertine and Biolinum, as ACM's template sets them.
+    /^Lin(?:Libertine|Biolinum)[A-Z]*T[BZ]/.test(name)
+  );
 }
 
 function vOverlap(a: { top: number; bottom: number }, b: { top: number; bottom: number }) {
@@ -134,7 +163,7 @@ function vOverlap(a: { top: number; bottom: number }, b: { top: number; bottom: 
 }
 
 function newLine(r: Run): Line {
-  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "" };
+  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "", fonts: [] };
 }
 
 function addRun(l: Line, r: Run) {
@@ -159,7 +188,7 @@ function finishLine(l: Line) {
   l.runs.sort((a, b) => a.x0 - b.x0);
   const bySize = new Map<number, number>();
   const byFont = new Map<string, number>();
-  let text = "";
+  const text: Styled = { text: "", fonts: [] };
   let prev: Run | null = null;
   for (const r of l.runs) {
     const n = r.str.trim().length;
@@ -168,12 +197,14 @@ function finishLine(l: Line) {
     byFont.set(r.font, (byFont.get(r.font) ?? 0) + n);
     if (prev) {
       const gap = r.x0 - prev.x1;
-      if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text) && !/^\s/.test(r.str)) text += " ";
+      if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text.text) && !/^\s/.test(r.str)) append(text, " ", "");
     }
-    text += r.str;
+    append(text, r.str, r.font);
     prev = r;
   }
-  l.text = text.replace(/\s+/g, " ").trim();
+  const t = squeeze(text);
+  l.text = t.text;
+  l.fonts = t.fonts;
   l.size = maxKey(bySize) ?? l.size;
   l.font = maxKey(byFont) ?? l.font;
   const main = l.runs.filter((r) => Math.abs(r.size - l.size) < 0.6);
@@ -292,7 +323,7 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
   const open: RawBlock[] = [];
   const done: RawBlock[] = [];
   const start = (l: Line, heading: boolean) => {
-    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", kind: "text", heading };
+    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", styled: { text: "", fonts: [] }, kind: "text", heading };
     open.push(b);
   };
   for (const l of sorted) {
@@ -432,20 +463,30 @@ function inside(a: RawBlock, b: RawBlock): boolean {
   return (w * h) / ((a.x1 - a.x0) * (a.bottom - a.top)) > 0.6;
 }
 
-function joinLines(lines: Line[]): string {
-  let s = "";
+function joinLines(lines: Line[]): Styled {
+  const out: Styled = { text: "", fonts: [] };
   for (const l of lines) {
+    const s = out.text;
     const t = l.text;
-    if (!s) s = t;
-    else if (/\p{L}-$/u.test(s) && /^\p{Ll}/u.test(t)) s = s.slice(0, -1) + t; // hyphenated at the line's end
-    else if (/[　-鿿]$/.test(s) && /^[　-鿿]/.test(t)) s += t;
-    else s += " " + t;
+    if (!s) {
+      out.text = t;
+      out.fonts = l.fonts.slice();
+      continue;
+    }
+    if (/\p{L}-$/u.test(s) && /^\p{Ll}/u.test(t)) {
+      // hyphenated at the line's end
+      out.text = s.slice(0, -1);
+      out.fonts.pop();
+    } else if (!(/[　-鿿]$/.test(s) && /^[　-鿿]/.test(t))) append(out, " ", "");
+    out.text += t;
+    out.fonts.push(...l.fonts);
   }
-  return s;
+  return out;
 }
 
 function finishBlock(b: RawBlock, st: Stats) {
-  b.text = joinLines(b.lines).normalize("NFKC").replace(/\s+/g, " ").trim();
+  b.styled = joinLines(b.lines);
+  b.text = b.styled.text.normalize("NFKC").replace(/\s+/g, " ").trim();
   b.size = median(b.lines.map((l) => l.size));
   let chars = 0;
   for (const l of b.lines)
@@ -518,6 +559,9 @@ export function analyze(pages: PageText[]): Layout {
       fonts.set(l.font, (fonts.get(l.font) ?? 0) + n);
     }
   const st: Stats = { size: maxKey(sizes) ?? 10, font: maxKey(fonts) ?? "" };
+  // Bold faces, other than the body text's.
+  const bold = new Set<string>();
+  for (const lines of allLines) for (const l of lines) for (const r of l.runs) if (r.bold && r.font !== st.font) bold.add(r.font);
 
   const ordered: RawBlock[] = [];
   pages.forEach((p, i) => ordered.push(...order(blocksOf(i + 1, allLines[i]!, st), p.width)));
@@ -567,7 +611,7 @@ export function analyze(pages: PageText[]): Layout {
       size: round(b.size),
       lines: b.lines.length,
       kind: b.kind,
-      text: b.text,
+      text: b.kind === "heading" ? unmarked(b.text) : markBold(b.styled, b.text, bold, st.font),
     });
   }
   for (const [a, b] of next) blocks[ids.get(a)!]!.next = ids.get(b)!;
@@ -730,4 +774,117 @@ function overlap(a: Map<string, number>, b: Map<string, number>): number {
 
 function round(x: number) {
   return Math.round(x * 100) / 100;
+}
+
+// ------------------------------------------------------------------ bold
+
+/** Text with the font each of its UTF-16 code units is set in. */
+interface Styled {
+  text: string;
+  fonts: string[];
+}
+
+function append(t: Styled, s: string, font: string) {
+  t.text += s;
+  for (let i = 0; i < s.length; i++) t.fonts.push(font);
+}
+
+/** squeeze collapses runs of white space into one space and trims, as
+ * .replace(/\s+/g, " ").trim() does, keeping the fonts in step. */
+function squeeze(t: Styled): Styled {
+  const out: Styled = { text: "", fonts: [] };
+  let space = false;
+  for (let i = 0; i < t.text.length; i++) {
+    const c = t.text[i]!;
+    if (/\s/.test(c)) {
+      space = true;
+      continue;
+    }
+    if (space && out.text) append(out, " ", "");
+    space = false;
+    out.text += c;
+    out.fonts.push(t.fonts[i] ?? "");
+  }
+  return out;
+}
+
+/** A span set in bold that is worth keeping: a word, not a bold symbol of
+ * the math (a vector, a matrix) or a number. */
+const BOLD_LETTERS = 3;
+/** The longest stretch, in characters, that markBold bridges. */
+const BRIDGE = 12;
+
+/** tagRE finds what reads as a bold tag in text. */
+const tagRE = /<\/?b>/g;
+
+/** unmarked keeps text that reads as a bold tag, rare in a paper, from
+ * being taken for one, by writing its angle brackets as ‹ ›. */
+function unmarked(text: string): string {
+  return text.replace(tagRE, (t) => t.replace("<", "‹").replace(">", "›"));
+}
+
+/** markBold writes plain, a block's text, with the spans of it set in a
+ * font of bold marked <b>…</b>, from styled, the same text before NFKC with
+ * its fonts. A space between bold words is bold, so that a phrase is one
+ * span; one at a span's edge is not. So is a short stretch between bold
+ * words in another font but the body text's (body): a name set in sans
+ * serif or math within a bold sentence ("Q1: Can H2O empower …"). Spans of
+ * fewer than BOLD_LETTERS letters are left out. Should anything not line
+ * up, plain comes back unmarked. */
+function markBold(styled: Styled, plain: string, bold: Set<string>, body: string): string {
+  const { text, fonts } = styled;
+  if (!bold.size || !fonts.some((f) => bold.has(f)) || /<\/?b>/.test(text)) return unmarked(plain);
+  const n = text.length;
+  const space = (i: number) => /\s/.test(text[i]!);
+  const on: boolean[] = new Array(n).fill(false);
+  // Each space takes the boldness of the characters on both sides of it.
+  let before = false;
+  for (let i = 0; i < n; i++) {
+    if (!space(i)) before = on[i] = bold.has(fonts[i]!);
+    else on[i] = before;
+  }
+  let after = false;
+  for (let i = n - 1; i >= 0; i--) {
+    if (!space(i)) after = on[i]!;
+    else on[i] = on[i]! && after;
+  }
+  for (let i = 0; i < n; ) {
+    if (on[i]) {
+      i++;
+      continue;
+    }
+    let j = i;
+    let chars = 0;
+    let plainText = false;
+    for (; j < n && !on[j]; j++) {
+      if (space(j)) continue;
+      chars++;
+      if (fonts[j] === body) plainText = true;
+    }
+    if (i > 0 && j < n && chars <= BRIDGE && !plainText) for (let k = i; k < j; k++) on[k] = true;
+    i = j;
+  }
+  let out = "";
+  let spans = 0;
+  for (let i = 0; i < n; ) {
+    let j = i;
+    while (j < n && on[j] === on[i]) j++;
+    const seg = text.slice(i, j).normalize("NFKC");
+    if (on[i] && (seg.match(/\p{L}/gu) ?? []).length >= BOLD_LETTERS) {
+      out += `<b>${seg}</b>`;
+      spans++;
+    } else out += seg;
+    i = j;
+  }
+  if (!spans) return unmarked(plain);
+  // White space NFKC brought to a span's edge goes outside it.
+  out = out
+    .replace(/\s+/g, " ")
+    .replace(/<b>( +)/g, "$1<b>")
+    .replace(/( +)<\/b>/g, "</b>$1")
+    .replace(/<b><\/b>/g, "")
+    .replace(/ {2,}/g, " ")
+    .trim();
+  if (out.replace(tagRE, "") !== plain) return unmarked(plain);
+  return out;
 }

@@ -4,6 +4,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { analyze, type Layout, type PageText } from "./layout";
+import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
 
 /** extractLayout finds the paragraphs of a loaded PDF. */
@@ -11,15 +12,7 @@ export async function extractLayout(doc: PDFDocumentProxy): Promise<Layout> {
   const pages: PageText[] = [];
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
-    const vp = page.getViewport({ scale: 1 });
-    const tc = await page.getTextContent();
-    pages.push({
-      width: vp.width,
-      height: vp.height,
-      viewportTransform: vp.transform,
-      items: tc.items.filter((x) => "str" in x) as PageText["items"],
-      styles: tc.styles as PageText["styles"],
-    });
+    pages.push(await pageText(page));
     page.cleanup();
   }
   return analyze(pages);
