@@ -61,14 +61,14 @@ func unspaced(r rune) bool {
 // space or between characters of a script without spaces; never inside
 // $…$ math or a word, if it can be helped, and no part is left empty
 // while the text has enough characters. The cuts are found in the text
-// without its bold tags; a bold span a cut goes through is closed at the
-// end of one part and opened again at the start of the next.
+// without its tags; a bold or italic span a cut goes through is closed at
+// the end of one part and opened again at the start of the next.
 func splitTranslation(text string, weights []int) []string {
 	k := len(weights)
 	if k <= 1 {
 		return []string{text}
 	}
-	r, spans := parseBold(text, tagRE)
+	r, spans := parseInline(text, tagRE)
 	out := make([]string, 0, k)
 	start := 0
 	for _, end := range append(cutPoints(r, weights), len(r)) {
@@ -80,7 +80,7 @@ func splitTranslation(text string, weights []int) []string {
 			b--
 		}
 		var sb strings.Builder
-		writeBold(&sb, r, spans, a, b, nil)
+		writeInline(&sb, r, spans, a, b, nil)
 		out = append(out, sb.String())
 		start = end
 	}

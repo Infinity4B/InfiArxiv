@@ -4,7 +4,7 @@ import type { PDFPageProxy } from "pdfjs-dist";
 import type { PageText } from "./layout";
 
 /** pageText reads a page's text items, their fonts' metrics, and the real
- * names of the fonts, which tell bold text apart.
+ * names of the fonts, which tell bold and italic text apart.
  *
  * pdf.js names fonts by internal IDs (g_d0_f3) in the text content; the
  * fonts themselves, with their names, reach the main thread only when the
@@ -22,9 +22,9 @@ export async function pageText(page: PDFPageProxy): Promise<PageText> {
   const fonts: NonNullable<PageText["fonts"]> = {};
   for (const id of ids) {
     if (!known(id)) continue;
-    const f = page.commonObjs.get(id) as { name?: unknown; bold?: unknown; black?: unknown } | null;
+    const f = page.commonObjs.get(id) as { name?: unknown; bold?: unknown; black?: unknown; italic?: unknown } | null;
     if (!f) continue;
-    fonts[id] = { name: typeof f.name === "string" ? f.name : undefined, bold: f.bold === true || f.black === true };
+    fonts[id] = { name: typeof f.name === "string" ? f.name : undefined, bold: f.bold === true || f.black === true, italic: f.italic === true };
   }
   return {
     width: vp.width,

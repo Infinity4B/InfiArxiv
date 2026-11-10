@@ -451,6 +451,9 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 }
 .tr-block.heading { font-weight: 600; line-height: 1.2; text-align: left; }
 .tr-block strong { font-weight: 600; }
+/* Chinese fonts have no italics: WebKit slants the glyphs, as the exported
+   PDF does (see drawBlock in pdfexport.ts). */
+.tr-block em { font-style: italic; font-synthesis: style weight; }
 .tr-block.caption { text-align: left; }
 .tr-block.overflow { height: auto !important; overflow: visible; z-index: 1; box-shadow: 0 2px 6px rgba(0,0,0,0.12); }
 .tr-block .katex { font-size: 1em; }

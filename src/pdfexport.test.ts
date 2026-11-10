@@ -88,6 +88,29 @@ describe("breakLines", () => {
     ]);
   });
 
+  it("slants italics, in bold or not, and keeps punctuation glued across their edges", () => {
+    expect(runsOf("<b><i>问题二：</i>次数</b>与<i>重击者（$H_2$）</i>。")).toEqual([
+      { text: "问题二：", script: 0, bold: true, italic: true },
+      { text: "次数", script: 0, bold: true, italic: false },
+      { text: "与", script: 0, bold: false, italic: false },
+      { text: "重击者（H", script: 0, bold: false, italic: true },
+      { text: "2", script: -1, bold: false, italic: true },
+      { text: "）", script: 0, bold: false, italic: true },
+      { text: "。", script: 0, bold: false, italic: false },
+    ]);
+    const atoms = atomsOf(runsOf("<i>重击者</i>：是"), regular, bold);
+    expect(atoms.map((a) => [a.text, !!a.italic, !!a.glue])).toEqual([
+      ["重", true, false],
+      ["击", true, false],
+      ["者", true, false],
+      ["：", false, true],
+      ["是", false, false],
+    ]);
+    eachWidth("我们称之为<i>重击者（$H_2$）</i>。它们<i>贡献了大部分的注意力分数</i>，这很重要。", (ls, max) => {
+      for (const l of ls) expect(l, `max ${max}: ${ls.join(" | ")}`).not.toMatch(NO_START);
+    });
+  });
+
   it("breaks a glued chain wider than the line where it has to", () => {
     // Nothing in （（（（（（ may break, but it does not fit.
     const ls = lines("（（（（（（", 3.5);

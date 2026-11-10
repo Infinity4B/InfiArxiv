@@ -52,6 +52,16 @@ describe("renderInline", () => {
     );
   });
 
+  it("sets italics in <em>, inside bold, and around a formula", () => {
+    expect(renderInline("<i>重击者</i>：是")).toBe(`<em>重击者</em>：是`);
+    expect(renderInline("<b><i>问题二：</i>次数？</b>")).toBe(`<strong><em>问题二：</em></strong><strong>次数？</strong>`);
+    expect(renderInline("<i>称为重击者（$H_2$）</i>。")).toBe(
+      `<em>称为重击者</em><span class="tr-nobr"><em>（</em><em><k>H_2</k></em><em>）</em>。</span>`,
+    );
+    // Unpaired tags never show.
+    expect(renderInline("<i>没有闭合</b>")).toBe("没有闭合");
+  });
+
   it("leaves text without formulas alone", () => {
     expect(renderInline("没有公式，<b>粗体</b>。")).toBe("没有公式，<strong>粗体</strong>。");
   });
