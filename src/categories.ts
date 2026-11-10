@@ -41,8 +41,8 @@ export function inView(p: LibraryPaper): boolean {
 /** emptyText is what the library says when the view shows no paper, or
  * null to leave it to the keyword filter. */
 export function emptyText(): string | null {
-  const v = libraryView.value;
-  if (v.category === null || papers.value.some(inView)) return null;
+  const c = libraryView.value.category;
+  if (c === null || papers.value.some((p) => (p.tags ?? []).includes(c))) return null;
   return "这个分类还没有论文。把论文拖到分类上，或在论文的右键菜单中选择“分类…”。";
 }
 
@@ -245,9 +245,10 @@ async function newCategory() {
 async function renameCategory(c: string) {
   const name = await promptName("重命名分类", c, "重命名");
   if (!name || name === c) return;
+  // Read before the call: the change event may arrive first and clear it.
+  const selected = libraryView.value.category === c;
   const list = await run(() => LibraryService.renameCategory(c, name));
   if (!list) return;
-  const selected = libraryView.value.category === c;
   setCategories(list);
   if (selected) setView({ category: list.includes(name) ? name : null });
 }
