@@ -3,6 +3,7 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { boldRuns } from "./bold";
 import { analyze, type Layout, type PageText } from "./layout";
 import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
@@ -400,8 +401,15 @@ export class Overlay {
 
 const escapeHTML = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
-/** renderInline turns a translation into HTML, with $…$ as KaTeX. */
+/** renderInline turns a translation into HTML, with <b>…</b> as bold and
+ * $…$ as KaTeX; everything else is text. */
 export function renderInline(text: string): string {
+  return boldRuns(text)
+    .map((r) => (r.bold ? `<strong>${renderMath(r.text)}</strong>` : renderMath(r.text)))
+    .join("");
+}
+
+function renderMath(text: string): string {
   let out = "";
   const re = /\$([^$\n]{1,400}?)\$/g;
   let last = 0;

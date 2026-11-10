@@ -13,6 +13,7 @@ import {
   rgb,
   setCharacterSpacing,
 } from "pdf-lib";
+import { boldRuns } from "./bold";
 import type { Block } from "./mygo";
 
 export interface ExportPage {
@@ -57,7 +58,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     // its crop box and rotation.
     const ctm = mul(invert(vp.transform), [1, 0, 0, -1, 0, vp.height]);
     page.pushOperators(pushGraphicsState(), concatTransformationMatrix(ctm[0]!, ctm[1]!, ctm[2]!, ctm[3]!, ctm[4]!, ctm[5]!));
-    for (const b of blocks) drawBlock(page, vp.height, b, inp.items.get(b.id)!, b.kind === "heading" ? bold : regular);
+    for (const b of blocks) drawBlock(page, vp.height, b, inp.items.get(b.id)!, b.kind === "heading" ? bold : regular, bold);
     page.pushOperators(setCharacterSpacing(0), popGraphicsState());
     inp.onProgress?.(++done, byPage.size);
   }
@@ -173,6 +174,8 @@ type Script = 0 | 1 | -1; // normal, superscript, subscript
 interface Run {
   text: string;
   script: Script;
+  /** Set in bold (<b>…</b> in the translation). */
+  bold?: boolean;
 }
 
 const greek: Record<string, string> = {
@@ -265,22 +268,25 @@ export function latex(src: string): Run[] {
   return runs;
 }
 
-/** runsOf splits a translation into text and inline math. */
+/** runsOf splits a translation into text and inline math, in bold where
+ * it marks <b>…</b>. */
 export function runsOf(text: string): Run[] {
   const out: Run[] = [];
   const re = /\$([^$\n]{1,400}?)\$/g;
-  let last = 0;
   const add = (r: Run) => {
     const prev = out[out.length - 1];
-    if (prev && prev.script === r.script) prev.text += r.text;
+    if (prev && prev.script === r.script && !!prev.bold === !!r.bold) prev.text += r.text;
     else out.push({ ...r });
   };
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    add({ text: text.slice(last, m.index), script: 0 });
-    for (const r of latex(m[1]!)) add(r);
-    last = m.index + m[0].length;
+  for (const { text: part, bold } of boldRuns(text)) {
+    let last = 0;
+    for (let m = re.exec(part); m; m = re.exec(part)) {
+      add({ text: part.slice(last, m.index), script: 0, bold });
+      for (const r of latex(m[1]!)) add({ ...r, bold });
+      last = m.index + m[0].length;
+    }
+    add({ text: part.slice(last), script: 0, bold });
   }
-  add({ text: text.slice(last), script: 0 });
   return out.filter((r) => r.text);
 }
 
@@ -289,6 +295,7 @@ export function runsOf(text: string): Run[] {
 interface Atom {
   text: string;
   script: Script;
+  face: Face;
   space: boolean;
   /** Width at size 1. */
   w: number;
@@ -299,20 +306,23 @@ const noStart = /^[，。、；：？！）」』”’》〉】%,.;:!?)\]}·…
 const noEnd = /[（「『“‘《〈【(\[{]$/;
 const scale = (s: Script) => (s === 0 ? 1 : 0.7);
 
-function atomsOf(runs: Run[], face: Face): Atom[] {
+/** atomsOf breaks runs into what a line may break between, in face, or
+ * in bold for bold runs. */
+function atomsOf(runs: Run[], face: Face, bold: Face): Atom[] {
   const atoms: Atom[] = [];
   for (const r of runs) {
-    const text = face.clean(r.text.replace(/\s+/g, " "));
+    const f = r.bold ? bold : face;
+    const text = f.clean(r.text.replace(/\s+/g, " "));
     for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
       const t = m[0];
-      atoms.push({ text: t, script: r.script, space: t.startsWith(" "), w: face.width(t) * scale(r.script) });
+      atoms.push({ text: t, script: r.script, face: f, space: t.startsWith(" "), w: f.width(t) * scale(r.script) });
     }
   }
   // Keep closing punctuation with what precedes it, opening with what follows.
   const out: Atom[] = [];
   for (const a of atoms) {
     const prev = out[out.length - 1];
-    if (prev && !prev.space && !a.space && a.script === prev.script && (noStart.test(a.text) || noEnd.test(prev.text)) && [...prev.text].length < 8) {
+    if (prev && !prev.space && !a.space && a.script === prev.script && a.face === prev.face && (noStart.test(a.text) || noEnd.test(prev.text)) && [...prev.text].length < 8) {
       prev.text += a.text;
       prev.w += a.w;
     } else out.push({ ...a });
@@ -350,8 +360,9 @@ const PAD = 0.5;
 const MIN_SCALE = 0.5;
 const ink = rgb(0.08, 0.08, 0.08);
 
-function drawBlock(page: PDFPage, pageH: number, b: Block, text: string, face: Face) {
-  const atoms = atomsOf(runsOf(text), face);
+/** drawBlock sets a block's translation in face, its bold spans in bold. */
+function drawBlock(page: PDFPage, pageH: number, b: Block, text: string, face: Face, bold: Face) {
+  const atoms = atomsOf(runsOf(text), face, bold);
   const heading = b.kind === "heading";
   const leading = heading ? 1.2 : 1.32;
   const maxW = Math.max(1, b.w - 2 * PAD);
@@ -389,20 +400,20 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, text: string, face: F
     const base = pageH - (b.y + PAD + n * lineH + (lineH - size) / 2 + size * 0.86);
     let x = b.x + PAD;
     page.pushOperators(setCharacterSpacing(tc));
-    // Atoms of one script go out as one string.
+    // Atoms of one script and face go out as one string.
     let i = 0;
     while (i < line.atoms.length) {
-      const script = line.atoms[i]!.script;
+      const { script, face: f } = line.atoms[i]!;
       let s = "";
       let w = 0;
-      while (i < line.atoms.length && line.atoms[i]!.script === script) {
+      while (i < line.atoms.length && line.atoms[i]!.script === script && line.atoms[i]!.face === f) {
         s += line.atoms[i]!.text;
         w += line.atoms[i]!.w;
         i++;
       }
       const fs = size * scale(script);
       const dy = script === 1 ? size * 0.36 : script === -1 ? -size * 0.14 : 0;
-      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: face.font, color: ink });
+      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color: ink });
       x += w + tc * [...s].length;
     }
   });
