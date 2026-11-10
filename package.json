@@ -9,7 +9,8 @@
     "dev:web": "vite",
     "build:web": "node scripts/copy-pdfjs-assets.mjs && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "postinstall": "node scripts/copy-pdfjs-assets.mjs"
+    "postinstall": "node scripts/copy-pdfjs-assets.mjs",
+    "test": "vitest run"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
@@ -24,6 +25,7 @@
   "devDependencies": {
     "mygo-cli": "^0.8.3",
     "typescript": "^7",
-    "vite": "^8"
+    "vite": "^8",
+    "vitest": "^5.1.0"
   }
 }
