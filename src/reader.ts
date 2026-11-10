@@ -4,7 +4,7 @@ import { AssistantPanel, quickActions } from "./ask";
 import { LibraryService, TranslatorService, type LibraryPaper, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { exportPDF, toBase64 } from "./pdfexport";
-import { PdfView, type SelectionInfo } from "./pdfview";
+import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
 import { fontURL, languageNames, paperById, paperURL, settings, tasks } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
@@ -29,6 +29,9 @@ export class Reader {
   private paper: LibraryPaper | null = null;
   private mode: Mode = "original";
   private loaded = { left: "", right: "" };
+  /** Where a view taken out of the stage was, in which document, to
+   * return there. */
+  private parked = new Map<PdfView, { doc: PdfView["document"]; state: ViewState }>();
   private pageLabel = h("span.page-label", "–");
   private scaleLabel = h("span.scale-label", "100%");
   private openSettings: () => void;
@@ -205,7 +208,7 @@ export class Reader {
     // "translated" and "hover"; the right one the translated original in
     // "split".
     const showRight = this.mode === "split";
-    clear(this.stage, this.left.el, showRight ? this.right.el : null);
+    this.mount(showRight ? [this.left, this.right] : [this.left]);
     this.stage.classList.toggle("split", this.mode === "split");
     this.assistant.currentView = this.mode === "translated" ? "translated" : "original";
     this.driver = null;
@@ -229,6 +232,30 @@ export class Reader {
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
   }
 
+  /** mount puts the views to show in the stage, in order, and takes out
+   * the others. A view already in place is left alone: an element taken
+   * out of the document loses its scroll position, and pdf.js, seeing no
+   * scroll, would not draw the pages then in view. A view put back returns
+   * to where it was when it was taken out. */
+  private mount(views: PdfView[]) {
+    for (const v of [this.left, this.right]) {
+      if (views.includes(v) || v.el.parentNode !== this.stage) continue;
+      this.parked.set(v, { doc: v.document, state: v.viewState });
+      v.el.remove();
+    }
+    let prev: HTMLElement | null = null;
+    for (const v of views) {
+      if (v.el.parentNode !== this.stage) {
+        if (prev) prev.after(v.el);
+        else this.stage.prepend(v.el);
+        const parked = this.parked.get(v);
+        this.parked.delete(v);
+        if (parked?.doc && parked.doc === v.document) void v.restore(parked.state);
+      }
+      prev = v.el;
+    }
+  }
+
   private async load(view: PdfView, p: LibraryPaper, file: string, textKind: string) {
     try {
       await view.load(paperURL(p.id, file), view === this.left ? p.lastPage ?? 1 : 1);
@@ -245,10 +272,10 @@ export class Reader {
 
   private setMode(m: Mode) {
     if (this.mode === m) return;
-    const page = this.primary.page;
     this.mode = m;
     this.renderToolbar();
-    void this.layout().then(() => (this.primary.page = page));
+    // The left view stays in the stage, where it is (see mount).
+    void this.layout();
   }
 
   private zoom(f: number) {

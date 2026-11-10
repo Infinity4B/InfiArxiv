@@ -225,6 +225,14 @@ export class PdfView {
     if (Math.abs(c.scrollLeft - left) >= 1) c.scrollLeft = left;
   }
 
+  /** restore shows a state again after the view was out of the document,
+   * which reset its scroll position without a scroll event, and draws the
+   * pages it then shows: pdf.js draws pages only as it sees the view scroll. */
+  async restore(s: ViewState): Promise<void> {
+    await this.setViewState(s);
+    if (this.doc) this.viewer.update();
+  }
+
   /** zoomTo takes the scale of a state, and tells whether it changed. */
   private zoomTo(s: ViewState): boolean {
     const before = this.scale;
