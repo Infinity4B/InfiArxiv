@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,9 +34,12 @@ type Turn struct {
 
 // Thread is a conversation about one selection.
 type Thread struct {
-	ID        string    `json:"id"`
-	PaperID   string    `json:"paperId"`
-	Selection Selection `json:"selection"`
+	ID      string `json:"id"`
+	PaperID string `json:"paperId"`
+	// PaperTitle is the paper's title when the thread was last saved, to
+	// name it once the paper is gone from the library.
+	PaperTitle string    `json:"paperTitle,omitempty"`
+	Selection  Selection `json:"selection"`
 	// ProviderID and Model are the model the thread asks; continuing the
 	// thread keeps them. Threads saved before they were kept have no
 	// provider and use the settings' model.
@@ -62,21 +66,32 @@ type Request struct {
 	Model      string `json:"model,omitempty"`
 }
 
-// Assistant answers questions and keeps the threads of each paper.
+// Assistant answers questions and keeps the threads of each paper, in a
+// folder of their own apart from the library: <dir>/<paperId>.json.
 type Assistant struct {
 	lib *library.Library
+	dir string
 	mu  sync.Mutex
 }
 
-// New returns an assistant over lib.
-func New(lib *library.Library) *Assistant { return &Assistant{lib: lib} }
+// New returns an assistant over lib that keeps conversations in dir.
+func New(lib *library.Library, dir string) *Assistant { return &Assistant{lib: lib, dir: dir} }
 
-func (a *Assistant) threadsPath(paperID string) string {
-	return filepath.Join(a.lib.Dir(paperID), "threads.json")
+// ConversationFile is the file of a paper's threads in the conversations
+// folder dir.
+func ConversationFile(dir, paperID string) string {
+	return filepath.Join(dir, paperID+".json")
 }
 
-func (a *Assistant) load(paperID string) ([]Thread, error) {
-	data, err := os.ReadFile(a.threadsPath(paperID))
+func (a *Assistant) threadsPath(paperID string) (string, error) {
+	if paperID == "" || paperID == "." || paperID == ".." || strings.ContainsAny(paperID, `/\`) {
+		return "", errors.New("论文 ID 无效")
+	}
+	return ConversationFile(a.dir, paperID), nil
+}
+
+func readThreads(path string) ([]Thread, error) {
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Thread{}, nil
 	}
@@ -87,20 +102,186 @@ func (a *Assistant) load(paperID string) ([]Thread, error) {
 	if err := json.Unmarshal(data, &ts); err != nil {
 		return nil, err
 	}
+	if ts == nil {
+		ts = []Thread{}
+	}
 	return ts, nil
 }
 
-func (a *Assistant) store(paperID string, ts []Thread) error {
+func writeThreads(path string, ts []Thread) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
 	data, err := json.MarshalIndent(ts, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := a.threadsPath(paperID)
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+func (a *Assistant) load(paperID string) ([]Thread, error) {
+	path, err := a.threadsPath(paperID)
+	if err != nil {
+		return nil, err
+	}
+	return readThreads(path)
+}
+
+func (a *Assistant) store(paperID string, ts []Thread) error {
+	path, err := a.threadsPath(paperID)
+	if err != nil {
+		return err
+	}
+	if len(ts) == 0 {
+		// No threads left: no file.
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return writeThreads(path, ts)
+}
+
+// Count returns how many threads a paper has.
+func (a *Assistant) Count(paperID string) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ts, _ := a.load(paperID)
+	return len(ts)
+}
+
+// DeleteAll removes all of a paper's threads.
+func (a *Assistant) DeleteAll(paperID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.store(paperID, nil)
+}
+
+// KeepTitle records the paper's title in its threads, which name the
+// paper by it once it is gone from the library.
+func (a *Assistant) KeepTitle(paperID, title string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ts, err := a.load(paperID)
+	if err != nil || len(ts) == 0 {
+		return err
+	}
+	for i := range ts {
+		ts[i].PaperTitle = title
+	}
+	return a.store(paperID, ts)
+}
+
+// Conversation is the threads of a paper that is not in the library.
+type Conversation struct {
+	PaperID string `json:"paperId"`
+	// Title is the paper's title as last seen, or "" when unknown.
+	Title     string    `json:"title"`
+	Threads   int       `json:"threads"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// Orphans lists the conversations of papers no longer in the library,
+// most recent first.
+func (a *Assistant) Orphans() ([]Conversation, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	entries, err := os.ReadDir(a.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return []Conversation{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []Conversation{}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(name, ".json")
+		if a.lib.Has(id) {
+			continue
+		}
+		ts, err := readThreads(filepath.Join(a.dir, name))
+		if err != nil || len(ts) == 0 {
+			continue
+		}
+		c := Conversation{PaperID: id, Threads: len(ts)}
+		var titled time.Time
+		for _, t := range ts {
+			c.UpdatedAt = maxTime(c.UpdatedAt, t.UpdatedAt)
+			// The title saved last is the paper's latest.
+			if t.PaperTitle != "" && (c.Title == "" || t.UpdatedAt.After(titled)) {
+				c.Title, titled = t.PaperTitle, t.UpdatedAt
+			}
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
+	return out, nil
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// MergeInto adds the threads in the file src, such as a paper folder's old
+// threads.json, to the conversation file dest and then removes src. A
+// thread in both keeps its most recently updated version. src is removed
+// only once dest is read back with every one of its threads.
+func MergeInto(src, dest string) error {
+	from, err := readThreads(src)
+	if err != nil {
+		return err
+	}
+	into, err := readThreads(dest)
+	if err != nil {
+		return err
+	}
+	byID := map[string]int{}
+	for i, t := range into {
+		byID[t.ID] = i
+	}
+	changed := false
+	for _, t := range from {
+		if i, ok := byID[t.ID]; ok {
+			if t.UpdatedAt.After(into[i].UpdatedAt) {
+				into[i] = t
+				changed = true
+			}
+			continue
+		}
+		byID[t.ID] = len(into)
+		into = append(into, t)
+		changed = true
+	}
+	if changed {
+		if err := writeThreads(dest, into); err != nil {
+			return err
+		}
+	}
+	check, err := readThreads(dest)
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for _, t := range check {
+		have[t.ID] = true
+	}
+	for _, t := range from {
+		if !have[t.ID] {
+			return fmt.Errorf("%s：合并对话后校验失败", dest)
+		}
+	}
+	return os.Remove(src)
 }
 
 // Threads returns a paper's threads, newest first, without their prompts.
@@ -152,6 +333,9 @@ func (a *Assistant) DeleteThread(paperID, threadID string) error {
 }
 
 func (a *Assistant) save(t Thread) error {
+	if p, err := a.lib.Get(t.PaperID); err == nil {
+		t.PaperTitle = p.Title
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ts, err := a.load(t.PaperID)

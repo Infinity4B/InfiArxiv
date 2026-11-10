@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -102,7 +101,7 @@ func ask(t *testing.T, m *mockModel, model string, maxTokens int, thinking strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(lib)
+	a := New(lib, t.TempDir())
 	now := time.Now()
 	saved := Thread{
 		ID: "t1", PaperID: "2306.14048", Model: model, CreatedAt: now, UpdatedAt: now,
@@ -111,9 +110,6 @@ func ask(t *testing.T, m *mockModel, model string, maxTokens int, thinking strin
 			{Role: "user", Content: "这段在讲什么？", At: now},
 			{Role: "assistant", Content: "在讲 Algorithm 1。", At: now},
 		},
-	}
-	if err := os.MkdirAll(lib.Dir(saved.PaperID), 0o700); err != nil {
-		t.Fatal(err)
 	}
 	if err := a.store(saved.PaperID, []Thread{saved}); err != nil {
 		t.Fatal(err)

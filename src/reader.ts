@@ -1,11 +1,11 @@
 // The reader: a paper's original and translation, side by side if wanted,
 // with a toolbar for selected text.
 import { AssistantPanel, quickActions } from "./ask";
+import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
 import { LibraryService, TranslatorService, type LibraryPaper, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
-import { exportPDF, toBase64 } from "./pdfexport";
 import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
-import { fontURL, languageNames, paperById, paperURL, settings, tasks } from "./state";
+import { languageNames, paperById, paperURL, settings, tasks } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 
@@ -40,7 +40,7 @@ export class Reader {
   private driver: PdfView | null = null;
   private syncFrame = 0;
   private extracting = false;
-  private exporting = false;
+  private saving = false;
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
@@ -110,6 +110,7 @@ export class Reader {
     document.addEventListener("keyup", (e) => e.key === "Alt" && peek(false));
     window.addEventListener("blur", () => peek(false));
     tasks.on(() => this.renderToolbar());
+    makingPDF.on(() => this.renderToolbar());
   }
 
   private get primary(): PdfView {
@@ -144,6 +145,9 @@ export class Reader {
       await this.right.close();
       void LibraryService.opened(p.id, 0);
     }
+    // Finished translations without their PDF, e.g. from before PDFs were
+    // made on their own, get it in the background.
+    ensureAll(p);
     this.renderToolbar();
     await this.layout();
   }
@@ -160,6 +164,8 @@ export class Reader {
       this.docKey = "";
       if (this.mode === "original") this.mode = "split";
     } else if (after && before?.partial && !after.partial) {
+      // The translated PDF is made and kept with the paper.
+      ensureAll(p);
       const usage = usageText(after.usage);
       toast(
         `${after.review ? `翻译完成：${after.message}` : "翻译完成"}${usage ? `\n${usage}` : ""}`,
@@ -325,7 +331,10 @@ export class Reader {
         usageText(tr.usage, true) ? h("span.muted.small.usage-chip", { title: `翻译用量：${usageText(tr.usage)}` }, usageText(tr.usage, true)) : null,
         tr.review ? h("span.muted.small", { title: tr.message }, "⚠ 部分段落未翻译") : null,
         tr.review ? h("button", { title: `${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), "补译") : null,
-        h("button", { title: "导出译文 PDF 或对照版 PDF", onclick: (e: MouseEvent) => this.exportMenu(e) }, icon("download", 14), "导出 PDF"),
+        makingPDF.value.has(p.id) && missing(tr)
+          ? h("span.muted.small.row-tight", { title: "译文 PDF 会保存在文库文件夹中这篇论文的目录里" }, h("span.spinner"), "正在生成译文 PDF")
+          : null,
+        h("button", { title: "把译文 PDF 或对照版 PDF 另存到其他位置", onclick: (e: MouseEvent) => this.exportMenu(e) }, icon("download", 14), "另存为…"),
       );
     }
 
@@ -366,8 +375,8 @@ export class Reader {
     items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
     if (tr) {
       if (!tr.partial) {
-        items.push(["download", "导出译文 PDF…", () => void this.exportPDF(false)]);
-        items.push(["download", "导出对照版 PDF…", () => void this.exportPDF(true)]);
+        items.push(["download", "译文 PDF 另存为…", () => void this.saveAs(false)]);
+        items.push(["download", "对照版 PDF 另存为…", () => void this.saveAs(true)]);
       }
       if (tr.file) items.push(["folder", "显示译文 PDF", () => void run(() => LibraryService.reveal(p.id, tr.file!))]);
       if (tr.bilingual) items.push(["folder", "显示对照版 PDF", () => void run(() => LibraryService.reveal(p.id, tr.bilingual!))]);
@@ -380,57 +389,32 @@ export class Reader {
 
   private exportMenu(e: MouseEvent) {
     popupMenu(e.currentTarget as HTMLElement, [
-      ["file", "译文 PDF（保留版式）", () => void this.exportPDF(false)],
-      ["book", "对照版 PDF（原文页、译文页交替）", () => void this.exportPDF(true)],
+      ["file", "译文 PDF（保留版式）…", () => void this.saveAs(false)],
+      ["book", "对照版 PDF（原文页、译文页交替）…", () => void this.saveAs(true)],
     ]);
   }
 
-  /** exportPDF writes the translation into a copy of the original PDF,
-   * keeps it with the paper, and offers to save it elsewhere. */
-  private async exportPDF(bilingual: boolean) {
+  /** saveAs copies the translated or bilingual PDF kept with the paper to
+   * where the user picks, making it first if it is not there yet. */
+  private async saveAs(bilingual: boolean) {
     const p = this.paper;
     const tr = this.translation();
-    if (!p || !tr || tr.partial || this.exporting) return;
-    this.exporting = true;
-    const note = toast("正在生成 PDF…", "info", 60000);
+    if (!p || !tr || tr.partial || this.saving) return;
+    this.saving = true;
+    const note = missing(tr, bilingual) ? toast("正在生成 PDF…", "info", 60000) : () => {};
     try {
-      await this.ensureDoc(tr);
-      if (this.loaded.left !== p.file || !this.left.document) {
-        this.loaded.left = p.file;
-        await this.load(this.left, p, p.file, "original");
-      }
-      const pdf = this.left.document;
-      const doc = this.doc;
-      if (!pdf || !doc) throw new Error("译文尚未载入");
-      const pages = [];
-      for (let i = 1; i <= pdf.numPages; i++) {
-        const vp = (await pdf.getPage(i)).getViewport({ scale: 1 });
-        pages.push({ transform: vp.transform, width: vp.width, height: vp.height });
-      }
-      const fonts = await TranslatorService.prepareFonts();
-      const bytes = async (url: string) => {
-        const r = await fetch(url);
-        if (!r.ok) throw new Error(`读取失败（HTTP ${r.status}）`);
-        return new Uint8Array(await r.arrayBuffer());
-      };
-      const [original, regular, bold] = await Promise.all([bytes(paperURL(p.id, p.file)), bytes(fontURL(fonts.regular)), bytes(fontURL(fonts.bold))]);
-      const out = await exportPDF({
-        original, pages, blocks: doc.blocks, items: doc.items, regular, bold, bilingual,
-        title: `${p.title}（${languageNames[tr.language] ?? tr.language}）`,
-      });
-      const paper = await TranslatorService.saveExport(p.id, tr.language, toBase64(out.translated), out.bilingual ? toBase64(out.bilingual) : "");
+      const paper = await ensurePDF(p.id, tr.language, { bilingual, urgent: true });
       note();
-      const t = paper.translations.find((x) => x.language === tr.language);
+      const t = paper?.translations.find((x) => x.language === tr.language);
       const file = bilingual ? t?.bilingual : t?.file;
-      if (file) {
-        const suffix = bilingual ? "对照版" : languageNames[tr.language] ?? tr.language;
-        await LibraryService.saveAs(p.id, file, `${p.arxivId ? p.arxivId + " " : ""}${p.title}（${suffix}）`);
-      }
+      if (!paper || !file) throw new Error("译文尚未完成");
+      const suffix = bilingual ? "对照版" : languageNames[tr.language] ?? tr.language;
+      await LibraryService.saveAs(p.id, file, `${p.arxivId ? p.arxivId + " " : ""}${p.title}（${suffix}）`);
     } catch (err) {
       note();
-      toast(`导出 PDF 失败：${errorMessage(err)}`, "error", 8000);
+      toast(`另存为失败：${errorMessage(err)}`, "error", 8000);
     } finally {
-      this.exporting = false;
+      this.saving = false;
     }
   }
 

@@ -1,5 +1,8 @@
-// Package library keeps the user's papers on disk: their PDFs,
-// translations, extracted text and question threads.
+// Package library keeps the user's papers in the library folder: an index
+// (library.json) and a folder per paper with its PDF, its translations as
+// PDFs and the data needed to keep editing them. The folder holds nothing
+// else, so it can be copied or synced as a whole; conversations and
+// runtime files live in the app's data folder.
 package library
 
 import (
@@ -16,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"infiarxiv/internal/arxiv"
@@ -28,10 +32,9 @@ type Translation struct {
 	Language string `json:"language"`
 	// Partial is set while the translation is not finished.
 	Partial bool `json:"partial,omitempty"`
-	// File is the translated PDF's name in the paper's directory, once
-	// exported.
+	// File is the translated PDF's name in the paper's folder, once made.
 	File string `json:"file,omitempty"`
-	// Bilingual is the bilingual PDF's name, once exported.
+	// Bilingual is the bilingual PDF's name, once made.
 	Bilingual string    `json:"bilingual,omitempty"`
 	Review    bool      `json:"review"`
 	Message   string    `json:"message"`
@@ -70,22 +73,49 @@ func (p Paper) TranslationFor(language string) *Translation {
 	return nil
 }
 
-// Library is a directory of papers with an index.
+// IndexFile is the name of the library's index in its folder.
+const IndexFile = "library.json"
+
+// Library is a folder of papers with an index.
 type Library struct {
-	root string
+	// files is held for reading while files in the folder are written and
+	// for writing while the library moves, so no write is lost on the way.
+	// It is taken before mu, and never twice by one caller.
+	files sync.RWMutex
+	root  atomic.Pointer[string]
 
 	mu     sync.Mutex
 	papers map[string]*Paper
 }
 
-// Open loads the library in root.
+// Open loads the library in the folder root, creating it when absent.
 func Open(root string) (*Library, error) {
-	if err := os.MkdirAll(filepath.Join(root, "papers"), 0o700); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, err
 	}
-	l := &Library{root: root, papers: map[string]*Paper{}}
+	papers, err := readIndex(root)
+	if err != nil {
+		return nil, err
+	}
+	l := &Library{papers: papers}
+	l.root.Store(&root)
+	// A library is known by its index, also while it is empty.
+	_, err = os.Stat(l.indexPath())
+	if dropMissingPDFs(root, papers) || errors.Is(err, os.ErrNotExist) {
+		l.mu.Lock()
+		err = l.saveLocked()
+		l.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return l, nil
+}
+
+func readIndex(root string) (map[string]*Paper, error) {
+	papers := map[string]*Paper{}
 	var list []*Paper
-	data, err := os.ReadFile(l.indexPath())
+	data, err := os.ReadFile(filepath.Join(root, IndexFile))
 	if err == nil {
 		if err := json.Unmarshal(data, &list); err != nil {
 			return nil, fmt.Errorf("文献库索引无法读取：%w", err)
@@ -97,18 +127,58 @@ func Open(root string) (*Library, error) {
 		if p.Translations == nil {
 			p.Translations = []Translation{}
 		}
-		l.papers[p.ID] = p
+		papers[p.ID] = p
 	}
-	return l, nil
+	return papers, nil
 }
 
-func (l *Library) indexPath() string { return filepath.Join(l.root, "library.json") }
+// dropMissingPDFs forgets the translated PDFs that are not in their
+// paper's folder, deleted by hand or left out of a copy, so they are made
+// again. It reports whether any was missing.
+func dropMissingPDFs(root string, papers map[string]*Paper) bool {
+	changed := false
+	exists := func(id, name string) bool {
+		_, err := os.Stat(filepath.Join(root, id, filepath.Base(name)))
+		return err == nil
+	}
+	for _, p := range papers {
+		for i := range p.Translations {
+			t := &p.Translations[i]
+			if t.File != "" && !exists(p.ID, t.File) {
+				t.File, changed = "", true
+			}
+			if t.Bilingual != "" && !exists(p.ID, t.Bilingual) {
+				t.Bilingual, changed = "", true
+			}
+		}
+	}
+	return changed
+}
 
-// Dir is the directory of a paper's files.
-func (l *Library) Dir(id string) string { return filepath.Join(l.root, "papers", id) }
+// Root is the library folder.
+func (l *Library) Root() string { return *l.root.Load() }
 
-// FilesRoot is the directory that holds every paper's directory.
-func (l *Library) FilesRoot() string { return filepath.Join(l.root, "papers") }
+func (l *Library) indexPath() string { return filepath.Join(l.Root(), IndexFile) }
+
+// Dir is the folder of a paper's files.
+func (l *Library) Dir(id string) string { return filepath.Join(l.Root(), id) }
+
+// Files runs fn with the folder of a paper, while the library cannot move:
+// writes to a paper's files go through it. fn must not call Files or the
+// library's other writing methods.
+func (l *Library) Files(id string, fn func(dir string) error) error {
+	if !validID(id) {
+		return errors.New("论文 ID 无效")
+	}
+	l.files.RLock()
+	defer l.files.RUnlock()
+	return fn(l.Dir(id))
+}
+
+// validID reports whether id can name a paper's folder.
+func validID(id string) bool {
+	return id != "" && id != "." && id != ".." && !unsafeID.MatchString(id) && id != IndexFile
+}
 
 func (l *Library) saveLocked() error {
 	list := make([]*Paper, 0, len(l.papers))
@@ -214,6 +284,8 @@ func (l *Library) Import(path string) (Paper, error) {
 }
 
 func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
+	l.files.RLock()
+	defer l.files.RUnlock()
 	dir := l.Dir(p.ID)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return Paper{}, err
@@ -260,6 +332,8 @@ func copyFile(src, dest string) error {
 
 // Update changes a paper with fn and saves the library.
 func (l *Library) Update(id string, fn func(p *Paper)) (Paper, error) {
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	p, ok := l.papers[id]
@@ -283,8 +357,10 @@ func (l *Library) SetTranslation(id string, t Translation) (Paper, error) {
 	})
 }
 
-// Delete removes a paper and its files.
+// Delete removes a paper and its folder.
 func (l *Library) Delete(id string) error {
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, ok := l.papers[id]; !ok {
@@ -318,7 +394,9 @@ func (l *Library) SaveText(id, kind string, pages []string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(l.Dir(id), name), data, 0o600)
+	return l.Files(id, func(dir string) error {
+		return os.WriteFile(filepath.Join(dir, name), data, 0o600)
+	})
 }
 
 // Text returns the stored page texts, or nil when there are none.
@@ -346,4 +424,35 @@ func (l *Library) HasText(id, kind string) bool {
 	}
 	_, err = os.Stat(filepath.Join(l.Dir(id), name))
 	return err == nil
+}
+
+// ErrStale is returned when PDFs were made of a translation that has since
+// been replaced or restarted.
+var ErrStale = errors.New("译文已更新，请重新生成 PDF")
+
+// SetPDFs records the PDFs made of the translation into language created
+// at createdAt: the translated PDF's file name and the bilingual one's,
+// "" for none. It returns ErrStale when that translation is no longer the
+// paper's finished one.
+func (l *Library) SetPDFs(id, language string, createdAt time.Time, file, bilingual string) (Paper, error) {
+	l.files.RLock()
+	defer l.files.RUnlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p, ok := l.papers[id]
+	if !ok {
+		return Paper{}, errors.New("文献库中没有这篇论文")
+	}
+	for i := range p.Translations {
+		t := &p.Translations[i]
+		if t.Language != language {
+			continue
+		}
+		if t.Partial || !t.CreatedAt.Equal(createdAt) {
+			return Paper{}, ErrStale
+		}
+		t.File, t.Bilingual = file, bilingual
+		return clone(p), l.saveLocked()
+	}
+	return Paper{}, ErrStale
 }

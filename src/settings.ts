@@ -1,16 +1,21 @@
-// The settings dialog: model services, translation, questions.
+// The settings dialog: model services, translation, questions, and where
+// the library folder is.
+import { ensureAll } from "./autopdf";
 import {
+  LibraryService,
   SettingsService,
+  events,
   type AskSettings,
   type Language,
+  type LocationChange,
   type Preset,
   type Provider,
   type TranslationSettings,
 } from "./mygo";
-import { settings } from "./state";
+import { openPaperId, papers, settings } from "./state";
 import { clear, errorMessage, h, icon, modal, run, toast } from "./ui";
 
-type Tab = "providers" | "translation" | "ask";
+type Tab = "providers" | "translation" | "ask" | "library";
 
 let presets: Preset[] = [];
 let languages: Language[] = [];
@@ -39,12 +44,15 @@ export async function openSettings(tab: Tab = "providers") {
     ["providers", "模型服务", "settings"],
     ["translation", "翻译", "languages"],
     ["ask", "提问", "message"],
+    ["library", "文库", "library"],
   ];
   const show = (t: Tab) => {
     for (const b of nav.children) b.classList.toggle("active", (b as HTMLElement).dataset.tab === t);
+    pane.dataset.tab = t;
     if (t === "providers") providersPane(pane);
     if (t === "translation") translationPane(pane);
     if (t === "ask") askPane(pane);
+    if (t === "library") void libraryPane(pane);
   };
   for (const [t, label, ic] of tabs) nav.appendChild(h("button", { dataset: { tab: t }, onclick: () => show(t) }, icon(ic, 15), label));
   modal("设置", h("div.settings", nav, pane), { width: 860 });
@@ -306,7 +314,7 @@ function translationPane(pane: HTMLElement) {
     pane,
     h(
       "p.pane-intro",
-      "阅读器识别论文段落后，把多个段落合并成一个请求发给模型，译文直接覆盖在原文对应位置，边翻译边显示（按住 ⌥ 键临时查看原文）。翻译完成后可以导出译文 PDF 或对照版 PDF。",
+      "阅读器识别论文段落后，把多个段落合并成一个请求发给模型，译文直接覆盖在原文对应位置，边翻译边显示（按住 ⌥ 键临时查看原文）。翻译完成后会自动生成译文 PDF，保存在文库文件夹中，也可以另存为译文 PDF 或对照版 PDF。",
     ),
     field("服务", prov),
     field("模型", model.el, "建议选择快速、便宜的非推理模型，如 deepseek-chat、qwen-plus、gpt-4.1-mini、claude-haiku 系列。"),
@@ -375,5 +383,65 @@ function askPane(pane: HTMLElement) {
     ),
     field("附加提示词", custom),
     h("div.actions", h("div.spacer"), h("button.primary", { onclick: save }, "保存")),
+  );
+}
+
+// ------------------------------------------------------------- library
+
+const size = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : `${(n / (1 << 20)).toFixed(1)} MB`);
+
+async function libraryPane(pane: HTMLElement) {
+  const loc = await run(() => LibraryService.location());
+  if (!loc || pane.dataset.tab !== "library") return;
+  const status = h("span.field-hint");
+  const buttons: HTMLButtonElement[] = [];
+  const button = (label: string, fn: () => void, primary = false) => {
+    const b: HTMLButtonElement = h(primary ? "button.primary" : "button", { onclick: fn }, label);
+    buttons.push(b);
+    return b;
+  };
+  const change = async (fn: () => Promise<LocationChange>) => {
+    for (const b of buttons) b.disabled = true;
+    const off = events.libraryMoving.on((m) => {
+      const pct = m.total ? Math.floor((100 * m.done) / m.total) : 100;
+      status.textContent = `正在复制并校验… ${pct}%（${size(m.done)} / ${size(m.total)}）`;
+    });
+    try {
+      const r = await fn();
+      if (r.result === "moved") toast("文库已移到新位置", "success");
+      if (r.result === "switched") {
+        // Another library: its papers replace the list.
+        papers.set(await LibraryService.list());
+        openPaperId.set(null);
+        // Its finished translations without their PDF get one.
+        papers.value.forEach(ensureAll);
+        toast("已切换到所选文件夹中的文库", "success");
+      }
+      if (r.result) settings.set(await SettingsService.get());
+    } catch (err) {
+      toast(errorMessage(err), "error", 9000);
+    } finally {
+      off();
+      if (pane.dataset.tab === "library") void libraryPane(pane);
+    }
+  };
+  clear(
+    pane,
+    h(
+      "p.pane-intro",
+      "文库文件夹保存论文原文、译文 PDF 和文献索引，每篇论文一个目录，可以整个拷贝到其他电脑或用同步工具同步。对话记录、翻译日志、任务队列和字体缓存保存在应用的数据目录中，不放进文库文件夹。",
+    ),
+    field("文库位置", h("div.path-box", { title: loc.path }, loc.path), loc.default ? "默认位置，在应用的数据目录中。" : undefined),
+    h(
+      "div.row-tight",
+      button("在访达中显示", () => void run(() => LibraryService.revealLibrary())),
+      button("更改位置…", () => void change(() => LibraryService.chooseLocation()), true),
+      loc.default ? null : button("恢复默认位置", () => void change(() => LibraryService.resetLocation())),
+    ),
+    status,
+    h(
+      "p.field-hint",
+      "更改位置时，会把现有内容全部复制到新位置并逐一校验，无误后才切换过去并删除原位置的文件；中途出错则保持原位置不变。选择的文件夹里已有文库时，会直接切换到那个文库，当前文库保留在原处。",
+    ),
   );
 }

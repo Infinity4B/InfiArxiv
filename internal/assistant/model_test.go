@@ -64,12 +64,12 @@ func TestAskSwitchesTheModelOfAnOldThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := New(lib)
+	a := New(lib, t.TempDir())
 	const paper = "2306.14048"
-	if err := os.MkdirAll(lib.Dir(paper), 0o700); err != nil {
+	if err := os.MkdirAll(a.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(a.threadsPath(paper), []byte(oldThreads), 0o600); err != nil {
+	if err := os.WriteFile(ConversationFile(a.dir, paper), []byte(oldThreads), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,8 +18,10 @@ import (
 	"infiarxiv/internal/assistant"
 	"infiarxiv/internal/engine"
 	"infiarxiv/internal/fonts"
+	"infiarxiv/internal/fsutil"
 	"infiarxiv/internal/library"
 	"infiarxiv/internal/llm"
+	"infiarxiv/internal/storage"
 	"infiarxiv/internal/store"
 	"infiarxiv/internal/translate"
 )
@@ -40,6 +43,15 @@ var TranslationSegments = mygo.NewEvent[SegmentsInfo]("translation:segments")
 
 // OpenSettings asks the page to open the settings (the app menu's item).
 var OpenSettings = mygo.NewEvent[string]("settings:open")
+
+// LibraryMoving reports how far moving the library folder got, in bytes.
+var LibraryMoving = mygo.NewEvent[MoveProgress]("library:moving")
+
+// MoveProgress is how much of the library was copied to its new place.
+type MoveProgress struct {
+	Done  int64 `json:"done"`
+	Total int64 `json:"total"`
+}
 
 // SegmentsInfo is a group of translated paragraphs of a paper.
 type SegmentsInfo struct {
@@ -222,6 +234,7 @@ func contains(list []string, v string) bool {
 type LibraryService struct {
 	mu          sync.Mutex
 	downloading map[string]bool
+	relocating  bool
 }
 
 // List returns the papers, most recent first.
@@ -344,7 +357,8 @@ func importPaths(c *core, paths []string) ([]library.Paper, error) {
 	return out, nil
 }
 
-// Delete removes a paper and all its files.
+// Delete asks, then removes a paper and its folder; its conversations
+// stay unless the user also asks to remove them.
 func (*LibraryService) Delete(ctx context.Context, id string) (bool, error) {
 	c, err := app.get()
 	if err != nil {
@@ -354,19 +368,40 @@ func (*LibraryService) Delete(ctx context.Context, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+	opts := mygo.MessageOptions{
 		Parent:             mygo.CallerWindow(ctx),
 		Type:               mygo.MessageWarning,
 		Message:            "从文献库删除这篇论文？",
-		Detail:             p.Title + "\n\nPDF、译文和提问记录都会被删除。",
+		Detail:             p.Title + "\n\n原文 PDF、译文和译文 PDF 会从文库文件夹中删除。",
 		Buttons:            []string{"取消", "删除"},
 		DestructiveButtons: []int{1},
-	})
+	}
+	// Conversations are kept apart from the library and stay unless the
+	// user asks: the panel still shows them.
+	threads := c.assistant.Count(id)
+	if threads > 0 {
+		opts.Detail += fmt.Sprintf("\n\n这篇论文有 %d 个对话。不勾选下面的选项时，对话会保留，仍可在论文助手面板中查看。", threads)
+		opts.CheckboxLabel = "同时删除这篇论文的对话"
+	}
+	res, err := mygo.Dialog.Message(opts)
 	if err != nil || res.Button != 1 {
 		return false, err
 	}
+	if threads > 0 && !res.CheckboxChecked {
+		// Named by the paper's title once the paper is gone.
+		if err := c.assistant.KeepTitle(id, p.Title); err != nil {
+			return false, err
+		}
+	}
 	if err := c.lib.Delete(id); err != nil {
 		return false, err
+	}
+	storage.RemovePaperFiles(c.paths, id)
+	if threads > 0 && res.CheckboxChecked {
+		if err := c.assistant.DeleteAll(id); err != nil {
+			_ = PaperRemoved.Broadcast(id)
+			return true, err
+		}
 	}
 	_ = PaperRemoved.Broadcast(id)
 	return true, nil
@@ -473,9 +508,9 @@ func (*LibraryService) SaveAs(ctx context.Context, id, file, name string) (bool,
 	}
 	dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      mygo.CallerWindow(ctx),
-		Title:       "导出 PDF",
+		Title:       "另存为",
 		DefaultPath: name,
-		ButtonLabel: "导出",
+		ButtonLabel: "存储",
 		Filters:     []mygo.FileFilter{{Name: "PDF", Extensions: []string{"pdf"}}},
 	})
 	if err != nil || dest == "" {
@@ -490,6 +525,166 @@ func (*LibraryService) SaveAs(ctx context.Context, id, file, name string) (bool,
 	}
 	mygo.Shell.ShowItemInFolder(dest)
 	return true, nil
+}
+
+// LibraryLocation is where the library folder is.
+type LibraryLocation struct {
+	Path string `json:"path"`
+	// Default is set when the library is in its default place, inside the
+	// app's data folder, at DefaultPath.
+	Default     bool   `json:"default"`
+	DefaultPath string `json:"defaultPath"`
+}
+
+// LocationChange is what changing the library's place did: Result is
+// "moved" when the library moved, "switched" when another library already
+// there was opened instead, and "" when nothing changed.
+type LocationChange struct {
+	Location LibraryLocation `json:"location"`
+	Result   string          `json:"result"`
+}
+
+func location(c *core) LibraryLocation {
+	def := storage.DefaultLibrary(c.paths.Data)
+	root := c.lib.Root()
+	return LibraryLocation{Path: root, Default: sameDir(root, def), DefaultPath: def}
+}
+
+func sameDir(a, b string) bool { return fsutil.Within(a, b) && fsutil.Within(b, a) }
+
+// Location returns where the library folder is.
+func (*LibraryService) Location() (LibraryLocation, error) {
+	c, err := app.get()
+	if err != nil {
+		return LibraryLocation{}, err
+	}
+	return location(c), nil
+}
+
+// RevealLibrary shows the library folder in Finder or Explorer.
+func (*LibraryService) RevealLibrary() error {
+	c, err := app.get()
+	if err != nil {
+		return err
+	}
+	return mygo.Shell.OpenPath(c.lib.Root())
+}
+
+// ChooseLocation asks for a folder and moves the library there. A folder
+// that holds a library already is switched to instead, leaving this one
+// where it is; a folder holding other things gets the library in a
+// folder of its own.
+func (s *LibraryService) ChooseLocation(ctx context.Context) (LocationChange, error) {
+	c, err := app.get()
+	if err != nil {
+		return LocationChange{}, err
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:            mygo.CallerWindow(ctx),
+		Title:             "选择文库文件夹的位置",
+		Message:           "选择一个空文件夹，或已有的 InfiArxiv 文库文件夹。选择其他文件夹时，会在其中新建“" + library.FolderName + "”文件夹。",
+		ButtonLabel:       "选择",
+		Directory:         true,
+		CreateDirectories: true,
+	})
+	if err != nil || len(paths) == 0 {
+		return LocationChange{Location: location(c)}, err
+	}
+	target, err := library.TargetIn(paths[0])
+	if err != nil {
+		return LocationChange{Location: location(c)}, err
+	}
+	return s.relocate(ctx, c, target)
+}
+
+// ResetLocation moves the library back to its default place, inside the
+// app's data folder.
+func (s *LibraryService) ResetLocation(ctx context.Context) (LocationChange, error) {
+	c, err := app.get()
+	if err != nil {
+		return LocationChange{}, err
+	}
+	target, err := library.TargetAt(storage.DefaultLibrary(c.paths.Data))
+	if err != nil {
+		return LocationChange{Location: location(c)}, err
+	}
+	return s.relocate(ctx, c, target)
+}
+
+func (s *LibraryService) relocate(ctx context.Context, c *core, target library.Target) (LocationChange, error) {
+	unchanged := LocationChange{Location: location(c)}
+	src := c.lib.Root()
+	if sameDir(src, target.Dir) {
+		return unchanged, nil
+	}
+	s.mu.Lock()
+	if s.relocating {
+		s.mu.Unlock()
+		return unchanged, errors.New("正在更改文库位置")
+	}
+	s.relocating = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.relocating = false
+		s.mu.Unlock()
+	}()
+	if c.queue.Active() {
+		return unchanged, errors.New("还有翻译任务在进行，请等任务结束或取消后再更改文库位置")
+	}
+	// The default place is recorded as "", so it follows the data folder.
+	commit := func() error {
+		dir := target.Dir
+		if sameDir(dir, storage.DefaultLibrary(c.paths.Data)) {
+			dir = ""
+		}
+		return c.settings.SaveLibraryDir(dir)
+	}
+	parent := mygo.CallerWindow(ctx)
+	if target.Existing {
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:  parent,
+			Type:    mygo.MessageInfo,
+			Message: "这个文件夹中已有文库",
+			Detail:  target.Dir + "\n\n切换后将显示这个文库中的论文。当前文库保留在原位置，不会被修改：\n" + src,
+			Buttons: []string{"取消", "切换到这个文库"},
+		})
+		if err != nil || res.Button != 1 {
+			return unchanged, err
+		}
+		// A library of an earlier version has its files put in place
+		// first, as the one in use was at start.
+		if err := storage.Migrate(c.paths.WithLibrary(target.Dir)); err != nil {
+			log.Printf("storage: migration of %s incomplete: %v", target.Dir, err)
+		}
+		if err := c.lib.Switch(target.Dir, commit); err != nil {
+			return unchanged, err
+		}
+		return LocationChange{Location: location(c), Result: "switched"}, nil
+	}
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:  parent,
+		Type:    mygo.MessageInfo,
+		Message: "把文库移到新位置？",
+		Detail: fmt.Sprintf("%s\n→ %s\n\n共 %d 篇论文。所有文件复制到新位置并逐一校验无误后，才会切换过去并删除原位置的文件；中途出错则保持原位置不变。",
+			src, target.Dir, len(c.lib.List())),
+		Buttons: []string{"取消", "移动"},
+	})
+	if err != nil || res.Button != 1 {
+		return unchanged, err
+	}
+	var last time.Time
+	progress := func(done, total int64) {
+		if done < total && time.Since(last) < 100*time.Millisecond {
+			return
+		}
+		last = time.Now()
+		_ = LibraryMoving.Broadcast(MoveProgress{Done: done, Total: total})
+	}
+	if err := c.lib.Move(target.Dir, commit, progress); err != nil {
+		return unchanged, fmt.Errorf("文库没有移动，仍在原位置：%w", err)
+	}
+	return LocationChange{Location: location(c), Result: "moved"}, nil
 }
 
 // OpenExternal opens an http(s) link in the browser.
@@ -564,7 +759,7 @@ func (TranslatorService) SaveLayout(paperID string, layout engine.Layout) error 
 	if !c.lib.Has(paperID) {
 		return errors.New("文献库中没有这篇论文")
 	}
-	return engine.SaveLayout(c.lib.Dir(paperID), &layout)
+	return c.lib.Files(paperID, func(dir string) error { return engine.SaveLayout(dir, &layout) })
 }
 
 // ExportFonts are the fonts of exported PDFs, served as font://localhost/<name>.
@@ -573,7 +768,7 @@ type ExportFonts struct {
 	Bold    string `json:"bold"`
 }
 
-// PrepareFonts readies the fonts the page embeds into exported PDFs.
+// PrepareFonts readies the fonts the page embeds into translated PDFs.
 func (TranslatorService) PrepareFonts() (ExportFonts, error) {
 	c, err := app.get()
 	if err != nil {
@@ -583,9 +778,11 @@ func (TranslatorService) PrepareFonts() (ExportFonts, error) {
 	return ExportFonts{Regular: r, Bold: b}, err
 }
 
-// SaveExport stores the PDFs the page made of a translation: the
-// translated PDF and, when not empty, the bilingual one.
-func (TranslatorService) SaveExport(paperID, language string, translated, bilingual []byte) (library.Paper, error) {
+// SaveExport stores in the paper's folder the PDFs the page made of the
+// translation into language created at createdAt: the translated PDF and,
+// when not empty, the bilingual one. A bilingual PDF made earlier of the
+// same translation is kept when none is given.
+func (TranslatorService) SaveExport(paperID, language, createdAt string, translated, bilingual []byte) (library.Paper, error) {
 	c, err := app.get()
 	if err != nil {
 		return library.Paper{}, err
@@ -596,32 +793,59 @@ func (TranslatorService) SaveExport(paperID, language string, translated, biling
 	}
 	tr := p.TranslationFor(language)
 	if tr == nil || tr.Partial {
-		return library.Paper{}, errors.New("这篇论文还没有可导出的译文")
+		return library.Paper{}, errors.New("这篇论文还没有完整的译文")
+	}
+	at, err := time.Parse(time.RFC3339Nano, createdAt)
+	if err != nil || !at.Equal(tr.CreatedAt) {
+		return library.Paper{}, library.ErrStale
 	}
 	if len(translated) < 5 || string(translated[:5]) != "%PDF-" || len(bilingual) > 0 && string(bilingual[:min(5, len(bilingual))]) != "%PDF-" {
 		return library.Paper{}, errors.New("生成的 PDF 无效")
 	}
-	dir := c.lib.Dir(paperID)
-	write := func(name string, data []byte) error {
-		tmp := filepath.Join(dir, name+".tmp")
-		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	file, both := "translated."+language+".pdf", tr.Bilingual
+	var written []string
+	err = c.lib.Files(paperID, func(dir string) error {
+		write := func(name string, data []byte) error {
+			tmp := filepath.Join(dir, name+".tmp")
+			if err := os.WriteFile(tmp, data, 0o600); err != nil {
+				return err
+			}
+			written = append(written, name)
+			return os.Rename(tmp, filepath.Join(dir, name))
+		}
+		if err := write(file, translated); err != nil {
 			return err
 		}
-		return os.Rename(tmp, filepath.Join(dir, name))
-	}
-	next := *tr
-	next.File = "translated." + language + ".pdf"
-	if err := write(next.File, translated); err != nil {
+		if len(bilingual) > 0 {
+			both = "bilingual." + language + ".pdf"
+			return write(both, bilingual)
+		}
+		if both != "" {
+			if _, err := os.Stat(filepath.Join(dir, filepath.Base(both))); err != nil {
+				both = ""
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return library.Paper{}, err
 	}
-	next.Bilingual = ""
-	if len(bilingual) > 0 {
-		next.Bilingual = "bilingual." + language + ".pdf"
-		if err := write(next.Bilingual, bilingual); err != nil {
-			return library.Paper{}, err
-		}
+	paper, err := c.lib.SetPDFs(paperID, language, tr.CreatedAt, file, both)
+	if errors.Is(err, library.ErrStale) {
+		// The translation was redone meanwhile: these PDFs are of the old
+		// one, and the page makes new ones when the new one is done.
+		_ = c.lib.Files(paperID, func(dir string) error {
+			if cur, err := c.lib.Get(paperID); err == nil {
+				if t := cur.TranslationFor(language); t != nil && (t.File != "" || t.Bilingual != "") {
+					return nil
+				}
+			}
+			for _, name := range written {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			return nil
+		})
 	}
-	paper, err := c.lib.SetTranslation(paperID, next)
 	if err == nil {
 		_ = PaperChanged.Broadcast(paper)
 	}
@@ -769,6 +993,47 @@ func (AssistantService) Threads(paperID string) ([]assistant.Thread, error) {
 		return nil, err
 	}
 	return c.assistant.Threads(paperID)
+}
+
+// Orphans lists the conversations of papers no longer in the library.
+func (AssistantService) Orphans() ([]assistant.Conversation, error) {
+	c, err := app.get()
+	if err != nil {
+		return nil, err
+	}
+	return c.assistant.Orphans()
+}
+
+// DeleteConversations asks, then removes all the threads of a paper no
+// longer in the library. It reports whether they were removed.
+func (AssistantService) DeleteConversations(ctx context.Context, paperID string) (bool, error) {
+	c, err := app.get()
+	if err != nil {
+		return false, err
+	}
+	n := c.assistant.Count(paperID)
+	if n == 0 {
+		return true, nil
+	}
+	title := paperID
+	orphans, _ := c.assistant.Orphans()
+	for _, o := range orphans {
+		if o.PaperID == paperID && o.Title != "" {
+			title = o.Title
+		}
+	}
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:             mygo.CallerWindow(ctx),
+		Type:               mygo.MessageWarning,
+		Message:            "删除这篇论文的全部对话？",
+		Detail:             fmt.Sprintf("%s\n\n共 %d 个对话，删除后无法恢复。", title, n),
+		Buttons:            []string{"取消", "删除"},
+		DestructiveButtons: []int{1},
+	})
+	if err != nil || res.Button != 1 {
+		return false, err
+	}
+	return true, c.assistant.DeleteAll(paperID)
 }
 
 // DeleteThread removes a thread.

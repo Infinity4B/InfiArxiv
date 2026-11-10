@@ -3,7 +3,9 @@
 package main
 
 import (
+	"errors"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"infiarxiv/internal/assistant"
 	"infiarxiv/internal/engine"
 	"infiarxiv/internal/library"
+	"infiarxiv/internal/storage"
 	"infiarxiv/internal/store"
 	"infiarxiv/internal/translate"
 	"infiarxiv/locales"
@@ -29,9 +32,15 @@ type core struct {
 	lib       *library.Library
 	queue     *translate.Queue
 	assistant *assistant.Assistant
-	// fontsDir holds the fonts embedded into exported PDFs.
+	// paths are where the app keeps its files. paths.Library is where the
+	// library was at start; lib.Root() is where it is now.
+	paths storage.Paths
+	// fontsDir holds the fonts embedded into translated PDFs.
 	fontsDir string
 }
+
+// errQuit ends the start when the user chose to quit.
+var errQuit = errors.New("quit")
 
 var app = &core{ready: make(chan struct{})}
 
@@ -48,11 +57,34 @@ func (c *core) init() error {
 	if c.settings, err = store.Open(filepath.Join(data, "settings.json"), newKeyStore(data)); err != nil {
 		return err
 	}
-	if c.lib, err = library.Open(filepath.Join(data, "library")); err != nil {
+	c.paths = storage.New(data, c.settings.Get().LibraryDir)
+	if !c.paths.LibraryExists() && c.settings.Get().LibraryDir != "" {
+		// A library on a disk that is not connected: never make an empty
+		// one in its place.
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Type:    mygo.MessageWarning,
+			Message: "找不到文库文件夹",
+			Detail:  c.paths.Library + "\n\n文件夹所在的磁盘可能没有连接。连接后重新打开 InfiArxiv，或者先使用默认位置的文库（原文件夹不受影响，之后可在设置中改回）。",
+			Buttons: []string{"退出", "使用默认位置"},
+		})
+		if err != nil || res.Button != 1 {
+			return errQuit
+		}
+		if err := c.settings.SaveLibraryDir(""); err != nil {
+			return err
+		}
+		c.paths = storage.New(data, "")
+	}
+	// Files of earlier versions move into place; what cannot move stays
+	// where it was, and the next start tries again.
+	if err := storage.Migrate(c.paths); err != nil {
+		log.Printf("storage: migration incomplete: %v", err)
+	}
+	if c.lib, err = library.Open(c.paths.Library); err != nil {
 		return err
 	}
-	c.assistant = assistant.New(c.lib)
-	c.queue, err = translate.NewQueue(filepath.Join(data, "tasks.json"), c.settings, c.lib)
+	c.assistant = assistant.New(c.lib, c.paths.Conversations)
+	c.queue, err = translate.NewQueue(filepath.Join(data, "tasks.json"), c.paths.Logs, c.settings, c.lib)
 	if err != nil {
 		return err
 	}
@@ -64,9 +96,12 @@ func (c *core) init() error {
 	c.queue.Start()
 	c.fontsDir = filepath.Join(data, "fonts")
 	_ = os.MkdirAll(c.fontsDir, 0o700)
-	// PDFs and other files of the library, for the viewer, and the fonts
-	// of exported PDFs.
-	if err := mygo.Protocol.Handle("paper", mygo.FileServer(os.DirFS(c.lib.FilesRoot()))); err != nil {
+	// The files of the library, paper://localhost/<paperId>/<file>, from
+	// wherever the library is now, and the fonts of translated PDFs.
+	papers := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mygo.FileServer(os.DirFS(c.lib.Root())).ServeHTTP(w, r)
+	})
+	if err := mygo.Protocol.Handle("paper", papers); err != nil {
 		return err
 	}
 	return mygo.Protocol.Handle("font", mygo.FileServer(os.DirFS(c.fontsDir)))
@@ -111,6 +146,10 @@ func main() {
 			app.err = app.init()
 			close(app.ready)
 		})
+		if errors.Is(app.err, errQuit) {
+			mygo.App.Quit()
+			return
+		}
 		if app.err != nil {
 			mygo.Dialog.Error("InfiArxiv 无法启动", app.err.Error())
 		}

@@ -3,7 +3,7 @@
 import { Channel } from "mygo-runtime";
 import { renderMarkdown } from "./markdown";
 import { openModelMenu, type ModelChoice } from "./modelpick";
-import { AssistantService, SettingsService, type Request, type Selection, type Thread } from "./mygo";
+import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread } from "./mygo";
 import { settings } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, relTime, run, toast, usageText } from "./ui";
 
@@ -37,6 +37,11 @@ export class AssistantPanel {
   private showList = false;
   private channel: Channel<string> | null = null;
   private closeModelMenu: (() => void) | null = null;
+  /** Conversations of papers no longer in the library, listed while no
+   * paper is open. */
+  private orphans: Conversation[] = [];
+  /** The deleted paper whose conversations are shown, if any. */
+  private orphan: Conversation | null = null;
   /** Page the reader shows, for questions without a selection. */
   currentPage = 1;
   currentView: "original" | "translated" = "original";
@@ -68,6 +73,7 @@ export class AssistantPanel {
           iconButton("history", "历史对话", () => {
             this.showList = !this.showList;
             this.render();
+            if (!this.paperId && this.showList) void this.loadOrphans();
           }),
           iconButton("plus", "新对话", () => this.newThread()),
         ),
@@ -152,16 +158,54 @@ export class AssistantPanel {
     if (this.channel) this.stop();
     this.closeModelMenu?.();
     this.paperId = id;
+    this.orphan = null;
     this.current = null;
     this.draft = null;
     this.threads = [];
     this.showList = false;
     this.render();
-    if (!id) return;
+    if (!id) return this.loadOrphans();
     const ts = await run(() => AssistantService.threads(id));
     if (this.paperId !== id || !ts) return;
     this.threads = ts;
     this.render();
+  }
+
+  /** refreshOrphans reloads the conversations of deleted papers, which the
+   * panel lists while no paper is open. */
+  refreshOrphans() {
+    if (!this.paperId) void this.loadOrphans();
+  }
+
+  private async loadOrphans() {
+    const list = await AssistantService.orphans().catch(() => []);
+    if (this.paperId && !this.orphan) return;
+    this.orphans = list;
+    this.render();
+  }
+
+  /** openOrphan shows the conversations of a deleted paper. */
+  private async openOrphan(c: Conversation) {
+    const ts = await run(() => AssistantService.threads(c.paperId));
+    if (!ts || (this.paperId && !this.orphan)) return;
+    this.paperId = c.paperId;
+    this.orphan = c;
+    this.threads = ts;
+    this.current = null;
+    this.draft = null;
+    this.showList = true;
+    this.render();
+  }
+
+  private closeOrphan() {
+    if (this.channel) this.stop();
+    this.paperId = null;
+    this.orphan = null;
+    this.threads = [];
+    this.current = null;
+    this.showList = true;
+    this.render();
+    void this.loadOrphans();
   }
 
   newThread() {
@@ -202,7 +246,7 @@ export class AssistantPanel {
   }
 
   private async preview() {
-    if (!this.paperId) return toast("先打开一篇论文");
+    if (!this.paperId || this.orphan) return toast("先打开一篇论文");
     const q = this.input.value.trim() || "（你的问题）";
     const req = this.request(q);
     if (req.threadId) req.threadId = "";
@@ -231,6 +275,8 @@ export class AssistantPanel {
     const question = (text ?? this.input.value).trim();
     if (!question || this.channel) return;
     if (!this.paperId) return toast("先打开一篇论文");
+    // A deleted paper's text is gone: its threads can go on, but none start.
+    if (this.orphan && !this.current) return toast("这篇论文已不在文献库中，只能继续已有的对话");
     const req = this.request(question);
     this.input.value = "";
     this.autosize();
@@ -308,13 +354,38 @@ export class AssistantPanel {
   }
 
   private render() {
+    this.renderBody();
+    const o = this.orphan;
+    if (o) {
+      this.body.prepend(
+        h(
+          "div.orphan-bar",
+          h("span", `“${o.title || o.paperId}”已从文献库删除，对话仍然保留。`),
+          h("button.link", { onclick: () => this.closeOrphan() }, "返回"),
+        ),
+      );
+    }
+  }
+
+  private renderBody() {
     this.renderQuote();
     this.renderMeta();
     if (!this.paperId) {
-      clear(this.body, h("div.ask-empty", icon("book", 28), h("p", "打开一篇论文后，划选文字即可提问。")));
+      if (this.showList) return this.renderOrphans();
+      clear(
+        this.body,
+        h(
+          "div.ask-empty",
+          icon("book", 28),
+          h("p", "打开一篇论文后，划选文字即可提问。"),
+          this.orphans.length
+            ? h("button.link", { onclick: () => ((this.showList = true), this.render()) }, `查看已删除论文的对话（${this.orphans.length} 篇）`)
+            : null,
+        ),
+      );
       return;
     }
-    if (this.showList) return this.renderList();
+    if (this.showList || (this.orphan && !this.current)) return this.renderList();
     if (!this.current) {
       clear(
         this.body,
@@ -386,6 +457,34 @@ export class AssistantPanel {
         this.draft = null;
         this.render();
       }),
+    );
+  }
+
+  private renderOrphans() {
+    clear(
+      this.body,
+      h(
+        "div.thread-list",
+        h("p.muted.small", "这些论文已从文献库删除，它们的对话仍然保留。重新添加同一篇论文后，对话会回到论文中。"),
+        this.orphans.length === 0 ? h("p.muted.pad", "没有已删除论文的对话。") : null,
+        this.orphans.map((c) =>
+          h(
+            "div.thread-item",
+            { onclick: () => void this.openOrphan(c) },
+            h("div.thread-q", c.title || c.paperId),
+            h(
+              "div.thread-meta",
+              h("span", `${c.threads} 个对话 · ${relTime(c.updatedAt)}`),
+              iconButton("trash", "删除这些对话", async (e) => {
+                e.stopPropagation();
+                if (!(await run(() => AssistantService.deleteConversations(c.paperId)))) return;
+                this.orphans = this.orphans.filter((x) => x.paperId !== c.paperId);
+                this.render();
+              }),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
