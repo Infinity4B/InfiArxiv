@@ -53,6 +53,12 @@ func summary(r *davsync.Result) string {
 		return ""
 	}
 	var parts []string
+	if n := len(r.Changed); n > 0 {
+		parts = append(parts, fmt.Sprintf("更新 %d 篇论文", n))
+	}
+	if n := len(r.Removed); n > 0 {
+		parts = append(parts, fmt.Sprintf("移除 %d 篇已在其他设备上删除的论文", n))
+	}
 	if r.Uploaded > 0 {
 		parts = append(parts, fmt.Sprintf("上传 %d 个文件", r.Uploaded))
 	}
