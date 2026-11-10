@@ -33,6 +33,8 @@ export class TranslationDoc {
   readonly blocks: Block[];
   readonly byPage = new Map<number, Block[]>();
   readonly items = new Map<number, string>();
+  /** The block a paragraph broken across blocks comes from (Block.next reversed). */
+  readonly prev = new Map<number, number>();
   private listeners = new Set<Listener>();
   private off: () => void;
 
@@ -42,6 +44,7 @@ export class TranslationDoc {
       const list = this.byPage.get(b.page) ?? [];
       list.push(b);
       this.byPage.set(b.page, list);
+      if (b.next) this.prev.set(b.next, b.id);
     }
     for (const s of data.items) this.items.set(s.id, s.text);
     this.off = events.translationSegments.on((e) => {
@@ -89,7 +92,9 @@ export class Overlay {
   /** In hover mode the translations are laid out but hidden, and only the
    * one under the pointer shows. */
   private hover = false;
-  private shown: HTMLElement | null = null;
+  /** The first block of the shown paragraph, and the blocks shown for it. */
+  private shownId: number | null = null;
+  private shown: HTMLElement[] = [];
   private hideTimer: ReturnType<typeof setTimeout> | undefined;
   /** The pointer, in client coordinates, while it is over the view. */
   private point: { x: number; y: number } | null = null;
@@ -309,16 +314,18 @@ export class Overlay {
   private hoverAt() {
     if (!this.hover || !this.visible) return this.hideNow();
     if (this.pressed || this.selecting()) return this.hideNow();
-    const target = this.point && this.blockAt(this.point.x, this.point.y);
-    if (target === this.shown) {
+    const id = this.point && this.blockAt(this.point.x, this.point.y);
+    const head = id === null ? null : this.head(id);
+    if (head !== null && head === this.shownId) {
       clearTimeout(this.hideTimer);
       this.hideTimer = undefined;
-    } else if (target) {
+      // A part of the paragraph may have been translated since.
+      this.show(head);
+    } else if (head !== null) {
       // From one paragraph straight to another, without a gap.
       this.hideNow();
-      this.shown = target;
-      target.classList.add("shown");
-    } else if (this.shown && this.hideTimer === undefined) {
+      this.show(head);
+    } else if (this.shownId !== null && this.hideTimer === undefined) {
       this.hideTimer = setTimeout(() => {
         this.hideTimer = undefined;
         this.hideNow();
@@ -326,11 +333,36 @@ export class Overlay {
     }
   }
 
+  /** head returns the first block of the paragraph a block belongs to. */
+  private head(id: number): number {
+    for (let p = this.doc?.prev.get(id); p !== undefined && p < id; p = this.doc?.prev.get(id)) id = p;
+    return id;
+  }
+
+  /** show shows the translation of a paragraph: all of its blocks, when a
+   * column or page break split it, so that it reads whole. */
+  private show(head: number) {
+    if (!this.doc) return;
+    this.shownId = head;
+    this.shown = [];
+    for (let id: number | undefined = head; id !== undefined; ) {
+      const b: Block | undefined = this.doc.blocks[id];
+      if (!b) break;
+      const el = this.layers.get(b.page)?.querySelector<HTMLElement>(`.tr-block[data-id="${id}"]`);
+      if (el) {
+        el.classList.add("shown");
+        this.shown.push(el);
+      }
+      id = b.next && b.next > id ? b.next : undefined;
+    }
+  }
+
   private hideNow() {
     clearTimeout(this.hideTimer);
     this.hideTimer = undefined;
-    this.shown?.classList.remove("shown");
-    this.shown = null;
+    for (const el of this.shown) el.classList.remove("shown");
+    this.shown = [];
+    this.shownId = null;
   }
 
   /** selecting tells whether the user has selected text in the view: the
@@ -343,7 +375,7 @@ export class Overlay {
 
   /** blockAt returns the translated block whose paragraph box holds a
    * point, the smallest one if boxes overlap. */
-  private blockAt(x: number, y: number): HTMLElement | null {
+  private blockAt(x: number, y: number): number | null {
     if (!this.doc) return null;
     const pageEl = document.elementFromPoint(x, y)?.closest<HTMLElement>(".page");
     const page = Number(pageEl?.dataset.pageNumber);
@@ -355,13 +387,12 @@ export class Overlay {
     const r = layer.getBoundingClientRect();
     const px = (x - r.left) / scale;
     const py = (y - r.top) / scale;
-    let best: HTMLElement | null = null;
+    let best: number | null = null;
     let area = Infinity;
     for (const b of this.doc.byPage.get(page) ?? []) {
       if (px < b.x || px > b.x + b.w || py < b.y || py > b.y + b.h || b.w * b.h >= area) continue;
-      const el = layer.querySelector<HTMLElement>(`.tr-block[data-id="${b.id}"]`);
-      if (!el) continue;
-      best = el;
+      if (!layer.querySelector(`.tr-block[data-id="${b.id}"]`)) continue;
+      best = b.id;
       area = b.w * b.h;
     }
     return best;
