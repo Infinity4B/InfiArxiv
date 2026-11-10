@@ -108,6 +108,8 @@ export class Overlay {
     this.container = container;
     container.addEventListener("mousemove", (e) => {
       this.point = { x: e.clientX, y: e.clientY };
+      // The button may have come up outside the window.
+      if (this.pressed && !(e.buttons & 1)) this.pressed = false;
       this.rehover();
     });
     container.addEventListener("mouseleave", () => {
