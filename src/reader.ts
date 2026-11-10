@@ -41,6 +41,9 @@ export class Reader {
   private syncFrame = 0;
   private extracting = false;
   private saving = false;
+  /** The open paper's paragraphs were found by an older version of the
+   * detection: its translation shows, but a new one would be better. */
+  private outdated = false;
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
@@ -149,7 +152,19 @@ export class Reader {
     // made on their own, get it in the background.
     ensureAll(p);
     this.renderToolbar();
+    void this.checkLayout(p);
     await this.layout();
+  }
+
+  /** checkLayout finds whether the paper's paragraphs are of the current
+   * version, to suggest translating again when they are not. */
+  private async checkLayout(p: LibraryPaper) {
+    const current = await TranslatorService.hasLayout(p.id).catch(() => true);
+    if (this.paper?.id !== p.id) return;
+    const outdated = !current && p.translations.length > 0;
+    if (outdated === this.outdated) return;
+    this.outdated = outdated;
+    this.renderToolbar();
   }
 
   /** refresh is called when the paper changed, e.g. a translation finished. */
@@ -174,6 +189,7 @@ export class Reader {
       );
     }
     this.renderToolbar();
+    void this.checkLayout(p);
     await this.layout();
   }
 
@@ -324,10 +340,13 @@ export class Reader {
     } else if (!tr) {
       translateArea = h("button.primary", { onclick: () => void this.translate() }, icon("languages", 15), `翻译为${languageNames[target] ?? target}`);
     } else if (tr.partial) {
-      translateArea = h("button", { onclick: () => void this.translate(false, true) }, icon("refresh", 14), "继续翻译");
+      translateArea = this.outdated
+        ? this.outdatedArea()
+        : h("button", { onclick: () => void this.translate(false, true) }, icon("refresh", 14), "继续翻译");
     } else {
       translateArea = h(
         "div.row-tight",
+        this.outdated ? this.outdatedArea() : null,
         usageText(tr.usage, true) ? h("span.muted.small.usage-chip", { title: `翻译用量：${usageText(tr.usage)}` }, usageText(tr.usage, true)) : null,
         tr.review ? h("span.muted.small", { title: tr.message }, "⚠ 部分段落未翻译") : null,
         tr.review ? h("button", { title: `${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), "补译") : null,
@@ -440,6 +459,17 @@ export class Reader {
     }
     const t = await run(() => TranslatorService.start(p.id));
     if (t) toast("已加入翻译队列");
+  }
+
+  /** outdatedArea tells that the translation was made from paragraphs an
+   * older version found, and offers to translate the paper again. */
+  private outdatedArea(): HTMLElement {
+    const why = "段落识别已经改进（表格、跨页段落、粗体和段首引导句等），这份译文是按旧的段落划分翻译的。重新翻译后才能用上这些改进。";
+    return h(
+      "div.row-tight.outdated",
+      h("span.small.outdated-note", { title: why }, "⚠ 译文基于旧版段落识别"),
+      h("button", { title: why, onclick: () => void this.translate(true) }, icon("refresh", 14), "重新翻译"),
+    );
   }
 
   /** ensureLayout finds the paper's paragraphs, which are translated. */
