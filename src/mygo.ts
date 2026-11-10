@@ -95,6 +95,7 @@ export interface LibraryPaper {
   openedAt?: string;
   lastPage?: number;
   translations: Translation[];
+  tags?: string[];
 }
 
 /**
@@ -362,6 +363,14 @@ export const LibraryService = {
   addArxiv(meta: Paper): Promise<LibraryPaper> {
     return call("LibraryService.AddArxiv", meta);
   },
+  /** AddTag puts a paper in a category, creating it when new. */
+  addTag(id: string, category: string): Promise<LibraryPaper> {
+    return call("LibraryService.AddTag", id, category);
+  },
+  /** Categories returns the library's categories, in order. */
+  categories(): Promise<string[]> {
+    return call("LibraryService.Categories");
+  },
   /**
    * ChooseLocation asks for a folder and moves the library there. A folder
    * that holds a library already is switched to instead, leaving this one
@@ -371,12 +380,23 @@ export const LibraryService = {
   chooseLocation(): Promise<LocationChange> {
     return call("LibraryService.ChooseLocation");
   },
+  /** CreateCategory adds an empty category at the end of the list. */
+  createCategory(name: string): Promise<string[]> {
+    return call("LibraryService.CreateCategory", name);
+  },
   /**
    * Delete asks, then removes a paper and its folder; its conversations
    * stay unless the user also asks to remove them.
    */
   delete(id: string): Promise<boolean> {
     return call("LibraryService.Delete", id);
+  },
+  /**
+   * DeleteCategory removes a category after asking. Its papers stay in the
+   * library. It reports whether the category was deleted.
+   */
+  deleteCategory(name: string): Promise<boolean> {
+    return call("LibraryService.DeleteCategory", name);
   },
   /** Get returns a paper. */
   get(id: string): Promise<LibraryPaper> {
@@ -417,6 +437,14 @@ export const LibraryService = {
   rename(id: string, title: string): Promise<LibraryPaper> {
     return call("LibraryService.Rename", id, title);
   },
+  /** RenameCategory renames a category, also in every paper in it. */
+  renameCategory(from: string, to: string): Promise<string[]> {
+    return call("LibraryService.RenameCategory", from, to);
+  },
+  /** ReorderCategories puts the categories in the order of names. */
+  reorderCategories(names: string[]): Promise<string[]> {
+    return call("LibraryService.ReorderCategories", names);
+  },
   /**
    * ResetLocation moves the library back to its default place, inside the
    * app's data folder.
@@ -449,6 +477,13 @@ export const LibraryService = {
   /** SetStarred stars or unstars a paper. */
   setStarred(id: string, starred: boolean): Promise<LibraryPaper> {
     return call("LibraryService.SetStarred", id, starred);
+  },
+  /**
+   * SetTags sets the categories a paper is in. Categories new to the
+   * library are created.
+   */
+  setTags(id: string, tags: string[]): Promise<LibraryPaper> {
+    return call("LibraryService.SetTags", id, tags);
   },
 } as const;
 
@@ -585,4 +620,9 @@ export const events = {
   settingsOpen: event<string>("settings:open"),
   /** LibraryMoving reports how far moving the library folder got, in bytes. */
   libraryMoving: event<MoveProgress>("library:moving"),
+  /**
+   * CategoriesChanged is sent with the library's categories, in order,
+   * whenever they or the papers in them change.
+   */
+  categoriesChanged: event<string[]>("categories:changed"),
 } as const;

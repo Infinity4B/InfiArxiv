@@ -149,6 +149,25 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .tag.busy { background: var(--accent-soft); color: var(--accent); }
 .lib-empty { padding: 20px 12px; color: var(--muted); font-size: 12px; text-align: center; }
 
+/* Categories at the top of the library. */
+.cat-list { flex: none; max-height: 38%; overflow-y: auto; padding: 2px 8px 6px; display: flex; flex-direction: column; gap: 1px; }
+.cat-item {
+  width: 100%; height: 28px; border: 1px solid transparent; background: transparent; justify-content: flex-start;
+  gap: 8px; padding: 0 10px; color: var(--text); font-size: 12.5px; flex: none;
+}
+.cat-item:hover:not(:disabled) { background: light-dark(rgba(0,0,0,0.04), rgba(255,255,255,0.04)); }
+.cat-item svg { flex: none; color: var(--muted); }
+.cat-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.cat-item.active svg { color: var(--accent); }
+.cat-item.drop { border-color: var(--accent); background: var(--accent-soft); }
+.cat-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-count { flex: none; color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.cat-new { color: var(--muted); }
+.cat-picker[hidden] { display: none; }
+.tag-paper { font-weight: 500; line-height: 1.4; }
+.tag-choices { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+.tag-choice { cursor: pointer; }
+
 /* ------------------------------------------------------------- discover */
 .discover { flex: 1; overflow-y: auto; }
 .discover-inner { max-width: 880px; margin: 0 auto; padding: 36px 32px 60px; }
