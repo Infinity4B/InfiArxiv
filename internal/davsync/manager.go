@@ -111,6 +111,7 @@ func (m *Manager) set(fn func(s *Status)) {
 // deletes it everywhere.
 func (m *Manager) NoteDeleted(id string) {
 	_ = m.st.update(func(s *State) { s.Deleted[id] = time.Now() })
+	_ = m.st.flush()
 }
 
 // Forget drops what is known of the last sync and the deletions still to
@@ -118,6 +119,7 @@ func (m *Manager) NoteDeleted(id string) {
 // file afresh.
 func (m *Manager) Forget() {
 	_ = m.st.update(func(s *State) { *s = State{Device: s.Device} })
+	_ = m.st.flush()
 	m.set(func(s *Status) { *s = Status{Running: s.Running} })
 }
 
@@ -181,6 +183,7 @@ func (m *Manager) Run(ctx context.Context, cfg Config) (*Result, error) {
 			s.LastErrorAt = now
 		}
 	})
+	_ = m.st.flush()
 	m.mu.Lock()
 	m.running, m.cancel = false, nil
 	m.mu.Unlock()

@@ -555,3 +555,32 @@ func TestMergeList(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestTombstonesSeenOnEveryServer(t *testing.T) {
+	for _, depth := range []string{"", "refuse", "shallow"} {
+		t.Run("depth="+depth, func(t *testing.T) {
+			srv := newServer(t)
+			srv.depth = depth
+			a := newDevice(t, srv, "A")
+			a.add(t, "2401.00001", "one")
+			a.sync(t)
+			// C copied the library by hand before A deleted its only paper:
+			// the server then holds no paper folder, only the tombstone.
+			c := newDevice(t, srv, "C")
+			c.add(t, "2401.00001", "one")
+			time.Sleep(2 * time.Millisecond)
+			if err := a.lib.Delete("2401.00001"); err != nil {
+				t.Fatal(err)
+			}
+			a.m.NoteDeleted("2401.00001")
+			a.sync(t)
+			c.sync(t)
+			if _, ok := c.paper(t, "2401.00001"); ok {
+				t.Error("C kept the deleted paper")
+			}
+			if _, ok := srv.read(t, "2401.00001/paper.pdf"); ok {
+				t.Error("C uploaded the deleted paper again")
+			}
+		})
+	}
+}

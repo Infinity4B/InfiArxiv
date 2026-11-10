@@ -106,6 +106,8 @@ type remoteTree struct {
 	tombstones map[string]time.Time
 	temps      []Entry
 	exists     bool
+	// nested is set when an entry below a folder was listed.
+	nested bool
 }
 
 type run struct {
@@ -168,6 +170,9 @@ func Sync(ctx context.Context, c *Client, user string, lib *library.Library, st 
 	}
 	defer os.RemoveAll(r.stage)
 	err := r.sync()
+	if ferr := st.flush(); err == nil {
+		err = ferr
+	}
 	if errors.Is(err, context.Canceled) || ctx.Err() != nil && err != nil {
 		err = ErrCanceled
 	}
@@ -365,6 +370,7 @@ func buildTree(entries []Entry) *remoteTree {
 			continue
 		}
 		dir, name, nested := strings.Cut(e.Path, "/")
+		t.nested = t.nested || nested
 		switch {
 		case !nested && e.Dir:
 			t.dirs[dir] = true
@@ -388,23 +394,10 @@ func buildTree(entries []Entry) *remoteTree {
 }
 
 // complete reports whether a listing that should hold every level does:
-// paper folders, when there are any, are never all empty.
+// when there are folders, something is in them, as paper folders and the
+// sync folder are never all empty.
 func (t *remoteTree) complete() bool {
-	papers := 0
-	for d := range t.dirs {
-		if d != metaDir && library.ValidID(d) {
-			papers++
-		}
-	}
-	if papers == 0 {
-		return true
-	}
-	for p := range t.files {
-		if strings.Contains(p, "/") {
-			return true
-		}
-	}
-	return false
+	return len(t.dirs) == 0 || t.nested
 }
 
 func normETag(s string) string {

@@ -55,12 +55,18 @@ type State struct {
 }
 
 // stateFile keeps the State at path; its methods are safe to call at once.
+// Changes are saved at most every saveEvery, and when flushed: a change
+// lost with a crash only makes the next sync compare a file afresh.
 type stateFile struct {
 	path string
 
-	mu sync.Mutex
-	s  State
+	mu    sync.Mutex
+	s     State
+	dirty bool
+	saved time.Time
 }
+
+const saveEvery = time.Second
 
 func openState(path string) *stateFile {
 	f := &stateFile{path: path}
@@ -85,12 +91,27 @@ func (f *stateFile) norm() {
 	}
 }
 
-// update changes the state with fn and saves it.
+// update changes the state with fn, saving it unless it was saved a moment
+// ago.
 func (f *stateFile) update(fn func(s *State)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fn(&f.s)
 	f.norm()
+	f.dirty = true
+	if time.Since(f.saved) < saveEvery {
+		return nil
+	}
+	return f.saveLocked()
+}
+
+// flush saves the changes not saved yet.
+func (f *stateFile) flush() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.dirty {
+		return nil
+	}
 	return f.saveLocked()
 }
 
@@ -127,5 +148,6 @@ func (f *stateFile) saveLocked() error {
 	if err := os.Rename(tmp, f.path); err != nil {
 		return errors.Join(err, os.Remove(tmp))
 	}
+	f.dirty, f.saved = false, time.Now()
 	return nil
 }
