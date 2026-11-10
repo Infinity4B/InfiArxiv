@@ -68,6 +68,9 @@ type Settings struct {
 	// Prices are what the user pays for each model of each provider,
 	// keyed by PriceKey, to tell what a translation or an answer cost.
 	Prices map[string]llm.Price `json:"prices"`
+	// LibraryDir is the library folder the user chose; "" is the default,
+	// inside the app's data folder.
+	LibraryDir string `json:"libraryDir,omitempty"`
 }
 
 // PriceKey is the key of a provider's model in Settings.Prices. Provider
@@ -299,6 +302,19 @@ func (s *Store) SaveTranslation(t TranslationSettings) error {
 	s.settings.Translation = t
 	s.normalize()
 	return s.save()
+}
+
+// SaveLibraryDir records the library folder; "" is the default.
+func (s *Store) SaveLibraryDir(dir string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.settings.LibraryDir
+	s.settings.LibraryDir = dir
+	if err := s.save(); err != nil {
+		s.settings.LibraryDir = prev
+		return err
+	}
+	return nil
 }
 
 // SaveAsk replaces the question settings.

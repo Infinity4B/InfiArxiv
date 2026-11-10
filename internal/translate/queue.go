@@ -62,7 +62,10 @@ type Task struct {
 
 // Queue runs translation tasks.
 type Queue struct {
-	path     string
+	path string
+	// logs is the folder of translation logs, one per paper, kept apart
+	// from the library.
+	logs     string
 	settings *store.Store
 	lib      *library.Library
 	// OnChange is called with a copy of a task whenever it changes.
@@ -79,10 +82,11 @@ type Queue struct {
 	started bool
 }
 
-// NewQueue loads the tasks saved at path. Tasks that were running when the
-// app quit become interrupted.
-func NewQueue(path string, st *store.Store, lib *library.Library) (*Queue, error) {
-	q := &Queue{path: path, settings: st, lib: lib,
+// NewQueue loads the tasks saved at path, logging translations into the
+// folder logs. Tasks that were running when the app quit become
+// interrupted.
+func NewQueue(path, logs string, st *store.Store, lib *library.Library) (*Queue, error) {
+	q := &Queue{path: path, logs: logs, settings: st, lib: lib,
 		cancel: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1)}
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -132,6 +136,16 @@ func (q *Queue) changed(t *Task, persist bool) {
 	if q.OnChange != nil {
 		q.OnChange(cp)
 	}
+}
+
+// LogFile is the translation log of a paper in the folder logs.
+func LogFile(logs, paperID string) string { return filepath.Join(logs, paperID+".log") }
+
+// Active reports whether a task is queued or running.
+func (q *Queue) Active() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.ContainsFunc(q.tasks, func(t *Task) bool { return t.Status.active() })
 }
 
 // List returns the tasks, newest first.
@@ -323,8 +337,7 @@ func (q *Queue) execute(ctx context.Context, t *Task) error {
 // The paper shows the translation from the start, filling in as segments
 // arrive; what was translated stays when the task fails or is cancelled.
 func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
-	dir := q.lib.Dir(t.PaperID)
-	layout := engine.LoadLayout(dir)
+	layout := engine.LoadLayout(q.lib.Dir(t.PaperID))
 	if layout == nil {
 		return errors.New("没有段落数据，请在阅读器中重新打开这篇论文后再翻译")
 	}
@@ -344,7 +357,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	q.mu.Unlock()
 
 	hash := layout.Hash()
-	res := engine.LoadResult(dir, t.Target)
+	res := engine.LoadResult(q.lib.Dir(t.PaperID), t.Target)
 	if res == nil || !resume || res.LayoutHash != hash || res.Model != model {
 		res = &engine.Result{Language: t.Target, Model: model, LayoutHash: hash, Items: map[int]string{}}
 	}
@@ -362,18 +375,22 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	t.Usage = usage(res.Usage)
 	q.mu.Unlock()
 	save := func() {
-		_ = engine.SaveResult(dir, res)
+		_ = q.lib.Files(t.PaperID, func(dir string) error { return engine.SaveResult(dir, res) })
 		_ = q.lib.SaveText(t.PaperID, "translated-"+t.Target, engine.PageTexts(layout, res))
 	}
 	save()
-	// PDFs exported from an earlier translation no longer match.
+	// PDFs made of an earlier translation no longer match; the page makes
+	// new ones once this one is done.
 	if old, err := q.lib.Get(t.PaperID); err == nil {
 		if prev := old.TranslationFor(t.Target); prev != nil {
-			for _, f := range []string{prev.File, prev.Bilingual} {
-				if f != "" && f != old.File {
-					_ = os.Remove(filepath.Join(dir, filepath.Base(f)))
+			_ = q.lib.Files(t.PaperID, func(dir string) error {
+				for _, f := range []string{prev.File, prev.Bilingual} {
+					if f != "" && f != old.File {
+						_ = os.Remove(filepath.Join(dir, filepath.Base(f)))
+					}
 				}
-			}
+				return nil
+			})
 		}
 	}
 	tr := library.Translation{Language: t.Target, Partial: true,
@@ -390,8 +407,10 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	if ep.Format == llm.FormatOpenAI {
 		extra = llm.ThinkingExtra(llm.ResolveThinking(s.ThinkingMode, ep.BaseURL, s.Model))
 	}
-	// What went wrong with requests goes to translation.log, with the paper.
-	logPath := filepath.Join(dir, "translation.log")
+	// What went wrong with requests goes to the paper's translation log,
+	// in the app's data folder rather than the library.
+	logPath := LogFile(q.logs, t.PaperID)
+	_ = os.MkdirAll(q.logs, 0o700)
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 	if !resume {
 		flags |= os.O_TRUNC

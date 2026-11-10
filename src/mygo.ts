@@ -34,6 +34,13 @@ export interface Category {
   name: string;
 }
 
+export interface Conversation {
+  paperId: string;
+  title: string;
+  threads: number;
+  updatedAt: string;
+}
+
 /** DownloadInfo is how far a paper's download got. */
 export interface DownloadInfo {
   arxivId: string;
@@ -61,6 +68,17 @@ export interface Layout {
   blocks: Block[];
 }
 
+/** LibraryLocation is where the library folder is. */
+export interface LibraryLocation {
+  path: string;
+  /**
+   * Default is set when the library is in its default place, inside the
+   * app's data folder, at DefaultPath.
+   */
+  default: boolean;
+  defaultPath: string;
+}
+
 export interface LibraryPaper {
   id: string;
   arxivId?: string;
@@ -77,6 +95,22 @@ export interface LibraryPaper {
   openedAt?: string;
   lastPage?: number;
   translations: Translation[];
+}
+
+/**
+ * LocationChange is what changing the library's place did: Result is
+ * "moved" when the library moved, "switched" when another library already
+ * there was opened instead, and "" when nothing changed.
+ */
+export interface LocationChange {
+  location: LibraryLocation;
+  result: string;
+}
+
+/** MoveProgress is how much of the library was copied to its new place. */
+export interface MoveProgress {
+  done: number;
+  total: number;
 }
 
 export interface Page {
@@ -177,6 +211,7 @@ export interface Settings {
   translation: TranslationSettings;
   ask: AskSettings;
   prices: Record<string, Price>;
+  libraryDir?: string;
 }
 
 export type SortBy = string;
@@ -201,6 +236,7 @@ export interface Task {
 export interface Thread {
   id: string;
   paperId: string;
+  paperTitle?: string;
   selection: Selection;
   providerId?: string;
   model: string;
@@ -326,7 +362,19 @@ export const LibraryService = {
   addArxiv(meta: Paper): Promise<LibraryPaper> {
     return call("LibraryService.AddArxiv", meta);
   },
-  /** Delete removes a paper and all its files. */
+  /**
+   * ChooseLocation asks for a folder and moves the library there. A folder
+   * that holds a library already is switched to instead, leaving this one
+   * where it is; a folder holding other things gets the library in a
+   * folder of its own.
+   */
+  chooseLocation(): Promise<LocationChange> {
+    return call("LibraryService.ChooseLocation");
+  },
+  /**
+   * Delete asks, then removes a paper and its folder; its conversations
+   * stay unless the user also asks to remove them.
+   */
   delete(id: string): Promise<boolean> {
     return call("LibraryService.Delete", id);
   },
@@ -353,6 +401,10 @@ export const LibraryService = {
   list(): Promise<LibraryPaper[]> {
     return call("LibraryService.List");
   },
+  /** Location returns where the library folder is. */
+  location(): Promise<LibraryLocation> {
+    return call("LibraryService.Location");
+  },
   /** OpenExternal opens an http(s) link in the browser. */
   openExternal(url: string): Promise<void> {
     return call("LibraryService.OpenExternal", url);
@@ -365,9 +417,20 @@ export const LibraryService = {
   rename(id: string, title: string): Promise<LibraryPaper> {
     return call("LibraryService.Rename", id, title);
   },
+  /**
+   * ResetLocation moves the library back to its default place, inside the
+   * app's data folder.
+   */
+  resetLocation(): Promise<LocationChange> {
+    return call("LibraryService.ResetLocation");
+  },
   /** Reveal shows a paper's files in Finder or Explorer. */
   reveal(id: string, file: string): Promise<void> {
     return call("LibraryService.Reveal", id, file);
+  },
+  /** RevealLibrary shows the library folder in Finder or Explorer. */
+  revealLibrary(): Promise<void> {
+    return call("LibraryService.RevealLibrary");
   },
   /**
    * SaveAs copies a file of a paper to where the user picks, suggesting
@@ -432,7 +495,7 @@ export const TranslatorService = {
   paragraphs(paperID: string, language: string): Promise<Paragraphs> {
     return call("TranslatorService.Paragraphs", paperID, language);
   },
-  /** PrepareFonts readies the fonts the page embeds into exported PDFs. */
+  /** PrepareFonts readies the fonts the page embeds into translated PDFs. */
   prepareFonts(): Promise<ExportFonts> {
     return call("TranslatorService.PrepareFonts");
   },
@@ -445,11 +508,13 @@ export const TranslatorService = {
     return call("TranslatorService.Retry", id);
   },
   /**
-   * SaveExport stores the PDFs the page made of a translation: the
-   * translated PDF and, when not empty, the bilingual one.
+   * SaveExport stores in the paper's folder the PDFs the page made of the
+   * translation into language created at createdAt: the translated PDF and,
+   * when not empty, the bilingual one. A bilingual PDF made earlier of the
+   * same translation is kept when none is given.
    */
-  saveExport(paperID: string, language: string, translated: string, bilingual: string): Promise<LibraryPaper> {
-    return call("TranslatorService.SaveExport", paperID, language, translated, bilingual);
+  saveExport(paperID: string, language: string, createdAt: string, translated: string, bilingual: string): Promise<LibraryPaper> {
+    return call("TranslatorService.SaveExport", paperID, language, createdAt, translated, bilingual);
   },
   /** SaveLayout stores the paragraphs the reader found in a paper. */
   saveLayout(paperID: string, layout: Layout): Promise<void> {
@@ -474,9 +539,20 @@ export const AssistantService = {
   ask(req: Request, deltas: Channel<string>): Promise<Thread> {
     return call("AssistantService.Ask", req, deltas);
   },
+  /**
+   * DeleteConversations asks, then removes all the threads of a paper no
+   * longer in the library. It reports whether they were removed.
+   */
+  deleteConversations(paperID: string): Promise<boolean> {
+    return call("AssistantService.DeleteConversations", paperID);
+  },
   /** DeleteThread removes a thread. */
   deleteThread(paperID: string, threadID: string): Promise<void> {
     return call("AssistantService.DeleteThread", paperID, threadID);
+  },
+  /** Orphans lists the conversations of papers no longer in the library. */
+  orphans(): Promise<Conversation[]> {
+    return call("AssistantService.Orphans");
   },
   /**
    * Preview returns the prompt a new question would send, so the user can
@@ -507,4 +583,6 @@ export const events = {
   translationSegments: event<SegmentsInfo>("translation:segments"),
   /** OpenSettings asks the page to open the settings (the app menu's item). */
   settingsOpen: event<string>("settings:open"),
+  /** LibraryMoving reports how far moving the library folder got, in bytes. */
+  libraryMoving: event<MoveProgress>("library:moving"),
 } as const;

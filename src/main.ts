@@ -1,5 +1,6 @@
 import { onFileDrop } from "mygo-runtime";
 import { AssistantPanel } from "./ask";
+import { ensureAll, forget } from "./autopdf";
 import { Discover } from "./discover";
 import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { Reader, popupMenu } from "./reader";
@@ -283,10 +284,15 @@ document.addEventListener("keydown", (e) => {
 events.paperChanged.on((p) => {
   upsertPaper(p);
   void reader.refresh(p);
+  // A finished translation gets its PDF, whether the paper is open or not.
+  ensureAll(p);
 });
 events.paperRemoved.on((id) => {
+  forget(id);
   papers.set(papers.value.filter((p) => p.id !== id));
   if (openPaperId.value === id) openPaperId.set(null);
+  // Conversations kept when their paper was deleted are listed at once.
+  else assistant.refreshOrphans();
 });
 
 // ------------------------------------------------------------------- boot
@@ -297,6 +303,9 @@ events.paperRemoved.on((id) => {
   papers.set(list);
   tasks.set(ts);
   await showView(null);
+  // Translations finished before PDFs were made on their own get theirs,
+  // one at a time in the background.
+  setTimeout(() => papers.value.forEach(ensureAll), 5000);
   if (!s.providers.length) {
     toast("欢迎使用 InfiArxiv！请先在设置中添加模型服务。", "info", 6000);
     void openSettings("providers");
