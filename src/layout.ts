@@ -4,7 +4,7 @@
 // reading order. Pure functions, so they run in Node for tests.
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 6;
+export const LAYOUT_VERSION = 7;
 
 export interface TextItem {
   str: string;
@@ -26,8 +26,14 @@ export interface PageText {
   /** Font ascent and descent by fontName, as pdf.js's styles give them. */
   styles?: Record<string, { ascent?: number; descent?: number }>;
   /** The fonts by fontName: their real names ("ABCDEF+NimbusRomNo9L-Medi"),
-   * and whether pdf.js knows them to be bold. */
-  fonts?: Record<string, { name?: string; bold?: boolean }>;
+   * and whether pdf.js knows them to be bold or italic. */
+  fonts?: Record<string, FontInfo>;
+}
+
+export interface FontInfo {
+  name?: string;
+  bold?: boolean;
+  italic?: boolean;
 }
 
 export interface Block {
@@ -41,8 +47,9 @@ export interface Block {
   lines: number;
   kind: "text" | "heading" | "caption" | "reference";
   /** The block's text, with the spans set in bold within it, if any, marked
-   * <b>…</b> (never in a heading, which is bold as a whole). Nothing else
-   * in it is markup: a "<" is a "<". */
+   * <b>…</b>, those in italics <i>…</i>, and its sub- and superscripts
+   * written as inline math, $_{…}$ and $^{…}$ (never in a heading, which is
+   * bold as a whole). Nothing else in it is markup: a "<" is a "<". */
   text: string;
   /** The block the paragraph goes on in, when a column or page break, or
    * a table or figure set beside it, broke it off. */
@@ -65,6 +72,9 @@ interface Run {
   size: number;
   font: string;
   bold: boolean;
+  italic: boolean;
+  /** Set in a font of mathematics (CMMI, CMSY, …). */
+  math: boolean;
 }
 
 interface Line {
@@ -80,6 +90,8 @@ interface Line {
   /** The font each UTF-16 code unit of text is set in ("" for the spaces
    * between runs). */
   fonts: string[];
+  /** Whether each code unit is a superscript (1) or subscript (-1). */
+  scripts: Script[];
 }
 
 interface RawBlock {
@@ -137,16 +149,20 @@ function runsOf(p: PageText): Run[] {
       size,
       font: it.fontName,
       bold: boldFont(p.fonts?.[it.fontName]),
+      italic: italicFont(p.fonts?.[it.fontName]),
+      math: mathFont(p.fonts?.[it.fontName]),
     });
   }
   return out;
 }
 
+const fontName = (f: FontInfo) => (f.name ?? "").replace(/^[A-Z]{6}\+/, "");
+
 /** boldFont reports whether a font is a bold face, from its name. */
-export function boldFont(f: { name?: string; bold?: boolean } | undefined): boolean {
+export function boldFont(f: FontInfo | undefined): boolean {
   if (!f) return false;
   if (f.bold) return true;
-  const name = (f.name ?? "").replace(/^[A-Z]{6}\+/, "");
+  const name = fontName(f);
   return (
     /bold|black|heavy|demi|extrab|ultrab/i.test(name) ||
     // URW Nimbus (Times), as pdfTeX's psnfss sets it.
@@ -158,12 +174,43 @@ export function boldFont(f: { name?: string; bold?: boolean } | undefined): bool
   );
 }
 
+/** mathFont reports whether a font is one TeX and others set mathematics
+ * in: its letters are variables, not words in italics. */
+export function mathFont(f: FontInfo | undefined): boolean {
+  if (!f) return false;
+  const name = fontName(f);
+  return (
+    /math/i.test(name) ||
+    // Computer Modern's and the AMS's; txfonts, pxfonts, newtx; MathTime.
+    /^(?:CMMI|CMSY|CMEX|CMBSY|MSAM|MSBM|EUFM|EUFB|EUSM|EUSB|EURM|EURB|rsfs|ts1-|t?x(?:mi|sy|ex|sya|syb)|p(?:x|zc)mi|px(?:sy|ex)|NewTXMI|NewPXMI|ntx(?:mi|sy|ex|sym)|npx(?:mi|sy|ex)|zxmi|MTMI|MTSY|MTEX|MT2)/i.test(name)
+  );
+}
+
+/** italicFont reports whether a font is an italic or slanted face, from its
+ * name, but not one of mathematics (see mathFont). */
+export function italicFont(f: FontInfo | undefined): boolean {
+  if (!f || mathFont(f)) return false;
+  if (f.italic) return true;
+  const name = fontName(f);
+  return (
+    /italic|oblique|slant|kursiv/i.test(name) ||
+    // URW Nimbus and Palladio ("NimbusRomNo9L-ReguItal"), Adobe's "-It",
+    // "-BoldIt", "-SemiboldIt".
+    /Ital$|-\w*It$/.test(name) ||
+    // TeX's Computer Modern, Latin Modern and cm-super italic and slanted
+    // faces (not CMMI, the math italic).
+    /^(?:CMTI|CMSL|CMBXTI|CMBXSL|CMSSI|CMSSBI|CMITT|CMSLTT|CMFI|CMU\w*Italic|EC(?:TI|SL|BI|BL|IT|ST|SI|SO|XI|XO)|SF(?:TI|SL|BI|BL|IT|ST|SI|SO|XI|XO|BO))\d/i.test(name) ||
+    // Linux Libertine and Biolinum, as ACM's template sets them.
+    /^Lin(?:Libertine|Biolinum)[A-Z]*T[BZ]?I/.test(name)
+  );
+}
+
 function vOverlap(a: { top: number; bottom: number }, b: { top: number; bottom: number }) {
   return Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
 }
 
 function newLine(r: Run): Line {
-  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "", fonts: [] };
+  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "", fonts: [], scripts: [] };
 }
 
 function addRun(l: Line, r: Run) {
@@ -188,27 +235,62 @@ function finishLine(l: Line) {
   l.runs.sort((a, b) => a.x0 - b.x0);
   const bySize = new Map<number, number>();
   const byFont = new Map<string, number>();
-  const text: Styled = { text: "", fonts: [] };
-  let prev: Run | null = null;
   for (const r of l.runs) {
     const n = r.str.trim().length;
     const k = Math.round(r.size * 2) / 2;
     bySize.set(k, (bySize.get(k) ?? 0) + n);
     byFont.set(r.font, (byFont.get(r.font) ?? 0) + n);
-    if (prev) {
-      const gap = r.x0 - prev.x1;
-      if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text.text) && !/^\s/.test(r.str)) append(text, " ", "");
-    }
-    append(text, r.str, r.font);
-    prev = r;
   }
-  const t = squeeze(text);
-  l.text = t.text;
-  l.fonts = t.fonts;
   l.size = maxKey(bySize) ?? l.size;
   l.font = maxKey(byFont) ?? l.font;
   const main = l.runs.filter((r) => Math.abs(r.size - l.size) < 0.6);
   if (main.length) l.base = median(main.map((r) => r.base));
+  const scripts = scriptsOf(l);
+  const text: Styled = { text: "", fonts: [], scripts: [] };
+  let prev: Run | null = null;
+  l.runs.forEach((r, i) => {
+    if (prev) {
+      const gap = r.x0 - prev.x1;
+      if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text.text) && !/^\s/.test(r.str)) append(text, " ", "");
+    }
+    append(text, r.str, r.font, scripts[i]);
+    prev = r;
+  });
+  const t = squeeze(text);
+  l.text = t.text;
+  l.fonts = t.fonts;
+  l.scripts = t.scripts;
+}
+
+/** The longest sub- or superscript, in characters, that scriptsOf finds. */
+const SCRIPT_CHARS = 8;
+
+/** scriptsOf finds which of a finished line's runs are sub- or
+ * superscripts: set smaller than the line's text, off its baseline, and
+ * right after a letter or digit (H₂, a footnote mark after a word or its
+ * stop: "problem¹", "rate.¹"), or, for a superscript, right before one (the
+ * mark opening a footnote: "¹Belady's"). Mathematics, in its own fonts, is
+ * left alone: x² stays as it reads. */
+function scriptsOf(l: Line): Script[] {
+  const out: Script[] = l.runs.map(() => 0);
+  const s = l.size;
+  const touch = (a: Run, b: Run) => b.x0 - a.x1 < 0.15 * s && b.x0 - a.x1 > -0.3 * s && !/\s$/.test(a.str) && !/^\s/.test(b.str);
+  l.runs.forEach((r, i) => {
+    const t = r.str.trim();
+    if (!t || t.length > SCRIPT_CHARS || r.size > 0.82 * s || r.math) return;
+    // y grows down the page.
+    const d = r.base - l.base;
+    const script: Script = d > 0.08 * s ? -1 : d < -0.15 * s ? 1 : 0;
+    if (!script) return;
+    const prev = l.runs[i - 1];
+    const next = l.runs[i + 1];
+    const after =
+      prev && !prev.math && touch(prev, r) &&
+      (out[i - 1] === script || /[\p{L}\p{N}]$/u.test(prev.str) || (script === 1 && /[\p{L}\p{N}][.,;:!?)\]’”'"]$/u.test(prev.str)));
+    const before = script === 1 && (!prev || !touch(prev, r)) && next && !next.math && touch(r, next) && /^[\p{L}\p{N}]/u.test(next.str);
+    if (after || before) out[i] = script;
+  });
+  return out;
 }
 
 function maxKey<K>(m: Map<K, number>): K | undefined {
@@ -323,7 +405,7 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
   const open: RawBlock[] = [];
   const done: RawBlock[] = [];
   const start = (l: Line, heading: boolean) => {
-    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", styled: { text: "", fonts: [] }, kind: "text", heading };
+    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", styled: { text: "", fonts: [], scripts: [] }, kind: "text", heading };
     open.push(b);
   };
   for (const l of sorted) {
@@ -464,22 +546,25 @@ function inside(a: RawBlock, b: RawBlock): boolean {
 }
 
 function joinLines(lines: Line[]): Styled {
-  const out: Styled = { text: "", fonts: [] };
+  const out: Styled = { text: "", fonts: [], scripts: [] };
   for (const l of lines) {
     const s = out.text;
     const t = l.text;
     if (!s) {
       out.text = t;
       out.fonts = l.fonts.slice();
+      out.scripts = l.scripts.slice();
       continue;
     }
     if (/\p{L}-$/u.test(s) && /^\p{Ll}/u.test(t)) {
       // hyphenated at the line's end
       out.text = s.slice(0, -1);
       out.fonts.pop();
+      out.scripts.pop();
     } else if (!(/[　-鿿]$/.test(s) && /^[　-鿿]/.test(t))) append(out, " ", "");
     out.text += t;
     out.fonts.push(...l.fonts);
+    out.scripts.push(...l.scripts);
   }
   return out;
 }
@@ -559,9 +644,15 @@ export function analyze(pages: PageText[]): Layout {
       fonts.set(l.font, (fonts.get(l.font) ?? 0) + n);
     }
   const st: Stats = { size: maxKey(sizes) ?? 10, font: maxKey(fonts) ?? "" };
-  // Bold faces, other than the body text's.
-  const bold = new Set<string>();
-  for (const lines of allLines) for (const l of lines) for (const r of l.runs) if (r.bold && r.font !== st.font) bold.add(r.font);
+  // Bold and italic faces, other than the body text's.
+  const faces: Faces = { bold: new Set(), italic: new Set(), body: st.font };
+  for (const lines of allLines)
+    for (const l of lines)
+      for (const r of l.runs) {
+        if (r.font === st.font) continue;
+        if (r.bold) faces.bold.add(r.font);
+        if (r.italic) faces.italic.add(r.font);
+      }
 
   const ordered: RawBlock[] = [];
   pages.forEach((p, i) => ordered.push(...order(blocksOf(i + 1, allLines[i]!, st), p.width)));
@@ -611,7 +702,7 @@ export function analyze(pages: PageText[]): Layout {
       size: round(b.size),
       lines: b.lines.length,
       kind: b.kind,
-      text: b.kind === "heading" ? unmarked(b.text) : markBold(b.styled, b.text, bold, st.font),
+      text: b.kind === "heading" ? unmarked(b.text) : markup(b.styled, b.text, faces),
     });
   }
   for (const [a, b] of next) blocks[ids.get(a)!]!.next = ids.get(b)!;
@@ -776,23 +867,30 @@ function round(x: number) {
   return Math.round(x * 100) / 100;
 }
 
-// ------------------------------------------------------------------ bold
+// ------------------------------------------------------------ inline style
 
-/** Text with the font each of its UTF-16 code units is set in. */
+type Script = 0 | 1 | -1; // normal, superscript, subscript
+
+/** Text with the font each of its UTF-16 code units is set in, and whether
+ * it is a sub- or superscript. */
 interface Styled {
   text: string;
   fonts: string[];
+  scripts: Script[];
 }
 
-function append(t: Styled, s: string, font: string) {
+function append(t: Styled, s: string, font: string, script: Script = 0) {
   t.text += s;
-  for (let i = 0; i < s.length; i++) t.fonts.push(font);
+  for (let i = 0; i < s.length; i++) {
+    t.fonts.push(font);
+    t.scripts.push(script && !/\s/.test(s[i]!) ? script : 0);
+  }
 }
 
 /** squeeze collapses runs of white space into one space and trims, as
  * .replace(/\s+/g, " ").trim() does, keeping the fonts in step. */
 function squeeze(t: Styled): Styled {
-  const out: Styled = { text: "", fonts: [] };
+  const out: Styled = { text: "", fonts: [], scripts: [] };
   let space = false;
   for (let i = 0; i < t.text.length; i++) {
     const c = t.text[i]!;
@@ -804,43 +902,48 @@ function squeeze(t: Styled): Styled {
     space = false;
     out.text += c;
     out.fonts.push(t.fonts[i] ?? "");
+    out.scripts.push(t.scripts[i] ?? 0);
   }
   return out;
+}
+
+/** The faces of a document that mark a span: its bold and italic ones, and
+ * the body text's, which marks nothing. */
+interface Faces {
+  bold: Set<string>;
+  italic: Set<string>;
+  body: string;
 }
 
 /** A span set in bold that is worth keeping: a word, not a bold symbol of
  * the math (a vector, a matrix) or a number. */
 const BOLD_LETTERS = 3;
-/** The longest stretch, in characters, that markBold bridges. */
+/** A span set in italics that is worth keeping: words, not variables. Math
+ * set in a text's italic face (as mathptmx does) has single letters between
+ * the upright symbols. */
+const ITALIC_LETTERS = 3;
+/** The longest stretch, in characters, that markup bridges in bold. */
 const BRIDGE = 12;
+/** What a sub- or superscript may hold to be written as math: no character
+ * TeX takes for a command. */
+const scriptText = /^[\p{L}\p{N}+\-−=,.()*∗†‡§′]+$/u;
 
-/** tagRE finds what reads as a bold tag in text. */
-const tagRE = /<\/?b>/g;
+/** tagRE finds what reads as a tag of bold or italics in text. */
+const tagRE = /<\/?[bi]>/g;
 
-/** unmarked keeps text that reads as a bold tag, rare in a paper, from
- * being taken for one, by writing its angle brackets as ‹ ›. */
+/** unmarked keeps text that reads as a tag, rare in a paper, from being
+ * taken for one, by writing its angle brackets as ‹ ›. */
 function unmarked(text: string): string {
   return text.replace(tagRE, (t) => t.replace("<", "‹").replace(">", "›"));
 }
 
-/** markBold writes plain, a block's text, with the spans of it set in a
- * font of bold marked <b>…</b>, from styled, the same text before NFKC with
- * its fonts. A space between bold words is bold, so that a phrase is one
- * span; one at a span's edge is not. So is a short stretch between bold
- * words in another font but the body text's (body): a name set in sans
- * serif or math within a bold sentence ("Q1: Can H2O empower …"). Spans of
- * fewer than BOLD_LETTERS letters are left out. Should anything not line
- * up, plain comes back unmarked. */
-function markBold(styled: Styled, plain: string, bold: Set<string>, body: string): string {
-  const { text, fonts } = styled;
-  if (!bold.size || !fonts.some((f) => bold.has(f)) || /<\/?b>/.test(text)) return unmarked(plain);
+/** spaced marks each space as the characters on both sides of it are. */
+function spaced(text: string, on: boolean[]) {
   const n = text.length;
   const space = (i: number) => /\s/.test(text[i]!);
-  const on: boolean[] = new Array(n).fill(false);
-  // Each space takes the boldness of the characters on both sides of it.
   let before = false;
   for (let i = 0; i < n; i++) {
-    if (!space(i)) before = on[i] = bold.has(fonts[i]!);
+    if (!space(i)) before = on[i]!;
     else on[i] = before;
   }
   let after = false;
@@ -848,6 +951,52 @@ function markBold(styled: Styled, plain: string, bold: Set<string>, body: string
     if (!space(i)) after = on[i]!;
     else on[i] = on[i]! && after;
   }
+}
+
+/** keepSpans turns off each span of on whose text keep rejects. */
+function keepSpans(text: string, on: boolean[], keep: (span: string) => boolean) {
+  for (let i = 0; i < on.length; ) {
+    let j = i;
+    while (j < on.length && on[j] === on[i]) j++;
+    if (on[i] && !keep(text.slice(i, j).normalize("NFKC"))) on.fill(false, i, j);
+    i = j;
+  }
+}
+
+const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
+
+/** boldMask marks the characters of text in a bold face. A space between
+ * bold words is bold, so that a phrase is one span; one at a span's edge is
+ * not. So is a short stretch between bold words in another font but the
+ * body text's: a name set in sans serif or math within a bold sentence
+ * ("Q1: Can H2O empower …"), as bridge does. Spans of fewer than BOLD_LETTERS letters are
+ * left out. */
+function boldMask(styled: Styled, f: Faces): boolean[] {
+  const on = styled.fonts.map((x) => f.bold.has(x));
+  spaced(styled.text, on);
+  bridge(styled, on, (c, font) => font === f.body);
+  keepSpans(styled.text, on, (s) => letters(s) >= BOLD_LETTERS);
+  return on;
+}
+
+/** italicMask marks the characters of text in an italic face, as boldMask
+ * does bold. The stretches it bridges may have the body text's symbols, but
+ * not its letters: the math of a theorem set in italics ("Let x ∈ [n]
+ * denote …") is part of the span. Spans of fewer than ITALIC_LETTERS
+ * letters, or without two letters in a row, are left out: variables set in
+ * a text's italic face, as mathptmx does, between upright symbols. */
+function italicMask(styled: Styled, f: Faces): boolean[] {
+  const on = styled.fonts.map((x) => f.italic.has(x));
+  spaced(styled.text, on);
+  bridge(styled, on, (c, font) => font === f.body && /\p{L}/u.test(c));
+  keepSpans(styled.text, on, (s) => letters(s) >= ITALIC_LETTERS && /\p{L}{2}/u.test(s));
+  return on;
+}
+
+/** bridge marks the stretches of up to BRIDGE characters between marked
+ * ones that have no character stops rejects. */
+function bridge({ text, fonts }: Styled, on: boolean[], stops: (c: string, font: string) => boolean) {
+  const n = text.length;
   for (let i = 0; i < n; ) {
     if (on[i]) {
       i++;
@@ -855,36 +1004,119 @@ function markBold(styled: Styled, plain: string, bold: Set<string>, body: string
     }
     let j = i;
     let chars = 0;
-    let plainText = false;
+    let stop = false;
     for (; j < n && !on[j]; j++) {
-      if (space(j)) continue;
+      if (/\s/.test(text[j]!)) continue;
       chars++;
-      if (fonts[j] === body) plainText = true;
+      if (stops(text[j]!, fonts[j]!)) stop = true;
     }
-    if (i > 0 && j < n && chars <= BRIDGE && !plainText) for (let k = i; k < j; k++) on[k] = true;
+    if (i > 0 && j < n && chars <= BRIDGE && !stop) on.fill(true, i, j);
     i = j;
   }
-  let out = "";
-  let spans = 0;
+}
+
+/** markup writes plain, a block's text, from styled, the same text before
+ * NFKC with its fonts and scripts: the spans of it set in a bold face marked
+ * <b>…</b>, those in an italic face <i>…</i> (inside the bold, where both
+ * are), and sub- and superscripts as $_{…}$ and $^{…}$, styled as the
+ * character they are set on. Should anything not line up, plain comes back
+ * unmarked. */
+function markup(styled: Styled, plain: string, f: Faces): string {
+  const { text, fonts } = styled;
+  if (/<\/?[bi]>/.test(text)) return unmarked(plain);
+  const n = text.length;
+  // A $ of the text's own would pair with a script's.
+  const scripts: Script[] = text.includes("$") ? new Array<Script>(n).fill(0) : styled.scripts.slice();
+  const anyBold = fonts.some((x) => f.bold.has(x));
+  const anyItalic = fonts.some((x) => f.italic.has(x));
+  if (!anyBold && !anyItalic && !scripts.some((s) => s)) return unmarked(plain);
+  const bold = anyBold ? boldMask(styled, f) : new Array<boolean>(n).fill(false);
+  const italic = anyItalic ? italicMask(styled, f) : new Array<boolean>(n).fill(false);
+
+  // The pieces: stretches of one style, NFKC'd; a script is one, as math.
+  const pieces: { text: string; flat: string; bold: boolean; italic: boolean }[] = [];
   for (let i = 0; i < n; ) {
-    let j = i;
-    while (j < n && on[j] === on[i]) j++;
-    const seg = text.slice(i, j).normalize("NFKC");
-    if (on[i] && (seg.match(/\p{L}/gu) ?? []).length >= BOLD_LETTERS) {
-      out += `<b>${seg}</b>`;
-      spans++;
-    } else out += seg;
+    let j = i + 1;
+    if (scripts[i]) {
+      while (j < n && scripts[j] === scripts[i]) j++;
+      const t = text.slice(i, j).normalize("NFKC");
+      if (scriptText.test(t)) {
+        // Styled as the character it is set on, or, opening a footnote, the
+        // one after it.
+        const k = i > 0 && !/\s/.test(text[i - 1]!) ? i - 1 : j < n ? j : i;
+        pieces.push({ text: `$${scripts[i] === 1 ? "^" : "_"}{${t}}$`, flat: t, bold: bold[k]!, italic: italic[k]! });
+        i = j;
+        continue;
+      }
+      scripts.fill(0, i, j);
+      j = i + 1;
+    }
+    while (j < n && !scripts[j] && bold[j] === bold[i] && italic[j] === italic[i]) j++;
+    const t = text.slice(i, j).normalize("NFKC");
+    pieces.push({ text: t, flat: t, bold: bold[i]!, italic: italic[i]! });
     i = j;
   }
-  if (!spans) return unmarked(plain);
-  // White space NFKC brought to a span's edge goes outside it.
-  out = out
-    .replace(/\s+/g, " ")
-    .replace(/<b>( +)/g, "$1<b>")
-    .replace(/( +)<\/b>/g, "</b>$1")
-    .replace(/<b><\/b>/g, "")
-    .replace(/ {2,}/g, " ")
-    .trim();
-  if (out.replace(tagRE, "") !== plain) return unmarked(plain);
+  // As characters, white space squeezed.
+  const chars: { c: string; bold: boolean; italic: boolean }[] = [];
+  let flat = "";
+  for (const p of pieces) {
+    flat += p.flat;
+    for (const c of p.text) {
+      if (!/\s/.test(c)) chars.push({ c, bold: p.bold, italic: p.italic });
+      else if (chars.length && chars[chars.length - 1]!.c !== " ") chars.push({ c: " ", bold: p.bold, italic: p.italic });
+    }
+  }
+  if (chars[chars.length - 1]?.c === " ") chars.pop();
+  if (flat.replace(/\s+/g, " ").trim() !== plain) return unmarked(plain);
+  // A space keeps a style only between characters that both have it.
+  chars.forEach((ch, i) => {
+    if (ch.c !== " ") return;
+    const a = chars[i - 1]!;
+    const b = chars[i + 1]!;
+    ch.bold &&= a.bold && b.bold;
+    ch.italic &&= a.italic && b.italic;
+  });
+  return writeTags(
+    chars.map((ch) => ch.c),
+    chars.map((ch) => (ch.bold ? BOLD : 0) | (ch.italic ? ITALIC : 0)),
+  );
+}
+
+const BOLD = 1;
+const ITALIC = 2;
+const TAGS: [number, string][] = [
+  [BOLD, "b"],
+  [ITALIC, "i"],
+];
+
+/** writeTags writes chars with the styles of marks (BOLD | ITALIC, each)
+ * as tags, nested: of two spans that open together, or one inside the
+ * other, the longer goes outside; one that ends inside another closes it,
+ * to open it again after. (The engine writes them alike: see
+ * internal/engine/inline.go.) */
+export function writeTags(chars: string[], marks: number[]): string {
+  const n = chars.length;
+  const end = (k: number, bit: number) => {
+    let j = k;
+    while (j < n && marks[j]! & bit) j++;
+    return j;
+  };
+  const stack: number[] = [];
+  let out = "";
+  const close = (bit: number) => (out += `</${TAGS.find((t) => t[0] === bit)![1]}>`);
+  for (let k = 0; k <= n; k++) {
+    const want = k < n ? marks[k]! : 0;
+    const d = stack.findIndex((bit) => !(want & bit));
+    const reopen = d < 0 ? [] : stack.splice(d).reverse();
+    reopen.forEach(close);
+    const opening = TAGS.map((t) => t[0])
+      .filter((bit) => want & bit && !stack.includes(bit))
+      .sort((a, b) => end(k, b) - end(k, a));
+    for (const bit of opening) {
+      out += `<${TAGS.find((t) => t[0] === bit)![1]}>`;
+      stack.push(bit);
+    }
+    if (k < n) out += chars[k];
+  }
   return out;
 }
