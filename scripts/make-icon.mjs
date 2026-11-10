@@ -5,7 +5,7 @@
 //
 // <source>.svg is drawn at 128 px and up, <source>-64.svg at 64 px and
 // <source>-small.svg at 16 and 32 px, each falling back to the larger one.
-// So `node scripts/make-icon.mjs docs/icon-candidates/A-fold` switches to a
+// So `node scripts/make-icon.mjs docs/icon-candidates/C-seal` switches to a
 // candidate. Needs macOS (iconutil) and Google Chrome, or CHROME=<path>.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
