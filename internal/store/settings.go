@@ -71,6 +71,8 @@ type Settings struct {
 	// LibraryDir is the library folder the user chose; "" is the default,
 	// inside the app's data folder.
 	LibraryDir string `json:"libraryDir,omitempty"`
+	// Sync configures syncing the library folder.
+	Sync SyncSettings `json:"sync"`
 }
 
 // PriceKey is the key of a provider's model in Settings.Prices. Provider
@@ -107,7 +109,8 @@ func defaults() Settings {
 		},
 		// Questions keep the model's reasoning by default, as it helps
 		// with explanations; the budget leaves room for it.
-		Ask: AskSettings{ThinkingMode: "service-default", MaxTokens: 8192, ContextChars: 60000},
+		Ask:  AskSettings{ThinkingMode: "service-default", MaxTokens: 8192, ContextChars: 60000},
+		Sync: SyncSettings{Folder: DefaultSyncFolder, OnStart: true, OnQuit: true, Interval: 30},
 	}
 }
 
@@ -163,6 +166,7 @@ func (s *Store) normalize() {
 	if st.Ask.ContextChars <= 0 {
 		st.Ask.ContextChars = d.Ask.ContextChars
 	}
+	normalizeSync(&st.Sync)
 }
 
 func keyName(providerID string) string { return "provider-key:" + providerID }
@@ -402,4 +406,93 @@ func (s *Store) Endpoint(providerID string) (llm.Endpoint, Provider, error) {
 		key = ""
 	}
 	return llm.Endpoint{Format: p.Format, BaseURL: p.BaseURL, APIKey: key}, *p, nil
+}
+
+// SyncSettings configure syncing the library folder over WebDAV. The
+// password is kept in the key store, never in the settings file.
+type SyncSettings struct {
+	// Enabled turns automatic syncing on; syncing by hand works whenever
+	// a server is set.
+	Enabled  bool   `json:"enabled"`
+	URL      string `json:"url"`
+	Username string `json:"username"`
+	// Folder is the folder on the server that holds the library.
+	Folder string `json:"folder"`
+	// HasPassword reports whether a password is saved.
+	HasPassword bool `json:"hasPassword"`
+	OnStart     bool `json:"onStart"`
+	OnQuit      bool `json:"onQuit"`
+	// Interval is the minutes between automatic syncs; 0 is never.
+	Interval int `json:"interval"`
+}
+
+const syncPasswordKey = "webdav-password"
+
+// DefaultSyncFolder is the folder on the server when none is set.
+const DefaultSyncFolder = "InfiArxiv"
+
+// MinSyncInterval and MaxSyncInterval bound the minutes between syncs.
+const (
+	MinSyncInterval = 5
+	MaxSyncInterval = 24 * 60
+)
+
+func normalizeSync(s *SyncSettings) {
+	s.URL = strings.TrimSpace(s.URL)
+	s.Username = strings.TrimSpace(s.Username)
+	s.Folder = strings.Trim(strings.TrimSpace(s.Folder), "/")
+	if s.Folder == "" {
+		s.Folder = DefaultSyncFolder
+	}
+	if s.Interval < 0 {
+		s.Interval = 0
+	}
+	if s.Interval > 0 {
+		s.Interval = min(max(s.Interval, MinSyncInterval), MaxSyncInterval)
+	}
+}
+
+// SaveSync replaces the sync settings. A non-empty password replaces the
+// saved one; clearPassword removes it.
+func (s *Store) SaveSync(sync SyncSettings, password string, clearPassword bool) (SyncSettings, error) {
+	normalizeSync(&sync)
+	if sync.URL != "" && !strings.HasPrefix(sync.URL, "https://") && !strings.HasPrefix(sync.URL, "http://") {
+		return SyncSettings{}, errors.New("WebDAV 地址应以 https:// 或 http:// 开头")
+	}
+	if sync.Enabled && sync.URL == "" {
+		return SyncSettings{}, errors.New("请先填写 WebDAV 地址")
+	}
+	s.mu.Lock()
+	sync.HasPassword = s.settings.Sync.HasPassword
+	s.mu.Unlock()
+	// The key store may ask the user; keep the settings unlocked meanwhile.
+	switch {
+	case password != "":
+		if err := s.keys.Set(syncPasswordKey, password); err != nil {
+			return SyncSettings{}, fmt.Errorf("密码保存失败：%w", err)
+		}
+		sync.HasPassword = true
+	case clearPassword:
+		_ = s.keys.Delete(syncPasswordKey)
+		sync.HasPassword = false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings.Sync = sync
+	if err := s.save(); err != nil {
+		return SyncSettings{}, err
+	}
+	return sync, nil
+}
+
+// SyncPassword returns the saved WebDAV password, "" for none.
+func (s *Store) SyncPassword() string {
+	if !s.Get().Sync.HasPassword {
+		return ""
+	}
+	p, err := s.keys.Get(syncPasswordKey)
+	if err != nil {
+		return ""
+	}
+	return p
 }

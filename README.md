@@ -9,6 +9,7 @@
 - **导出 PDF**：把译文写进原 PDF，生成保留版式的译文 PDF（文字可选中、可搜索），或原文页与译文页交替的对照版 PDF。
 - **划线提问**：在原文或译文上划选文字，点击浮出的「解释 / 翻译 / 公式 / 总结 / 提问…」，助手会带着组织好的上下文作答，支持追问和历史对话。
 - **模型配置**：可添加任意数量的服务，每个服务选择 **OpenAI 格式**（`{base}/chat/completions`）或 **Anthropic 格式**（`{base}/v1/messages`），填 Base URL 和 API Key；**翻译和提问分别选择服务与模型**。
+- **同步**：通过 WebDAV（坚果云、Nextcloud、群晖等）在多台电脑之间同步文库文件夹（论文、译文 PDF、文献索引和分类），可在启动时、退出前或定时自动同步。对话记录和设置不同步。
 
 ## 开发
 
@@ -31,7 +32,8 @@ go test ./...        # 后端测试
 
 ```
 main.go, services.go      MyGo 应用入口与暴露给前端的服务（设置、文献库、arXiv、翻译、助手）
-keystore.go               API Key 存储（正式版用系统钥匙串；开发版用仅当前用户可读的文件）
+services_sync.go          WebDAV 同步的设置、定时与退出前同步
+keystore.go               API Key 与 WebDAV 密码存储（正式版用系统钥匙串；开发版用仅当前用户可读的文件）
 internal/llm              OpenAI / Anthropic 两种格式的流式客户端，关闭思考的请求参数规则
 internal/engine           翻译引擎：段落批量请求、流式解析、重试
 internal/translate        翻译任务队列
@@ -39,6 +41,7 @@ internal/fonts            为导出的 PDF 准备系统中文字体（从字体�
 internal/assistant        划线提问：上下文组织、对话存储
 internal/arxiv            arXiv 检索与下载
 internal/library          本地文献库（PDF、译文、提取的正文、对话）
+internal/davsync          WebDAV 客户端与文库文件夹的增量同步（按论文合并索引、冲突副本、删除墓碑）
 src/                      前端（TypeScript + Vite + pdf.js）；layout.ts 识别段落，overlay.ts 显示译文，pdfexport.ts 导出 PDF
 locales/                  应用的语言目录（声明为简体中文，系统菜单和右键菜单随之显示中文）
 ```

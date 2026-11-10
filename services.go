@@ -237,6 +237,16 @@ type LibraryService struct {
 	relocating  bool
 }
 
+// libraryService is the bound LibraryService, which syncing asks whether
+// the library is moving.
+var libraryService = &LibraryService{}
+
+func (s *LibraryService) isRelocating() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.relocating
+}
+
 // List returns the papers, most recent first.
 func (*LibraryService) List() ([]library.Paper, error) {
 	c, err := app.get()
@@ -396,6 +406,10 @@ func (*LibraryService) Delete(ctx context.Context, id string) (bool, error) {
 	if err := c.lib.Delete(id); err != nil {
 		return false, err
 	}
+	if c.settings.Get().Sync.URL != "" {
+		// Deleted on the other computers too at the next sync.
+		c.sync.m.NoteDeleted(id)
+	}
 	storage.RemovePaperFiles(c.paths, id)
 	if threads > 0 && res.CheckboxChecked {
 		if err := c.assistant.DeleteAll(id); err != nil {
@@ -435,13 +449,7 @@ func (*LibraryService) Opened(id string, page int) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.lib.Update(id, func(p *library.Paper) {
-		p.OpenedAt = time.Now()
-		if page > 0 {
-			p.LastPage = page
-		}
-	})
-	return err
+	return c.lib.MarkOpened(id, page)
 }
 
 // SaveText stores the page texts the viewer extracted, for questions.
@@ -631,6 +639,9 @@ func (s *LibraryService) relocate(ctx context.Context, c *core, target library.T
 	}()
 	if c.queue.Active() {
 		return unchanged, errors.New("还有翻译任务在进行，请等任务结束或取消后再更改文库位置")
+	}
+	if c.sync.m.Running() {
+		return unchanged, errors.New("正在同步文库，请等同步结束后再更改文库位置")
 	}
 	// The default place is recorded as "", so it follows the data folder.
 	commit := func() error {

@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,19 +45,23 @@ type Translation struct {
 
 // Paper is a paper in the library.
 type Paper struct {
-	ID           string        `json:"id"`
-	ArxivID      string        `json:"arxivId,omitempty"`
-	Version      string        `json:"version,omitempty"`
-	Title        string        `json:"title"`
-	Authors      []string      `json:"authors"`
-	Abstract     string        `json:"abstract"`
-	Categories   []string      `json:"categories"`
-	Published    string        `json:"published,omitempty"`
-	AbsURL       string        `json:"absUrl,omitempty"`
-	File         string        `json:"file"`
-	Starred      bool          `json:"starred"`
-	AddedAt      time.Time     `json:"addedAt"`
-	OpenedAt     time.Time     `json:"openedAt,omitzero"`
+	ID         string    `json:"id"`
+	ArxivID    string    `json:"arxivId,omitempty"`
+	Version    string    `json:"version,omitempty"`
+	Title      string    `json:"title"`
+	Authors    []string  `json:"authors"`
+	Abstract   string    `json:"abstract"`
+	Categories []string  `json:"categories"`
+	Published  string    `json:"published,omitempty"`
+	AbsURL     string    `json:"absUrl,omitempty"`
+	File       string    `json:"file"`
+	Starred    bool      `json:"starred"`
+	AddedAt    time.Time `json:"addedAt"`
+	OpenedAt   time.Time `json:"openedAt,omitzero"`
+	// ModifiedAt is when the paper last changed, other than being opened.
+	// Syncing keeps the version of a paper changed last; indexes of earlier
+	// versions lack it, see Modified.
+	ModifiedAt   time.Time     `json:"modifiedAt,omitzero"`
 	LastPage     int           `json:"lastPage,omitempty"`
 	Translations []Translation `json:"translations"`
 	// Tags are the library categories the paper is in, in no set order.
@@ -116,20 +119,19 @@ func Open(root string) (*Library, error) {
 
 func readIndex(root string) (map[string]*Paper, error) {
 	papers := map[string]*Paper{}
-	var list []*Paper
 	data, err := os.ReadFile(filepath.Join(root, IndexFile))
-	if err == nil {
-		if err := json.Unmarshal(data, &list); err != nil {
-			return nil, fmt.Errorf("文献库索引无法读取：%w", err)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) {
+		return papers, nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	for _, p := range list {
-		if p.Translations == nil {
-			p.Translations = []Translation{}
-		}
-		papers[p.ID] = p
+	list, err := DecodeIndex(data)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		papers[list[i].ID] = &list[i]
 	}
 	return papers, nil
 }
@@ -183,12 +185,11 @@ func validID(id string) bool {
 }
 
 func (l *Library) saveLocked() error {
-	list := make([]*Paper, 0, len(l.papers))
+	list := make([]Paper, 0, len(l.papers))
 	for _, p := range l.papers {
-		list = append(list, p)
+		list = append(list, *p)
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].AddedAt.After(list[j].AddedAt) })
-	data, err := json.MarshalIndent(list, "", "  ")
+	data, err := EncodeIndex(list)
 	if err != nil {
 		return err
 	}
@@ -313,6 +314,7 @@ func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
 			_ = os.Remove(filepath.Join(dir, "text-original.json"))
 		}
 	}
+	p.ModifiedAt = time.Now()
 	l.papers[p.ID] = p
 	return clone(p), l.saveLocked()
 }
@@ -334,7 +336,8 @@ func copyFile(src, dest string) error {
 	return out.Close()
 }
 
-// Update changes a paper with fn and saves the library.
+// Update changes a paper with fn and saves the library. The paper counts
+// as modified.
 func (l *Library) Update(id string, fn func(p *Paper)) (Paper, error) {
 	l.files.RLock()
 	defer l.files.RUnlock()
@@ -345,7 +348,27 @@ func (l *Library) Update(id string, fn func(p *Paper)) (Paper, error) {
 		return Paper{}, errors.New("文献库中没有这篇论文")
 	}
 	fn(p)
+	p.ModifiedAt = time.Now()
 	return clone(p), l.saveLocked()
+}
+
+// MarkOpened records that a paper was opened, and on which page when page
+// is above 0. Opening does not count as modifying the paper: syncing keeps
+// the latest opening of each paper apart from its other changes.
+func (l *Library) MarkOpened(id string, page int) error {
+	l.files.RLock()
+	defer l.files.RUnlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p, ok := l.papers[id]
+	if !ok {
+		return errors.New("文献库中没有这篇论文")
+	}
+	p.OpenedAt = time.Now()
+	if page > 0 {
+		p.LastPage = page
+	}
+	return l.saveLocked()
 }
 
 // SetTranslation records a translation, replacing one of the same language.
@@ -456,6 +479,7 @@ func (l *Library) SetPDFs(id, language string, createdAt time.Time, file, biling
 			return Paper{}, ErrStale
 		}
 		t.File, t.Bilingual = file, bilingual
+		p.ModifiedAt = time.Now()
 		return clone(p), l.saveLocked()
 	}
 	return Paper{}, ErrStale
