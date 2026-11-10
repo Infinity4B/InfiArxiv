@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 6
+const LayoutVersion = 7
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -44,7 +44,8 @@ type Block struct {
 	// Kind is "text", "heading", "caption" or "reference".
 	Kind string `json:"kind"`
 	// Text is the block's text, with the spans set in bold within it marked
-	// <b>…</b>; see Plain.
+	// <b>…</b>, those in italics <i>…</i>, and its sub- and superscripts
+	// written $_{…}$ and $^{…}$; see Plain.
 	Text string `json:"text"`
 	// Next is the ID of the block the paragraph goes on in when a column or
 	// page break, or a table or figure set beside it, broke it off; 0 if
@@ -663,7 +664,11 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 			if u == nil || got[id] {
 				continue
 			}
-			body := cleanSegment(text[m[4]:m[5]], slices.ContainsFunc(u, func(bid int) bool { return hasBold(l.Blocks[bid].Text) }))
+			var keep style
+			for _, bid := range u {
+				keep |= stylesOf(l.Blocks[bid].Text)
+			}
+			body := cleanSegment(text[m[4]:m[5]], keep)
 			if body == "" {
 				continue
 			}
@@ -747,12 +752,12 @@ func atoi(s string) int {
 }
 
 // cleanSegment trims a translation and undoes escapes models sometimes add.
-// It keeps the translation's well-formed bold spans if the source has
-// bold (bold), and drops any other bold tags.
-func cleanSegment(s string, bold bool) string {
+// It keeps the translation's well-formed spans of the styles the source has
+// (keep), and drops any other tags.
+func cleanSegment(s string, keep style) string {
 	s = strings.TrimSpace(s)
 	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
-	return strings.TrimSpace(cleanBold(s, bold))
+	return strings.TrimSpace(cleanInline(s, keep))
 }
 
 var languageNames = map[string]string{
@@ -797,7 +802,8 @@ Rules:
 - Write mathematics as inline LaTeX between $ signs, e.g. $O(n^2 \cdot d)$ or $d_{\text{model}}$, repairing symbols the extraction garbled. Never use $$ or \[ \].
 - A segment with kind="heading" is a heading: keep its numbering and translate it concisely. kind="caption" is a figure or table caption: keep its label, e.g. "Figure 1:", translated.
 - Keep short labels that open a paragraph, such as "Q1:", "A1:", "C1." or "RQ2:", exactly as written, the same in every segment of the paper; translate only the text after them.
-- Text set in bold is marked <b>…</b>. Put the same tags around the words of your translation that render the bold text, as many spans as the segment has: never add <b> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
+- Text set in bold is marked <b>…</b>, and text set in italics <i>…</i>. Put the same tags around the words of your translation that render that text, as many spans of each as the segment has, nested as in the source: never add <b> or <i> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
+- Sub- and superscripts of the text are written as inline math, e.g. H$_{2}$ or a footnote mark problem$^{1}$: keep each one, on the word it goes with in your translation.
 - Never merge, split, skip or reorder segments.
 `)
 	if c := strings.TrimSpace(s.CustomPrompt); c != "" {
