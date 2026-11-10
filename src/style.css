@@ -223,6 +223,7 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .task-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .task-pill .icon-btn { width: 24px; height: 24px; color: inherit; }
 .task-pill-usage { flex: none; font-size: 11.5px; opacity: 0.75; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.outdated-note { color: var(--warn); white-space: nowrap; cursor: default; }
 .usage-chip { white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
 
 .reader-stage { flex: 1; display: flex; min-height: 0; background: var(--stage); }
