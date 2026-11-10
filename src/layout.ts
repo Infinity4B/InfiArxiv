@@ -182,7 +182,7 @@ export function mathFont(f: FontInfo | undefined): boolean {
   return (
     /math/i.test(name) ||
     // Computer Modern's and the AMS's; txfonts, pxfonts, newtx; MathTime.
-    /^(?:CMMI|CMSY|CMEX|CMBSY|MSAM|MSBM|EUFM|EUFB|EUSM|EUSB|EURM|EURB|rsfs|ts1-|t?x(?:mi|sy|ex|sya|syb)|p(?:x|zc)mi|px(?:sy|ex)|NewTXMI|NewPXMI|ntx(?:mi|sy|ex|sym)|npx(?:mi|sy|ex)|zxmi|MTMI|MTSY|MTEX|MT2)/i.test(name)
+    /^(?:CMMI|CMSY|CMEX|CMBSY|MSAM|MSBM|EUFM|EUFB|EUSM|EUSB|EURM|EURB|RSFS|t?x(?:mi|sy|ex|sya|syb)|p(?:x|zc)mi|px(?:sy|ex)|NewTXMI|NewPXMI|ntx(?:mi|sy|ex|sym)|npx(?:mi|sy|ex)|zxmi|MTMI|MTSY|MTEX|MT2)/i.test(name)
   );
 }
 
@@ -199,7 +199,7 @@ export function italicFont(f: FontInfo | undefined): boolean {
     /Ital$|-\w*It$/.test(name) ||
     // TeX's Computer Modern, Latin Modern and cm-super italic and slanted
     // faces (not CMMI, the math italic).
-    /^(?:CMTI|CMSL|CMBXTI|CMBXSL|CMSSI|CMSSBI|CMITT|CMSLTT|CMFI|CMU\w*Italic|EC(?:TI|SL|BI|BL|IT|ST|SI|SO|XI|XO)|SF(?:TI|SL|BI|BL|IT|ST|SI|SO|XI|XO|BO))\d/i.test(name) ||
+    /^(?:CMTI|CMSL|CMBXTI|CMBXSL|CMSSI|CMITT|CMSLTT|CMFI|CMU\w*Italic|EC(?:TI|SL|BI|BL|IT|ST|SI|SO|XI|XO)|SF(?:TI|SL|BI|BL|IT|ST|SI|SO|XI|XO|BO))\d/i.test(name) ||
     // Linux Libertine and Biolinum, as ACM's template sets them.
     /^Lin(?:Libertine|Biolinum)[A-Z]*T[BZ]?I/.test(name)
   );
