@@ -9,7 +9,9 @@ import { fontURL, languageNames, paperById, paperURL, settings, tasks } from "./
 import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 
-type Mode = "original" | "translated" | "split";
+/** "hover" shows the original, and a paragraph's translation while the
+ * pointer is over it. */
+type Mode = "original" | "translated" | "split" | "hover";
 
 
 export class Reader {
@@ -87,6 +89,7 @@ export class Reader {
         if (e.button === 0 && !e.ctrlKey) setTimeout(() => this.onSelect(view), 0);
       });
     }
+    this.ovLeft.track(this.left.el);
     document.addEventListener("mousedown", (e) => {
       if (!this.popover.contains(e.target as Node)) this.popover.hidden = true;
     });
@@ -197,9 +200,10 @@ export class Reader {
     const p = this.paper;
     if (!p) return;
     const tr = this.translation();
-    if ((this.mode === "translated" || this.mode === "split") && !tr) this.mode = "original";
+    if (this.mode !== "original" && !tr) this.mode = "original";
     // The left view shows the original, under the translation in
-    // "translated"; the right one the translated original in "split".
+    // "translated" and "hover"; the right one the translated original in
+    // "split".
     const showRight = this.mode === "split";
     clear(this.stage, this.left.el, showRight ? this.right.el : null);
     this.stage.classList.toggle("split", this.mode === "split");
@@ -207,7 +211,8 @@ export class Reader {
     this.driver = null;
 
     await this.ensureDoc(tr);
-    this.ovLeft.setVisible(!!tr && this.mode === "translated");
+    this.ovLeft.setHover(this.mode === "hover");
+    this.ovLeft.setVisible(!!tr && (this.mode === "translated" || this.mode === "hover"));
     this.ovRight.setVisible(!!tr && this.mode === "split");
 
     if (this.loaded.left !== p.file) {
@@ -310,6 +315,7 @@ export class Reader {
         seg("original", "原文", "file"),
         seg("translated", "译文", "languages", !!tr, peekHint),
         seg("split", "并排", "columns", !!tr),
+        seg("hover", "悬浮", "pointer", !!tr, "鼠标停在段落上时显示译文，按下鼠标可划选原文"),
       ),
       h(
         "div.zoom",
