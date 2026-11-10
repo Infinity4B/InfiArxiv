@@ -340,6 +340,42 @@ func (q *Queue) execute(ctx context.Context, t *Task) error {
 	return q.translate(ctx, t, p)
 }
 
+// keyHintAfter is how long reading the API key may take before the task
+// says it waits on the system.
+var keyHintAfter = time.Second
+
+// endpoint reads a provider's endpoint for a task, giving up when ctx is
+// done. Reading the API key from the Keychain waits while macOS asks the
+// user to allow it, which it does after every rebuild of the app; the task
+// must still be cancellable then.
+func (q *Queue) endpoint(ctx context.Context, t *Task, providerID string) (llm.Endpoint, store.Provider, error) {
+	type result struct {
+		ep   llm.Endpoint
+		prov store.Provider
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ep, prov, err := q.settings.Endpoint(providerID)
+		done <- result{ep, prov, err}
+	}()
+	hint := time.NewTimer(keyHintAfter)
+	defer hint.Stop()
+	for {
+		select {
+		case r := <-done:
+			return r.ep, r.prov, r.err
+		case <-ctx.Done():
+			return llm.Endpoint{}, store.Provider{}, ctx.Err()
+		case <-hint.C:
+			q.mu.Lock()
+			t.Message = "正在读取 API Key，如系统弹窗询问钥匙串权限，请点“允许”"
+			q.mu.Unlock()
+			q.changed(t, false)
+		}
+	}
+}
+
 // translate translates a paper's paragraphs.
 // The paper shows the translation from the start, filling in as segments
 // arrive; what was translated stays when the task fails or is cancelled.
@@ -349,7 +385,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		return errors.New("没有段落数据，请在阅读器中重新打开这篇论文后再翻译")
 	}
 	s := q.settings.Get().Translation
-	ep, prov, err := q.settings.Endpoint(s.ProviderID)
+	ep, prov, err := q.endpoint(ctx, t, s.ProviderID)
 	if err != nil {
 		return err
 	}
