@@ -433,4 +433,15 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .tr-block .katex { font-size: 1em; }
 .tr-block ::selection { background: rgba(198, 40, 40, 0.28); }
 body.peek-original .tr-layer { visibility: hidden; }
+.tr-probe { position: absolute; left: 0; top: 0; height: 0; visibility: hidden; }
+/* Hover mode: the translations are laid out, to fit their boxes, but only
+   the one under the pointer shows. None takes the pointer, so the original
+   stays selectable under them. */
+.tr-layer.hover .tr-block { visibility: hidden; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.tr-layer.hover .tr-block.shown {
+  visibility: visible; z-index: 2;
+  box-shadow: 0 0 0 3px #fff, 0 0 0 4px rgba(198, 40, 40, 0.35), 0 4px 14px rgba(0, 0, 0, 0.16);
+  animation: tr-show 90ms ease-out;
+}
+@keyframes tr-show { from { opacity: 0; } }
 .row-tight { display: flex; align-items: center; gap: 8px; }
