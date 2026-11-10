@@ -3,7 +3,7 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { boldRuns } from "./bold";
+import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
@@ -405,6 +405,7 @@ interface Piece {
   text: string;
   math: boolean;
   bold: boolean;
+  italic: boolean;
   /** The unbreakable group the piece is in, around one formula. */
   nobr?: number;
 }
@@ -415,18 +416,20 @@ const glueBefore = /[（「『《〈【〔［｛]?[^\s⺀-鿿豈-﫿　-〿＀-�
 /** What may not break from the formula before it: the rest of the word,
  * and closing punctuation. */
 const glueAfter = /^[^\s⺀-鿿豈-﫿　-〿＀-￯]*[，。、；：？！）」』》〉】〕］｝％～]*/;
+/** Closing punctuation alone. */
+const closers = /^[，。、；：？！）」』》〉】〕］｝％～]*/;
 
-/** renderInline turns a translation into HTML, with <b>…</b> as bold and
- * $…$ as KaTeX; everything else is text. WebKit may break a line on either
+/** renderInline turns a translation into HTML, with <b>…</b> as bold,
+ * <i>…</i> as italics and $…$ as KaTeX; everything else is text. WebKit may break a line on either
  * side of a formula's boxes whatever is next to them, so each formula goes
  * in an unbreakable span with the punctuation and letters it holds on to:
  * （$H_2$）。 never leaves ）。 at the start of a line. */
 export function renderInline(text: string): string {
   const pieces: Piece[] = [];
-  for (const r of boldRuns(text)) {
+  for (const r of inlineRuns(text)) {
     // Text and formulas alternate.
     r.text.split(/(\$[^$\n]{1,400}?\$)/).forEach((t, i) => {
-      if (t) pieces.push({ text: t, math: i % 2 === 1, bold: r.bold });
+      if (t) pieces.push({ text: t, math: i % 2 === 1, bold: r.bold, italic: r.italic });
     });
   }
   const out: Piece[] = [];
@@ -443,17 +446,20 @@ export function renderInline(text: string): string {
       const tail = glueBefore.exec(prev.text)![0];
       if (tail) {
         prev.text = prev.text.slice(0, prev.text.length - tail.length);
-        out.push({ text: tail, math: false, bold: prev.bold, nobr: g });
+        out.push({ text: tail, math: false, bold: prev.bold, italic: prev.italic, nobr: g });
       }
     }
     out.push({ ...p, nobr: g });
-    const next = pieces[i + 1];
-    if (next && !next.math) {
-      const head = glueAfter.exec(next.text)![0];
+    // What follows, on past the edge of a bold or italic span: （$H_2$）。
+    // with ） in italics.
+    for (let k = i + 1, re = glueAfter; pieces[k] && !pieces[k]!.math; k++, re = closers) {
+      const next = pieces[k]!;
+      const head = re.exec(next.text)![0];
       if (head) {
-        out.push({ text: head, math: false, bold: next.bold, nobr: g });
+        out.push({ text: head, math: false, bold: next.bold, italic: next.italic, nobr: g });
         next.text = next.text.slice(head.length);
       }
+      if (next.text) break;
     }
   }
   let html = "";
@@ -465,7 +471,8 @@ export function renderInline(text: string): string {
       if (p.nobr !== undefined) html += `<span class="tr-nobr">`;
       open = p.nobr;
     }
-    const inner = p.math ? tex(p.text) : escapeHTML(p.text);
+    let inner = p.math ? tex(p.text) : escapeHTML(p.text);
+    if (p.italic) inner = `<em>${inner}</em>`;
     html += p.bold ? `<strong>${inner}</strong>` : inner;
   }
   return open === undefined ? html : html + "</span>";

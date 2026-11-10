@@ -8,12 +8,13 @@ import {
   type PDFFont,
   type PDFPage,
   concatTransformationMatrix,
+  degrees,
   popGraphicsState,
   pushGraphicsState,
   rgb,
   setCharacterSpacing,
 } from "pdf-lib";
-import { boldRuns } from "./bold";
+import { inlineRuns } from "./inline";
 import type { Block } from "./mygo";
 
 export interface ExportPage {
@@ -176,6 +177,8 @@ interface Run {
   script: Script;
   /** Set in bold (<b>…</b> in the translation). */
   bold?: boolean;
+  /** Set in italics (<i>…</i>). */
+  italic?: boolean;
 }
 
 const greek: Record<string, string> = {
@@ -269,23 +272,23 @@ export function latex(src: string): Run[] {
 }
 
 /** runsOf splits a translation into text and inline math, in bold where
- * it marks <b>…</b>. */
+ * it marks <b>…</b> and in italics where it marks <i>…</i>. */
 export function runsOf(text: string): Run[] {
   const out: Run[] = [];
   const re = /\$([^$\n]{1,400}?)\$/g;
   const add = (r: Run) => {
     const prev = out[out.length - 1];
-    if (prev && prev.script === r.script && !!prev.bold === !!r.bold) prev.text += r.text;
+    if (prev && prev.script === r.script && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic) prev.text += r.text;
     else out.push({ ...r });
   };
-  for (const { text: part, bold } of boldRuns(text)) {
+  for (const { text: part, bold, italic } of inlineRuns(text)) {
     let last = 0;
     for (let m = re.exec(part); m; m = re.exec(part)) {
-      add({ text: part.slice(last, m.index), script: 0, bold });
-      for (const r of latex(m[1]!)) add({ ...r, bold });
+      add({ text: part.slice(last, m.index), script: 0, bold, italic });
+      for (const r of latex(m[1]!)) add({ ...r, bold, italic });
       last = m.index + m[0].length;
     }
-    add({ text: part.slice(last), script: 0, bold });
+    add({ text: part.slice(last), script: 0, bold, italic });
   }
   return out.filter((r) => r.text);
 }
@@ -304,6 +307,8 @@ export interface Atom<F extends Metrics = Face> {
   script: Script;
   face: F;
   space: boolean;
+  /** Set slanted, as italics. */
+  italic?: boolean;
   /** Width at size 1. */
   w: number;
   /** No line may break before this atom: it is closing punctuation, follows
@@ -318,7 +323,7 @@ const noEnd = /[（「『“‘《〈【(\[{]$/;
 const scale = (s: Script) => (s === 0 ? 1 : 0.7);
 
 /** atomsOf breaks runs into what a line may break between, in face, or
- * in bold for bold runs. It keeps the Chinese rules for line breaks, no
+ * in bold for bold runs, and slanted for italic ones. It keeps the Chinese rules for line breaks, no
  * closing punctuation at the start of a line and no opening one at its end,
  * by gluing atoms to the one before them, whatever their script and face. */
 export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F): Atom<F>[] {
@@ -328,7 +333,7 @@ export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F): Atom<
     const text = f.clean(r.text.replace(/\s+/g, " "));
     for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
       const t = m[0];
-      atoms.push({ text: t, script: r.script, face: f, space: t.startsWith(" "), w: f.width(t) * scale(r.script) });
+      atoms.push({ text: t, script: r.script, face: f, space: t.startsWith(" "), italic: !!r.italic, w: f.width(t) * scale(r.script) });
     }
   }
   let prev = -1; // the last atom that is not a space
@@ -390,9 +395,13 @@ export function breakLines<F extends Metrics>(atoms: Atom<F>[], max: number): Li
 
 const PAD = 0.5;
 const MIN_SCALE = 0.5;
+/** The slant of italics: Chinese fonts have none, so the glyphs are
+ * sheared, as WebKit does in the translation view. */
+const SLANT = degrees(12);
 const ink = rgb(0.08, 0.08, 0.08);
 
-/** drawBlock sets a block's translation in face, its bold spans in bold. */
+/** drawBlock sets a block's translation in face, its bold spans in bold,
+ * its italic ones slanted. */
 function drawBlock(page: PDFPage, pageH: number, b: Block, text: string, face: Face, bold: Face) {
   const atoms = atomsOf(runsOf(text), face, bold);
   const heading = b.kind === "heading";
@@ -432,20 +441,21 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, text: string, face: F
     const base = pageH - (b.y + PAD + n * lineH + (lineH - size) / 2 + size * 0.86);
     let x = b.x + PAD;
     page.pushOperators(setCharacterSpacing(tc));
-    // Atoms of one script and face go out as one string.
+    // Atoms of one script, face and slant go out as one string.
     let i = 0;
     while (i < line.atoms.length) {
-      const { script, face: f } = line.atoms[i]!;
+      const { script, face: f, italic } = line.atoms[i]!;
       let s = "";
       let w = 0;
-      while (i < line.atoms.length && line.atoms[i]!.script === script && line.atoms[i]!.face === f) {
+      while (i < line.atoms.length && line.atoms[i]!.script === script && line.atoms[i]!.face === f && !!line.atoms[i]!.italic === !!italic) {
         s += line.atoms[i]!.text;
         w += line.atoms[i]!.w;
         i++;
       }
       const fs = size * scale(script);
       const dy = script === 1 ? size * 0.36 : script === -1 ? -size * 0.14 : 0;
-      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color: ink });
+      // pdf-lib's ySkew shears x by y, leaning the glyphs to the right.
+      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color: ink, ...(italic ? { ySkew: SLANT } : {}) });
       x += w + tc * [...s].length;
     }
   });
