@@ -4,7 +4,7 @@
 // reading order. Pure functions, so they run in Node for tests.
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 4;
+export const LAYOUT_VERSION = 5;
 
 export interface TextItem {
   str: string;
@@ -38,6 +38,9 @@ export interface Block {
   lines: number;
   kind: "text" | "heading" | "caption" | "reference";
   text: string;
+  /** The block the paragraph goes on in, when a column or page break, or
+   * a table or figure set beside it, broke it off. */
+  next?: number;
 }
 
 export interface Layout {
@@ -77,6 +80,8 @@ interface RawBlock {
   top: number;
   bottom: number;
   size: number;
+  /** The share of the text in each font. */
+  fonts: Map<string, number>;
   text: string;
   kind: Block["kind"] | "skip";
   heading: boolean;
@@ -287,7 +292,7 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
   const open: RawBlock[] = [];
   const done: RawBlock[] = [];
   const start = (l: Line, heading: boolean) => {
-    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, text: "", kind: "text", heading };
+    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", kind: "text", heading };
     open.push(b);
   };
   for (const l of sorted) {
@@ -442,6 +447,14 @@ function joinLines(lines: Line[]): string {
 function finishBlock(b: RawBlock, st: Stats) {
   b.text = joinLines(b.lines).normalize("NFKC").replace(/\s+/g, " ").trim();
   b.size = median(b.lines.map((l) => l.size));
+  let chars = 0;
+  for (const l of b.lines)
+    for (const r of l.runs) {
+      const n = r.str.trim().length;
+      b.fonts.set(r.font, (b.fonts.get(r.font) ?? 0) + n);
+      chars += n;
+    }
+  for (const [k, n] of b.fonts) b.fonts.set(k, n / Math.max(chars, 1));
   const text = b.text;
   const tokens = text.split(" ");
   const words = tokens.filter((t) => /^[("“'‘]?\p{L}{3,}[)"”'’,.;:!?]?$/u.test(t)).length;
@@ -531,9 +544,18 @@ export function analyze(pages: PageText[]): Layout {
     if (inRefs && b.kind !== "skip") b.kind = "reference";
   }
 
+  // Paragraphs a break cut in two, to be translated as one.
+  const next = new Map<RawBlock, RawBlock>();
+  ordered.forEach((a, i) => {
+    const f = following(ordered, i);
+    if (f && goesOn(ordered, i, f.j, f.labels, st, pages)) next.set(a, ordered[f.j]!);
+  });
+
   const blocks: Block[] = [];
+  const ids = new Map<RawBlock, number>();
   for (const b of ordered) {
     if (b.kind === "skip") continue;
+    ids.set(b, blocks.length);
     const pad = 0.6;
     blocks.push({
       id: blocks.length,
@@ -548,7 +570,162 @@ export function analyze(pages: PageText[]): Layout {
       text: b.text,
     });
   }
+  for (const [a, b] of next) blocks[ids.get(a)!]!.next = ids.get(b)!;
   return { version: LAYOUT_VERSION, pages: pages.map((p) => ({ w: round(p.width), h: round(p.height) })), blocks };
+}
+
+// A paragraph's end: a sentence's, maybe followed by a footnote mark.
+const ends = /[.!?:;。！？：；]["”’')\]]*(?:\s?(?:\d{1,2}|[*†‡§]))?$/;
+// The start of a list item: a bullet, "(a) ", "(ii) ", "2) ", "3. ".
+const listStart = /^(?:[•·▪◦‣∙●○■□►▶✓✔\-–—*]|\(?(?:\d{1,2}|[a-z]|[ivx]{1,4})\)\s|\d{1,2}\.\s)/;
+
+/** sameSize reports whether two blocks are set in the same size. */
+function sameSize(a: RawBlock, b: RawBlock): boolean {
+  return Math.abs(a.size - b.size) <= Math.max(0.25, 0.03 * a.size);
+}
+
+/** following finds the block a text block would go on in: the next text
+ * block of its size in reading order, on its page or the next, past
+ * figures, tables, captions, text of other sizes (footnotes, table cells,
+ * figure labels) or of no sentences (table rows), and the labels and cells
+ * of a figure or table above its caption, but not past a heading. labels
+ * tells whether it went past headings that are a figure's labels. */
+function following(ordered: RawBlock[], i: number): { j: number; labels: boolean } | undefined {
+  const a = ordered[i]!;
+  if (a.kind !== "text") return undefined;
+  let labels = false;
+  for (let j = i + 1; j < ordered.length; j++) {
+    const c = ordered[j]!;
+    if (c.page > a.page + 1) return undefined;
+    if (c.kind === "skip" || c.kind === "caption") continue;
+    if ((c.kind === "text" || c.kind === "heading") && inFigure(ordered, j, a.x1 - a.x0)) {
+      labels ||= c.kind === "heading";
+      continue;
+    }
+    if (c.kind !== "text") return undefined;
+    if (sameSize(a, c) && prose(c.text)) return { j, labels };
+  }
+  return undefined;
+}
+
+/** inFigure reports whether block k is text inside a figure or table: a
+ * label (a heading's look), a row of no sentences, or a short cell
+ * narrower than the column (width) that ends no sentence, which, past more
+ * such blocks, leads to a caption on its page set below it and spanning
+ * it. A paragraph's last lines above a figure end a sentence. */
+function inFigure(ordered: RawBlock[], k: number, width: number): boolean {
+  const c = ordered[k]!;
+  const short = (b: RawBlock) =>
+    b.kind === "skip" ||
+    b.kind === "heading" ||
+    (b.kind === "text" && (!prose(b.text) || (b.lines.length <= 2 && b.x1 - b.x0 < 0.7 * width && !ends.test(b.text))));
+  if (!short(c)) return false;
+  for (let j = k + 1; j < ordered.length && j <= k + 30; j++) {
+    const d = ordered[j]!;
+    if (d.page !== c.page) return false;
+    if (d.kind === "caption") return d.top >= c.bottom - 1 && c.x0 >= d.x0 - d.size && c.x1 <= d.x1 + d.size;
+    if (!short(d)) return false;
+  }
+  return false;
+}
+
+// A paragraph that opens with a label, as a proof or a theorem does.
+const starter =
+  /^(?:Proof|Lemma|Theorem|Definition|Corollary|Proposition|Claim|Assumption|Remark|Example|Note|Fact|Conjecture|Observation|Hypothesis|Case|Step)\b[^.:]{0,30}[.:]/;
+
+/** goesOn reports whether text block j, the one following block i,
+ * carries on i's paragraph: i breaks off mid-sentence with a full last
+ * line, j is set in the same fonts and size and does not begin a
+ * paragraph, and j is where the text goes on after a break (the next page,
+ * the top of the next column, just below i past a table or figure set
+ * beside it, or past a figure or table placed in the column), with no
+ * displayed equation in between. Past a figure's labels (labels), which
+ * look like headings, only a lower-case start or a hyphen will do. */
+function goesOn(ordered: RawBlock[], i: number, j: number, labels: boolean, st: Stats, pages: PageText[]): boolean {
+  const a = ordered[i]!;
+  const b = ordered[j]!;
+  const s = a.size;
+  // Body text only, in the same fonts (emphasis aside): not table cells,
+  // figure text, an algorithm or a theorem set in italics.
+  if (a.size < 0.9 * st.size || !sameSize(a, b) || overlap(a.fonts, b.fonts) < 0.4) return false;
+  if (ends.test(a.text) || !prose(a.text)) return false;
+  // The last line with words in it: a stray math glyph (the radical of a
+  // root) can sit on a line of its own.
+  const worded = a.lines.filter((l) => /[\p{L}\d].*[\p{L}\d].*[\p{L}\d]/u.test(l.text));
+  const last = (worded.length ? worded : a.lines)[(worded.length || a.lines.length) - 1]!;
+  if (last.x1 < a.x1 - 2 * s) return false; // a paragraph's short last line
+  if ((listStart.test(b.text) && !inlineItem(a.text, b.text)) || numbered.test(b.text) || runInLabel.test(b.text) || captionRE.test(b.text) || starter.test(b.text))
+    return false;
+  const lower = /^\p{Ll}/u.test(b.text) || /\p{L}-$/u.test(a.text);
+  if (labels && !lower) return false;
+  if (!lower) {
+    // Without a lower-case start or a hyphen, b must have the shape of a
+    // paragraph's middle: two lines or more, the first not indented (as
+    // paragraphs open), about as wide as a (a narrow block there is a
+    // table's), after a line of a as wide as b's.
+    if (b.lines.length < 2 || !/^[\p{L}\d(\[“"‘'$]/u.test(b.text)) return false;
+    if (b.x1 - b.x0 < 0.75 * (a.x1 - a.x0)) return false;
+    if (a.lines.length < 2 && a.x1 - a.x0 < 0.9 * (b.x1 - b.x0)) return false;
+    const left = Math.min(...b.lines.slice(1).map((l) => l.x0));
+    if (b.lines[0]!.x0 > left + 0.7 * s) return false;
+  }
+  const across = (x: RawBlock, y: RawBlock) => Math.min(x.x1, y.x1) - Math.max(x.x0, y.x0) > 0.5 * Math.min(x.x1 - x.x0, y.x1 - y.x0);
+  // Just below: the paragraph was cut where a table beside it ends.
+  if (b.page === a.page && across(a, b) && b.top >= a.bottom - 0.5 * s && b.top - a.bottom < 0.8 * s) return true;
+  // What lies in the gap, in reading order: below a in its column, or above
+  // b in its. A caption tells of a figure or table; anything else set apart
+  // in the text's size (not page numbers and running heads, in the
+  // margins, nor math in the footnotes), of a displayed equation the
+  // sentence runs on around.
+  const gap = (c: RawBlock) =>
+    (c.page === a.page && c.top >= a.bottom - 1 && across(a, c)) || (c.page === b.page && c.bottom <= b.top + 1 && across(b, c));
+  let notes = Infinity;
+  for (let k = i + 1; k < j; k++) {
+    const c = ordered[k]!;
+    if (c.page === a.page && c.kind === "text" && c.size < a.size && gap(c)) notes = Math.min(notes, c.top);
+  }
+  let caption = false;
+  let apart = false;
+  for (let k = i + 1; k < j; k++) {
+    const c = ordered[k]!;
+    if (!gap(c) || (c.page === a.page && c.top >= notes - 0.5 * s)) continue;
+    const h = pages[c.page - 1]!.height;
+    if (c.kind === "caption") caption = true;
+    else if ((c.kind === "skip" || !prose(c.text)) && c.size >= 0.9 * s && c.top > 0.09 * h && c.bottom < 0.91 * h) apart = true;
+  }
+  if (apart && !caption) return false;
+  if (b.page === a.page + 1) return true;
+  if (b.page !== a.page) return false;
+  // The top of the next column; or further down the column, past a figure
+  // or table placed in it.
+  if (b.top < a.bottom - s && b.x0 > a.x1 - 2 * s) return true;
+  return caption && across(a, b) && b.top > a.bottom;
+}
+
+/** inlineItem reports whether b, which opens like a list item, "(4) …",
+ * goes on an enumeration run into a's sentence: a names the item before,
+ * "(3)". */
+function inlineItem(a: string, b: string): boolean {
+  const m = /^(\(?)(\d{1,2}|[a-z])\)\s/.exec(b);
+  if (!m) return false;
+  const n = m[2]!;
+  const prev = /\d/.test(n) ? String(Number(n) - 1) : String.fromCharCode(n.charCodeAt(0) - 1);
+  return a.includes(`${m[1]}${prev})`);
+}
+
+/** prose reports whether text reads as running text, not a table's row
+ * of names: in a cased script, many words are in lower case. */
+function prose(text: string): boolean {
+  const words = text.split(" ").filter((w) => /^[(\[“"‘']?[\p{Lu}\p{Ll}]/u.test(w));
+  if (words.length < 3) return true;
+  return words.filter((w) => /^[(\[“"‘']?\p{Ll}/u.test(w)).length >= 0.4 * words.length;
+}
+
+/** overlap is the share of text two font mixes have in common. */
+function overlap(a: Map<string, number>, b: Map<string, number>): number {
+  let n = 0;
+  for (const [k, x] of a) n += Math.min(x, b.get(k) ?? 0);
+  return n;
 }
 
 function round(x: number) {

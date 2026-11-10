@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 4
+const LayoutVersion = 5
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
