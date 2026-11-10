@@ -147,6 +147,9 @@ func (l *Library) SetTags(id string, tags []string) (Paper, error) {
 	if err != nil {
 		return Paper{}, err
 	}
+	// The library cannot move while its files are written.
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	p, ok := l.papers[id]
@@ -167,6 +170,9 @@ func (l *Library) AddTag(id, name string) (Paper, error) {
 	if err != nil {
 		return Paper{}, err
 	}
+	// The library cannot move while its files are written.
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	p, ok := l.papers[id]
@@ -187,6 +193,9 @@ func (l *Library) CreateCategory(name string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The library cannot move while its files are written.
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	list := l.categoriesLocked()
@@ -203,6 +212,9 @@ func (l *Library) RenameCategory(from, to string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The library cannot move while its files are written.
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	list := l.categoriesLocked()
@@ -243,6 +255,9 @@ func (l *Library) RenameCategory(from, to string) ([]string, error) {
 // DeleteCategory removes a category from the list and from every paper.
 // The papers stay in the library.
 func (l *Library) DeleteCategory(name string) ([]string, error) {
+	// The library cannot move while its files are written.
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	list := slices.DeleteFunc(l.categoriesLocked(), func(c string) bool { return c == name })
@@ -269,6 +284,9 @@ func (l *Library) DeleteCategory(name string) ([]string, error) {
 // are not categories are ignored, and categories names leaves out keep
 // their order after the others.
 func (l *Library) ReorderCategories(names []string) ([]string, error) {
+	// The library cannot move while its files are written.
+	l.files.RLock()
+	defer l.files.RUnlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	all := l.categoriesLocked()
