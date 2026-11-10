@@ -1,6 +1,7 @@
 import { onFileDrop } from "mygo-runtime";
 import { AssistantPanel } from "./ask";
 import { ensureAll, forget } from "./autopdf";
+import { CategoryList, dragPaper, emptyText, inView, libraryView, paperMenuItems } from "./categories";
 import { Discover } from "./discover";
 import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { Reader, popupMenu } from "./reader";
@@ -19,12 +20,7 @@ const filter = h("input.filter", { type: "search", placeholder: "筛选文献库
 const libraryList = h("div.library-list");
 const tasksBtn = h("button.icon-btn.tasks-btn", { title: "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) }, icon("languages"));
 const discoverNav = h("button.nav-item", { onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
-let starredOnly = false;
-const starToggle = iconButton("star", "只看星标", () => {
-  starredOnly = !starredOnly;
-  starToggle.classList.toggle("active", starredOnly);
-  renderLibrary();
-});
+const categoryList = new CategoryList();
 
 const sidebar = h(
   "aside.sidebar",
@@ -33,8 +29,9 @@ const sidebar = h(
   h(
     "div.library-head",
     h("span", "文献库"),
-    h("div.lib-actions", starToggle, iconButton("upload", "导入 PDF", () => void importPDFs())),
+    h("div.lib-actions", iconButton("upload", "导入 PDF", () => void importPDFs())),
   ),
+  categoryList.el,
   h("div.filter-box", filter),
   libraryList,
 );
@@ -98,19 +95,21 @@ function renderLibrary() {
   const q = filter.value.trim().toLowerCase();
   const list = papers.value.filter(
     (p) =>
-      (!starredOnly || p.starred) &&
+      inView(p) &&
       (!q || p.title.toLowerCase().includes(q) || p.authors.join(" ").toLowerCase().includes(q) || (p.arxivId ?? "").includes(q)),
   );
   const current = openPaperId.value;
   const active = new Set(tasks.value.filter((t) => ["queued", "preparing", "running"].includes(t.status)).map((t) => t.paperId));
   clear(
     libraryList,
-    list.length === 0 ? h("div.lib-empty", papers.value.length ? "没有匹配的论文" : "文献库为空。在“发现论文”中搜索，或把 PDF 拖进窗口。") : null,
+    list.length === 0 ? h("div.lib-empty", papers.value.length ? (emptyText() ?? "没有匹配的论文") : "文献库为空。在“发现论文”中搜索，或把 PDF 拖进窗口。") : null,
     list.map((p) =>
       h(
         "div.lib-item",
         {
           class: p.id === current ? "active" : "",
+          draggable: "true",
+          ondragstart: (e: DragEvent) => dragPaper(e, p),
           onclick: () => openPaperId.set(p.id),
           oncontextmenu: (e: MouseEvent) => {
             e.preventDefault();
@@ -136,6 +135,7 @@ function libraryMenu(anchor: HTMLElement, p: LibraryPaper) {
   popupMenu(anchor, [
     ["book", "打开", () => openPaperId.set(p.id)],
     ["star", p.starred ? "取消星标" : "加星标", () => void run(async () => upsertPaper(await LibraryService.setStarred(p.id, !p.starred)))],
+    ...paperMenuItems(p),
     ["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))],
     ...(p.absUrl ? [["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)] as [string, string, () => void]] : []),
     ["trash", "删除", () => void run(() => LibraryService.delete(p.id))],
@@ -260,6 +260,7 @@ async function showView(id: string | null) {
 
 openPaperId.on((id) => void showView(id));
 papers.on(() => renderLibrary());
+libraryView.on(() => renderLibrary());
 tasks.on(() => {
   renderTasksBadge();
   renderLibrary();

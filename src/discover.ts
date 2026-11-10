@@ -1,4 +1,5 @@
 // Discover: search arXiv and add papers to the library.
+import { CategoryPicker } from "./categories";
 import { ArxivService, LibraryService, events, type Category, type Paper } from "./mygo";
 import { openPaperId, paperById, upsertPaper } from "./state";
 import { clear, errorMessage, h, icon, toast } from "./ui";
@@ -16,6 +17,7 @@ export class Discover {
   private loading = false;
   private seq = 0;
   private progress = new Map<string, HTMLElement>();
+  private picker = new CategoryPicker();
 
   constructor() {
     this.input = h("input.search-input", {
@@ -38,7 +40,7 @@ export class Discover {
       h(
         "div.discover-inner",
         h("h1", "发现论文"),
-        h("div.search-row", h("div.search-box", icon("search"), this.input), this.sort, h("button.primary", { onclick: () => this.search(this.input.value) }, "搜索")),
+        h("div.search-row", h("div.search-box", icon("search"), this.input), this.sort, this.picker.el, h("button.primary", { onclick: () => this.search(this.input.value) }, "搜索")),
         this.chips,
         this.results,
         this.status,
@@ -149,7 +151,10 @@ export class Discover {
     this.progress.set(p.id, label);
     clear(button, h("span.spinner"), label);
     try {
-      const lp = await LibraryService.addArxiv(p);
+      const isNew = !paperById(p.id.replace(/[^A-Za-z0-9._-]/g, "_"));
+      let lp = await LibraryService.addArxiv(p);
+      // Only a paper new to the library goes in the chosen category.
+      if (isNew) lp = await this.picker.file(lp);
       upsertPaper(lp);
       openPaperId.set(lp.id);
     } catch (err) {
