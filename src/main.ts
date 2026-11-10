@@ -296,6 +296,30 @@ events.paperRemoved.on((id) => {
   else assistant.refreshOrphans();
 });
 
+// ------------------------------------------------------------------- sync
+
+// Each paper a sync changes comes as paperChanged or paperRemoved; once it
+// ends, the list is read again whole, so nothing is missed.
+let syncing = false;
+let quitToast = false;
+events.syncStatus.on((s) => {
+  if (s.quitting && s.running && !quitToast) {
+    quitToast = true;
+    toast("正在同步文库，完成后退出…", "info", 90000);
+  }
+  const finished = syncing && !s.running;
+  syncing = s.running;
+  if (!finished) return;
+  if (s.changed > 0) void refreshLibrary();
+  // The settings show their own syncs' failures; others are told here.
+  if (s.lastError && !document.querySelector(".settings-nav")) toast(`文库同步失败：${s.lastError}`, "error", 8000);
+});
+
+async function refreshLibrary() {
+  papers.set(await LibraryService.list());
+  if (openPaperId.value && !paperById(openPaperId.value)) openPaperId.set(null);
+}
+
 // ------------------------------------------------------------------- boot
 
 (async () => {

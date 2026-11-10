@@ -113,10 +113,11 @@ func (m *Manager) NoteDeleted(id string) {
 	_ = m.st.update(func(s *State) { s.Deleted[id] = time.Now() })
 }
 
-// Forget drops what is known of the last sync, so the next one compares
-// every file afresh. Deletions not yet synced are kept.
+// Forget drops what is known of the last sync and the deletions still to
+// sync, as when syncing with another server: the next sync compares every
+// file afresh.
 func (m *Manager) Forget() {
-	_ = m.st.update(func(s *State) { *s = State{Device: s.Device, Deleted: s.Deleted} })
+	_ = m.st.update(func(s *State) { *s = State{Device: s.Device} })
 	m.set(func(s *Status) { *s = Status{Running: s.Running} })
 }
 

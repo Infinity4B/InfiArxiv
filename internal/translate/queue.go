@@ -148,6 +148,13 @@ func (q *Queue) Active() bool {
 	return slices.ContainsFunc(q.tasks, func(t *Task) bool { return t.Status.active() })
 }
 
+// ActiveFor reports whether a task of a paper is queued or running.
+func (q *Queue) ActiveFor(paperID string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.ContainsFunc(q.tasks, func(t *Task) bool { return t.PaperID == paperID && t.Status.active() })
+}
+
 // List returns the tasks, newest first.
 func (q *Queue) List() []Task {
 	q.mu.Lock()

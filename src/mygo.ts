@@ -93,6 +93,7 @@ export interface LibraryPaper {
   starred: boolean;
   addedAt: string;
   openedAt?: string;
+  modifiedAt?: string;
   lastPage?: number;
   translations: Translation[];
   tags?: string[];
@@ -213,11 +214,48 @@ export interface Settings {
   ask: AskSettings;
   prices: Record<string, Price>;
   libraryDir?: string;
+  sync: SyncSettings;
 }
 
 export type SortBy = string;
 
 export type Status = string;
+
+/** SyncInfo is how syncing goes, as the page shows it. */
+export interface SyncInfo {
+  running: boolean;
+  done: number;
+  total: number;
+  file: string;
+  /** LastSync is when the last sync finished well, RFC 3339; "" for never. */
+  lastSync: string;
+  /**
+   * LastError is what went wrong with the last sync, "" when it went
+   * well, and LastErrorAt when.
+   */
+  lastError: string;
+  lastErrorAt: string;
+  /** Summary tells what the last sync did. */
+  summary: string;
+  /**
+   * Changed is how many papers the last sync added, changed or removed
+   * here.
+   */
+  changed: number;
+  /** Quitting is set while the app syncs before it quits. */
+  quitting: boolean;
+}
+
+export interface SyncSettings {
+  enabled: boolean;
+  url: string;
+  username: string;
+  folder: string;
+  hasPassword: boolean;
+  onStart: boolean;
+  onQuit: boolean;
+  interval: number;
+}
 
 export interface Task {
   id: string;
@@ -602,6 +640,36 @@ export const AssistantService = {
   },
 } as const;
 
+/** SyncService syncs the library folder over WebDAV. */
+export const SyncService = {
+  /** Cancel stops the sync that runs; what it did so far is kept. */
+  cancel(): Promise<void> {
+    return call("SyncService.Cancel");
+  },
+  /**
+   * Save saves the sync settings. A non-empty password replaces the saved
+   * one; clearPassword removes it.
+   */
+  save(st: SyncSettings, password: string, clearPassword: boolean): Promise<SyncSettings> {
+    return call("SyncService.Save", st, password, clearPassword);
+  },
+  /** Status returns how syncing goes. */
+  status(): Promise<SyncInfo> {
+    return call("SyncService.Status");
+  },
+  /** SyncNow syncs the library now and returns the status after. */
+  syncNow(): Promise<SyncInfo> {
+    return call("SyncService.SyncNow");
+  },
+  /**
+   * Test checks the server with settings that may not be saved yet; an empty
+   * password stands for the saved one.
+   */
+  test(st: SyncSettings, password: string): Promise<string> {
+    return call("SyncService.Test", st, password);
+  },
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
@@ -625,4 +693,6 @@ export const events = {
    * whenever they or the papers in them change.
    */
   categoriesChanged: event<string[]>("categories:changed"),
+  /** SyncStatus reports how syncing the library goes. */
+  syncStatus: event<SyncInfo>("sync:status"),
 } as const;

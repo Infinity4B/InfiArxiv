@@ -404,6 +404,9 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .test-box { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .test-box h4 { font-size: 12.5px; }
 .test-out { font-size: 12px; min-height: 18px; display: flex; gap: 6px; align-items: center; word-break: break-word; }
+.sync-auto { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding-left: 22px; }
+.sync-auto select { width: auto; }
+.sync-status { font-size: 12.5px; line-height: 1.6; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); display: flex; flex-direction: column; gap: 2px; word-break: break-word; }
 
 /* ---------------------------------------------------------------- tasks */
 .tasks-popover {

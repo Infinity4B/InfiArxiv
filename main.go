@@ -37,6 +37,8 @@ type core struct {
 	paths storage.Paths
 	// fontsDir holds the fonts embedded into translated PDFs.
 	fontsDir string
+	// sync syncs the library folder over WebDAV.
+	sync *syncer
 }
 
 // errQuit ends the start when the user chose to quit.
@@ -94,6 +96,7 @@ func (c *core) init() error {
 		_ = TranslationSegments.Broadcast(SegmentsInfo{PaperID: paperID, Language: language, Items: segs})
 	}
 	c.queue.Start()
+	c.sync = newSyncer(c)
 	c.fontsDir = filepath.Join(data, "fonts")
 	_ = os.MkdirAll(c.fontsDir, 0o700)
 	// The files of the library, paper://localhost/<paperId>/<file>, from
@@ -136,10 +139,11 @@ func menu() *mygo.Menu {
 func main() {
 	mygo.App.SetMenu(menu())
 	mygo.Bind(&SettingsService{})
-	mygo.Bind(&LibraryService{})
+	mygo.Bind(libraryService)
 	mygo.Bind(&ArxivService{})
 	mygo.Bind(&TranslatorService{})
 	mygo.Bind(&AssistantService{})
+	mygo.Bind(&SyncService{})
 
 	mygo.App.WhenReady(func() {
 		app.once.Do(func() {
@@ -152,6 +156,11 @@ func main() {
 		}
 		if app.err != nil {
 			mygo.Dialog.Error("InfiArxiv 无法启动", app.err.Error())
+		} else {
+			// Syncing starts with the window, and has the last word before
+			// the app quits.
+			app.sync.start()
+			mygo.App.OnBeforeQuit(app.sync.beforeQuit)
 		}
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           "InfiArxiv",

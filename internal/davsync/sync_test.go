@@ -268,7 +268,9 @@ func TestInterruptedUploadResumes(t *testing.T) {
 	a.add(t, "2401.00001", strings.Repeat("x", 1<<16))
 	a.add(t, "2401.00002", "two")
 	before, _ := os.ReadFile(filepath.Join(a.lib.Root(), library.IndexFile))
-	srv.failPut = func(path string) bool { return strings.Contains(path, "/tmp/") && !strings.Contains(path, "library.json") }
+	srv.failPut = func(path string) bool {
+		return strings.Contains(path, "/tmp/") && !strings.Contains(path, "library.json")
+	}
 	if _, err := a.m.Run(context.Background(), a.config()); err == nil {
 		t.Fatal("sync with a broken upload succeeded")
 	} else if st := a.m.Status(); st.LastError == "" || st.Running {
