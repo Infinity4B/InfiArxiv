@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>InfiArxiv · 折角 ∞ (16–64 px)</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ea4f42"/>
+      <stop offset="1" stop-color="#a5191c"/>
+    </linearGradient>
+    <filter id="icon-shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <g filter="url(#icon-shadow)"><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/></g>
+  <path d="M296 176H560L784 400V808Q784 848 744 848H296Q256 848 256 808V216Q256 176 296 176Z" fill="#fffaf2"/>
+  <rect x="320" y="256" width="200" height="56" rx="16" fill="#34343a"/>
+  <rect x="320" y="520" width="400" height="64" rx="12" fill="#c62828"/>
+  <rect x="320" y="664" width="280" height="64" rx="12" fill="#c62828"/>
+  <path d="M560 176L784 400H600Q560 400 560 360Z" fill="#b51f1f"/>
+</svg>

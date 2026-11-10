@@ -14,7 +14,12 @@ export default defineConfig({
   frontendDist: "dist",
   bindings: "src/mygo.ts",
   out: "build",
-  macos: { minimumSystemVersion: "13.0" },
+  // resources/icon.png is the icon everywhere; on macOS the .icns made from
+  // assets/app-icon*.svg by scripts/make-icon.mjs takes its place, so the
+  // small sizes get their simplified drawing.
+  macos: { minimumSystemVersion: "13.0", icon: "resources/icon.icns" },
+  // …which the bundle holds as AppIcon.icns, so it need not ship twice.
+  resourcesExclude: ["icon.icns"],
   // The app is written in Chinese: its bundle declares it, so the system's
   // menus and the web view's context menu are Chinese too.
   i18n: { dir: "locales", source: "zh-Hans" },

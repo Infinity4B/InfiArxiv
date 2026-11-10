@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>InfiArxiv · 纸带 ∞</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7c151a"/>
+      <stop offset="1" stop-color="#3a070b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.05" r="0.8">
+      <stop offset="0" stop-color="#ff8a7a" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ff8a7a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="paper" gradientUnits="userSpaceOnUse" x1="0" y1="299" x2="0" y2="725">
+      <stop offset="0" stop-color="#fffdf8"/>
+      <stop offset="1" stop-color="#ebe1d2"/>
+    </linearGradient>
+    <linearGradient id="red" gradientUnits="userSpaceOnUse" x1="0" y1="299" x2="0" y2="725">
+      <stop offset="0" stop-color="#f25d4d"/>
+      <stop offset="1" stop-color="#c0242a"/>
+    </linearGradient>
+    <linearGradient id="twist" gradientUnits="userSpaceOnUse" x1="462" y1="0" x2="562" y2="0">
+      <stop offset="0" stop-color="#000" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#000" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="sq"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+    <clipPath id="L"><rect x="0" y="0" width="512" height="1024"/></clipPath>
+    <clipPath id="R"><rect x="512" y="0" width="512" height="1024"/></clipPath>
+    <filter id="icon-shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.3"/>
+    </filter>
+    <filter id="band-shadow" filterUnits="userSpaceOnUse" x="100" y="100" width="824" height="824">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#1a0204" flood-opacity="0.5"/>
+    </filter>
+    <filter id="soft" filterUnits="userSpaceOnUse" x="300" y="300" width="424" height="424">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+  </defs>
+  <g filter="url(#icon-shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  </g>
+  <g clip-path="url(#sq)"><rect x="100" y="100" width="824" height="824" fill="url(#glow)"/></g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#fff" stroke-opacity="0.16" stroke-width="3"/>
+  <g filter="url(#band-shadow)">
+    <path d="M512 512C574 432 628 358 700 358C786 358 848 426 848 512C848 598 786 666 700 666C628 666 574 592 512 512" fill="none" stroke="url(#red)" stroke-width="118"/>
+    <path d="M512 512C450 432 396 358 324 358C238 358 176 426 176 512C176 598 238 666 324 666C396 666 450 592 512 512" fill="none" stroke="url(#paper)" stroke-width="118"/>
+  </g>
+  
+  <!-- the strand on top at the crossing, where the strip turns over -->
+  <path d="M452 590C472 566 492 540 512 512C532 484 552 458 572 434" fill="none" stroke="#000" stroke-opacity="0.45" stroke-width="118" filter="url(#soft)" transform="translate(0 8)"/>
+  <path d="M324 666C396 666 450 592 512 512C574 432 628 358 700 358" fill="none" stroke="url(#paper)" stroke-width="118" clip-path="url(#L)"/>
+  <path d="M324 666C396 666 450 592 512 512C574 432 628 358 700 358" fill="none" stroke="url(#red)" stroke-width="118" clip-path="url(#R)"/>
+  
+  <path d="M324 666C396 666 450 592 512 512C574 432 628 358 700 358" fill="none" stroke="url(#twist)" stroke-width="118"/>
+</svg>

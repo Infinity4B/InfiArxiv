@@ -27,7 +27,7 @@ const starToggle = iconButton("star", "只看星标", () => {
 
 const sidebar = h(
   "aside.sidebar",
-  h("div.sidebar-top", h("div.brand", h("span.logo", "∞"), "InfiArxiv")),
+  h("div.sidebar-top", h("div.brand", h("span.logo"), "InfiArxiv")),
   h("nav.nav", discoverNav),
   h(
     "div.library-head",

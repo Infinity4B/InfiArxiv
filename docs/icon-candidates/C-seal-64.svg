@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>InfiArxiv · 译印 (64 px, resources/icon.icns)</title>
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffcf5"/>
+      <stop offset="1" stop-color="#e9dfcc"/>
+    </linearGradient>
+    <filter id="icon-shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+  <g filter="url(#icon-shadow)"><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#paper)"/></g>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#7a5a35" stroke-opacity="0.3" stroke-width="12"/>
+  <rect x="216" y="224" width="592" height="44" rx="16" fill="#c62828"/>
+  <rect x="216" y="336" width="400" height="72" rx="20" fill="#2b2a2e"/>
+  <rect x="216" y="480" width="200" height="56" rx="18" fill="#a59f94"/>
+  <rect x="216" y="600" width="200" height="56" rx="18" fill="#a59f94"/>
+  <g transform="rotate(-5 652 652)">
+    <rect x="488" y="488" width="328" height="328" rx="24" fill="#c8261f"/>
+    <g transform="translate(548 548) scale(2.18)" fill="none" stroke="#f7f0e3" stroke-width="17" stroke-linecap="square" stroke-linejoin="miter">
+      <path d="M9 7L17 15"/>
+      <path d="M2 36H21V88L36 74"/>
+      <path d="M46 6H88L50 44M61 21L96 46"/>
+      <path d="M54 62H92M44 81H100M73 62V100"/>
+    </g>
+  </g>
+</svg>
