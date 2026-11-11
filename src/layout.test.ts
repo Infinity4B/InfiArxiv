@@ -9,6 +9,7 @@ const fonts: PageText["fonts"] = {
   ss8: { name: "ABCDEF+CMSS8" },
   mi: { name: "ABCDEF+CMMI10" },
   r7: { name: "ABCDEF+CMR7" },
+  tt: { name: "ABCDEF+SFTT1000" },
 };
 
 /** A part of a line: its font, its text, and its size and rise if not
@@ -70,6 +71,64 @@ describe("analyze", () => {
       "<b>Lemma 1.</b> <i>Let x denote the input. <b>Remark.</b> It holds for every input that we have seen.</i> The proof is in the appendix of the paper. " +
         "and so the text of the paragraph goes on for a while longer and so the text of the paragraph goes on for a while longer",
     );
+  });
+
+  it("starts a block at each list item, and at a bold lead-in after one", () => {
+    const layout = analyze([
+      page(
+        [["rm", "Then we define the process with our policy and its parts, here"]],
+        [["rm", "– which is what we want – and for each token in it we have"]],
+        [["rm", "• Let S denote the tokens in the cache when predicting a token"]],
+        [["rm", "  "], ["rm", "and it goes on here with more words about the cache."]],
+        [["rm", "    "], ["rm", "– scalar D is the sum of the weights that we have kept"]],
+        [["rm", "• The eviction policy updates the set from the information."]],
+        [["bf", "Remark 2.3."], ["rm", " Our goal is to find a policy such that the output is"]],
+        [["rm", "similar to the original one without limiting the cache size."]],
+      ),
+    ]);
+    expect(layout.blocks.map((b) => b.text)).toEqual([
+      "Then we define the process with our policy and its parts, here – which is what we want – and for each token in it we have",
+      "• Let S denote the tokens in the cache when predicting a token and it goes on here with more words about the cache.",
+      "– scalar D is the sum of the weights that we have kept",
+      "• The eviction policy updates the set from the information.",
+      "<b>Remark 2.3.</b> Our goal is to find a policy such that the output is similar to the original one without limiting the cache size.",
+    ]);
+    expect(layout.blocks.every((b) => b.kind === "text" && b.next === undefined)).toBe(true);
+  });
+
+  it("keeps a list item of math and two words as text", () => {
+    const layout = analyze([page(filler, filler, filler, [], [["rm", "• Coverage functions"]], [["rm", "• For all sets X, Y ⊂ [n] that satisfy Z ⊂ X ⊂ Y, we have f (X) ≥ f (Y)"]])]);
+    expect(layout.blocks.map((b) => [b.kind, b.text.slice(0, 12)])).toEqual([
+      ["text", "and so the t"],
+      ["text", "• Coverage f"],
+      ["text", "• For all se"],
+    ]);
+  });
+
+  it("joins a URL broken across lines to its paragraph", () => {
+    const layout = analyze([
+      page(filler, filler, [["rm", "and the code of the paper and its data is available at https:"]], [["tt", "//github.com/FMInference/H2O."]]),
+    ]);
+    expect(layout.blocks).toHaveLength(1);
+    expect(layout.blocks[0]!.text).toMatch(/ available at https:\/\/github\.com\/FMInference\/H2O\.$/);
+  });
+
+  it("goes on with a sentence when the next line opens in another font", () => {
+    // The short line is set mostly in italics, the one above in roman; the
+    // second one, without math, would look like a heading.
+    for (const rest of [". For each i ∈ [n], for the i-th token, we have", ". For each token in turn, we have"]) {
+      const layout = analyze([
+        page(
+          filler,
+          filler,
+          [["bf", "Definition 2.2"], ["rm", " (The generative process, informal). "], ["it", "Let k denote the size of the"]],
+          [["ss", "KV cache"], ["it", rest]],
+          filler,
+        ),
+      ]);
+      expect(layout.blocks, rest).toHaveLength(1);
+      expect(layout.blocks[0]!.text.replace(/<\/?[bi]>/g, "")).toContain(`Let k denote the size of the KV cache${rest} and so`);
+    }
   });
 
   it("leaves scripts out where the text has a $ of its own", () => {

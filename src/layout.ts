@@ -4,7 +4,7 @@
 // reading order. Pure functions, so they run in Node for tests.
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 7;
+export const LAYOUT_VERSION = 8;
 
 export interface TextItem {
   str: string;
@@ -449,11 +449,20 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
         (runInLabel.test(last.text) ||
           (!terminal.test(last.text) && (last.x1 >= l.x1 - 1.5 * s || continues(last, l) || fills(sorted, last, l))));
       if (runIn) best.heading = false;
+      // A URL broken across lines ("… at https:" / "//github.com/…") goes on.
+      const url = urlTail.test(last.text) && urlHead.test(l.text);
+      // The sentence of a full line goes on, whatever font the next line
+      // opens in ("Let k denote the size of the" / "KV cache. For …"): that
+      // line is no heading either.
+      const goesOnLine = !best.heading && !terminal.test(last.text) && last.x1 >= best.x1 - 2 * s && continues(last, l);
       const split =
-        (!bigHeading && !runIn && (isHeading || best.heading)) ||
-        (indented && ended) ||
-        (shortLast && ended && best.lines.length > 1) ||
-        (l.font !== last.font && l.font !== st.font && l.x1 - l.x0 < 0.6 * (best.x1 - best.x0));
+        !url &&
+        ((!bigHeading && !runIn && ((isHeading && !goesOnLine) || best.heading)) ||
+          (indented && ended) ||
+          (shortLast && ended && best.lines.length > 1) ||
+          listItem(last, l) ||
+          ((ended || bulletRE.test(best.lines[0]!.text) || dashRE.test(best.lines[0]!.text)) && leadIn(l)) ||
+          (l.font !== last.font && l.font !== st.font && l.x1 - l.x0 < 0.6 * (best.x1 - best.x0) && !goesOnLine));
       if (!split) {
         best.lines.push(l);
         best.x0 = Math.min(best.x0, l.x0);
@@ -500,6 +509,33 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
 function continues(a: Line, l: Line): boolean {
   return /^\p{Ll}/u.test(l.text) || /(?:\p{L}-|\b(?:a|an|the|of|in|on|at|for|to|with|and|or|by|from|that|which|is|are))$/iu.test(a.text);
 }
+
+// A bullet opening a list item (not "·" or "∙", which open "· · ·" in math,
+// nor "□", which ends a proof).
+const bulletRE = /^[•◦▪▫‣●○■►▶➢✓✔]\s/;
+// A dash opening a list item, as itemize's second level sets it.
+const dashRE = /^[–—\-*]\s/;
+
+/** listItem reports whether line l opens a list item below line a: it
+ * starts with a bullet, or with a dash where the indent changes or a's
+ * sentence ended (a dash set apart in a sentence can open a line too). */
+function listItem(a: Line, l: Line): boolean {
+  if (bulletRE.test(l.text)) return true;
+  return dashRE.test(l.text) && (Math.abs(l.x0 - a.x0) > 0.7 * l.size || terminal.test(a.text));
+}
+
+/** leadIn reports whether line l opens with a label set in bold, as a
+ * theorem, a definition or a remark does: "Remark 2.3. Our goal …". */
+function leadIn(l: Line): boolean {
+  const first = l.runs.find((r) => r.str.trim());
+  return !!first?.bold && (starter.test(l.text) || runInLabel.test(l.text));
+}
+
+// A line that ends inside a URL or a path: "https:", "http://x.org/a",
+// "www.", "github.com/"; and one that goes on with it: "//github.com/…",
+// "FMInference/H2O.".
+const urlTail = /(?:^|\s)(?:(?:https?|ftp):\S*|www\.\S*|\S*\/)$/i;
+const urlHead = /^\S*[/.]\S/;
 
 /** fills reports whether line a, narrower than the next line l, still
  * fills the measure of the text above it: at least two wide lines of the
@@ -561,6 +597,8 @@ function joinLines(lines: Line[]): Styled {
       out.text = s.slice(0, -1);
       out.fonts.pop();
       out.scripts.pop();
+    } else if (urlTail.test(s) && urlHead.test(t)) {
+      // a URL broken without a hyphen: no space in it
     } else if (!(/[　-鿿]$/.test(s) && /^[　-鿿]/.test(t))) append(out, " ", "");
     out.text += t;
     out.fonts.push(...l.fonts);
@@ -583,7 +621,10 @@ function finishBlock(b: RawBlock, st: Stats) {
   for (const [k, n] of b.fonts) b.fonts.set(k, n / Math.max(chars, 1));
   const text = b.text;
   const tokens = text.split(" ");
-  const words = tokens.filter((t) => /^[("“'‘]?\p{L}{3,}[)"”'’,.;:!?]?$/u.test(t)).length;
+  // A list item's words count hyphenated ones: "• Budget-additive functions".
+  const item = bulletRE.test(text) || dashRE.test(text);
+  const wordRE = item ? /^[("“'‘]?\p{L}{3,}(?:-\p{L}+)*[)"”'’,.;:!?]?$/u : /^[("“'‘]?\p{L}{3,}[)"”'’,.;:!?]?$/u;
+  const words = tokens.filter((t) => wordRE.test(t)).length;
   const letters = (text.match(/\p{L}/gu) ?? []).length;
   const visible = text.replace(/\s/g, "").length;
   if (b.heading && b.lines.length <= 3) {
@@ -594,8 +635,12 @@ function finishBlock(b: RawBlock, st: Stats) {
     b.kind = "caption";
     return;
   }
+  // A list item or a labelled paragraph ("Definition 3.1 …") reads as text
+  // by its words, however much math it has; an item may be two words long
+  // ("• Coverage functions").
+  const labelled = words >= 5 && (item || starter.test(text) || runInLabel.test(text));
   if (letters < 4 || letters / Math.max(visible, 1) < 0.5) b.kind = "skip";
-  else if (words < 3 || words / tokens.length < 0.4) b.kind = "skip"; // labels, equations, table cells
+  else if (words < (item ? 2 : 3) || (words / tokens.length < 0.4 && !labelled)) b.kind = "skip"; // labels, equations, table cells
   else if (b.size < st.size * 0.78 && words < 10) b.kind = "skip"; // small figure text
   else b.kind = "text";
 }
