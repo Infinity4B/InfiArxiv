@@ -37,3 +37,33 @@ func TestExtractSongti(t *testing.T) {
 		t.Fatalf("regular face: %v", err)
 	}
 }
+
+func TestPrepareSymbols(t *testing.T) {
+	if _, err := os.Stat(symbols[0].File); err != nil {
+		t.Skip("no Apple Symbols on this system")
+	}
+	dir := t.TempDir()
+	name := PrepareSymbols(dir)
+	if name != "symbols0.ttf" {
+		t.Fatalf("prepared %q", name)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// TrueType outlines, which the PDF writer subsets.
+	ts, err := tables(data, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	glyf := false
+	for _, tb := range ts {
+		glyf = glyf || string(tb.tag[:]) == "glyf"
+	}
+	if !glyf {
+		t.Fatal("no glyf table")
+	}
+	if again := PrepareSymbols(dir); again != name {
+		t.Fatalf("prepared again %q", again)
+	}
+}

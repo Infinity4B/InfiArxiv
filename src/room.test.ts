@@ -6,7 +6,7 @@ import paper from "./testdata/2306.14048.json";
 // A stand-in font, as in pdfexport.test.ts: Chinese characters and
 // full-width punctuation are 1 wide, everything else 0.5, close to Songti.
 const wideRE = /[⺀-鿿豈-﫿　-〿＀-￯]/;
-const font: Metrics = { width: (t) => [...t].reduce((w, ch) => w + (wideRE.test(ch) ? 1 : 0.5), 0), clean: (t) => t };
+const font: Metrics = { width: (t) => [...t].reduce((w, ch) => w + (wideRE.test(ch) ? 1 : 0.5), 0), has: () => true };
 
 const blocks: (Box & { page: number })[] = paper.blocks;
 const items = paper.items as Record<string, string>;
