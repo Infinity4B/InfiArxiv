@@ -467,6 +467,10 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .tr-nobr { white-space: nowrap; }
 .tr-wrap { white-space: normal; }
 .tr-block ::selection { background: rgba(198, 40, 40, 0.28); }
+/* The words a link of the original goes on: a citation, a figure, a URL.
+   They select like the rest; a click that selects nothing follows them. */
+.tr-link { color: #1d4f91; cursor: pointer; }
+.tr-link:hover { text-decoration: underline; text-underline-offset: 0.15em; }
 body.peek-original .tr-layer { visibility: hidden; }
 .tr-probe { position: absolute; left: 0; top: 0; height: 0; visibility: hidden; }
 /* Hover mode: the translations are laid out, to fit their boxes, but only

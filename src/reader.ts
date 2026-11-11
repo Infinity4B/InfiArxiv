@@ -22,8 +22,8 @@ export class Reader {
   private left = new PdfView();
   private right = new PdfView();
   /** The translations over each view. */
-  private ovLeft = new Overlay((n) => this.left.pageDiv(n));
-  private ovRight = new Overlay((n) => this.right.pageDiv(n));
+  private ovLeft = new Overlay((n) => this.left.pageDiv(n), this.left.links);
+  private ovRight = new Overlay((n) => this.right.pageDiv(n), this.right.links);
   private doc: TranslationDoc | null = null;
   private docKey = "";
   private popover: HTMLElement;

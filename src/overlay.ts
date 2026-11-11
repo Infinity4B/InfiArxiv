@@ -6,6 +6,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { fitLeading, sideSlack } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
+import { linkParts, linksIn, markLinks, matchLinks, type LinkState, type PageLink } from "./links";
 import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
@@ -83,6 +84,12 @@ const HOVER_HIDE_MS = 150;
 /** The width, in page units, of each layer's scale probe. */
 const PROBE = 1000;
 
+/** The links of the PDF under an overlay, and the way to follow them. */
+export interface Links {
+  of(page: number): Promise<PageLink[]>;
+  follow(link: PageLink): void;
+}
+
 /** Overlay lays a TranslationDoc over the pages of one PdfView. */
 export class Overlay {
   private doc: TranslationDoc | null = null;
@@ -109,8 +116,17 @@ export class Overlay {
   private pressed = false;
   private hoverFrame = 0;
   private container: HTMLElement | null = null;
+  /** The links of each page, once read, and the links each block's
+   * translation goes on, by block. */
+  private links = new Map<number, PageLink[]>();
+  private blockLinks = new Map<number, PageLink[]>();
+  /** The marked text each block's HTML was made from (markLinks). */
+  private made = new WeakMap<HTMLElement, string>();
 
-  constructor(private pageDiv: (page: number) => HTMLElement | null) {}
+  constructor(
+    private pageDiv: (page: number) => HTMLElement | null,
+    private source: Links | null = null,
+  ) {}
 
   /** track follows the pointer over the view the overlay lies on, for
    * hover mode. The hidden translations take no pointer events, so the
@@ -163,6 +179,8 @@ export class Overlay {
     this.hideNow();
     for (const l of this.layers.values()) l.remove();
     this.layers.clear();
+    this.links.clear();
+    this.blockLinks.clear();
     this.fits.clear();
     this.overflowing.clear();
     this.doc = doc;
@@ -191,8 +209,20 @@ export class Overlay {
       probe.className = "tr-probe";
       probe.style.width = `calc(var(--total-scale-factor) * ${PROBE}px)`;
       layer.appendChild(probe);
+      // The links in the translation, followed by a click that selects
+      // nothing.
+      layer.addEventListener("click", (e) => {
+        const a = (e.target as Element).closest?.<HTMLElement>(".tr-link");
+        const el = a?.closest<HTMLElement>(".tr-block");
+        if (!a || !el || !window.getSelection()?.isCollapsed) return;
+        const link = this.blockLinks.get(Number(el.dataset.id))?.[Number(a.dataset.link)];
+        if (!link || !this.source) return;
+        e.preventDefault();
+        this.source.follow(link);
+      });
       this.layers.set(page, layer);
       for (const b of this.doc.byPage.get(page) ?? []) this.render(layer, b);
+      this.loadLinks(page);
     }
     layer.hidden = !this.visible;
     if (layer.parentElement !== div) div.appendChild(layer);
@@ -229,11 +259,24 @@ export class Overlay {
     this.rehover();
   }
 
+  /** loadLinks reads a page's links, and links its translations to them. */
+  private loadLinks(page: number) {
+    const doc = this.doc;
+    if (!this.source || !doc) return;
+    void this.source.of(page).then((links) => {
+      const layer = this.layers.get(page);
+      if (doc !== this.doc || !layer || !links.length) return;
+      this.links.set(page, links);
+      for (const b of doc.byPage.get(page) ?? []) this.render(layer, b);
+    }, () => {});
+  }
+
   private render(layer: HTMLElement, b: Block) {
     const text = this.doc?.items.get(b.id);
     let el = layer.querySelector<HTMLElement>(`[data-id="${b.id}"]`);
     if (!text) {
       el?.remove();
+      this.blockLinks.delete(b.id);
       return;
     }
     if (!el) {
@@ -253,8 +296,15 @@ export class Overlay {
     }
     if (el.dataset.text !== text) {
       el.dataset.text = text;
-      el.innerHTML = renderInline(text);
       this.fits.delete(b.id);
+    }
+    // The links go on words of the text, set as they are: the fit stays.
+    const links = linksIn(b, this.links.get(b.page) ?? []);
+    const marked = markLinks(text, matchLinks(text, links));
+    this.blockLinks.set(b.id, links);
+    if (this.made.get(el) !== marked) {
+      this.made.set(el, marked);
+      el.innerHTML = renderInline(marked);
     }
     const fit = this.fits.get(b.id);
     if (fit === undefined) {
@@ -421,15 +471,18 @@ interface Piece {
 
 /** What may not break from the formula after it: opening punctuation and
  * the letters of the word the formula goes on (H in H$_2$). */
-const glueBefore = /[（「『《〈【〔［｛]?[^\s⺀-鿿豈-﫿　-〿＀-￯]*$/;
+const glueBefore = /[（「『《〈【〔［｛]?(?:[^\s⺀-鿿豈-﫿　-〿＀-￯]|[\uE000-\uEFFF])*$/;
 /** What may not break from the formula before it: the rest of the word,
  * and closing punctuation. */
-const glueAfter = /^[^\s⺀-鿿豈-﫿　-〿＀-￯]*[，。、；：？！）」』》〉】〕］｝％～]*/;
-/** Closing punctuation alone. */
-const closers = /^[，。、；：？！）」』》〉】〕］｝％～]*/;
+const glueAfter = /^(?:[^\s⺀-鿿豈-﫿　-〿＀-￯]|[\uE000-\uEFFF])*(?:[，。、；：？！）」』》〉】〕］｝％～]|[\uE000-\uEFFF])*/;
+/** Closing punctuation alone. Each of the three takes the marks of links
+ * (markLinks) with what it takes: a link on 图 2 ends in the group of the
+ * formula after it, as 2 does. */
+const closers = /^(?:[，。、；：？！）」』》〉】〕］｝％～]|[\uE000-\uEFFF])*/;
 
 /** renderInline turns a translation into HTML, with <b>…</b> as bold,
- * <i>…</i> as italics and $…$ as KaTeX; everything else is text. WebKit may break a line on either
+ * <i>…</i> as italics, $…$ as KaTeX and the stretches markLinks marked as
+ * links (.tr-link, by their index in data-link); everything else is text. WebKit may break a line on either
  * side of a formula's boxes whatever is next to them, so each formula goes
  * in an unbreakable span with the punctuation and letters it holds on to:
  * （$H_2$）。 never leaves ）。 at the start of a line. */
@@ -473,14 +526,21 @@ export function renderInline(text: string): string {
   }
   let html = "";
   let open: number | undefined;
+  // A link may go on across the pieces, as its words are cut by a bold
+  // span or an unbreakable group: each piece of it is a link of its own.
+  const state: LinkState = {};
   for (const p of out) {
     if (!p.text) continue;
+    const parts = p.math ? [] : linkParts(p.text, state);
+    if (!p.math && !parts.some((t) => t.text)) continue;
     if (p.nobr !== open) {
       if (open !== undefined) html += "</span>";
       if (p.nobr !== undefined) html += `<span class="tr-nobr">`;
       open = p.nobr;
     }
-    let inner = p.math ? tex(p.text) : escapeHTML(p.text);
+    let inner = p.math
+      ? tex(p.text)
+      : parts.map((t) => (t.link === undefined ? escapeHTML(t.text) : `<span class="tr-link" data-link="${t.link}">${escapeHTML(t.text)}</span>`)).join("");
     if (p.italic) inner = `<em>${inner}</em>`;
     html += p.bold ? `<strong>${inner}</strong>` : inner;
   }

@@ -1,5 +1,7 @@
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { atomsOf, breakLines, runsOf, type Metrics } from "./pdfexport";
+import { markLinks, toRect, type PageLink } from "./links";
+import { atomsOf, breakLines, exportPDF, linkRects, runsOf, setBlock, type Metrics } from "./pdfexport";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
 // everything else 0.5.
@@ -9,6 +11,9 @@ const font = (name: string): Metrics & { name: string } => ({
   width: (t) => [...t].reduce((w, ch) => w + (wide.test(ch) ? 1 : 0.5), 0),
   clean: (t) => t,
 });
+// pdf.js's own Liberation Sans, for whole exports: Chinese is dropped, the rest is set.
+const fs = (await import("node:fs" as string)) as { readFileSync(path: URL): Uint8Array };
+const liberation = fs.readFileSync(new URL("../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf", import.meta.url));
 const regular = font("regular");
 const bold = font("bold");
 
@@ -122,5 +127,125 @@ describe("breakLines", () => {
     eachWidth("我们 使用 预训练 的 embeddings ，并且 微调", (ls) => {
       for (const l of ls) expect(l).not.toMatch(/^ | $/);
     });
+  });
+});
+
+describe("links in the text", () => {
+  it("carries a link into the runs and atoms of its words, across a bold span", () => {
+    const text = "见图 <b>2</b> 与 [38]。";
+    const at = (words: string, link: number) => ({ start: text.indexOf(words), end: text.indexOf(words) + words.length, link });
+    const marked = markLinks(text, [at("图 <b>2", 0), at("38", 1)]);
+    expect(runsOf(marked).map((r) => [r.text, !!r.bold, r.link])).toEqual([
+      ["见", false, undefined],
+      ["图 ", false, 0],
+      ["2", true, 0],
+      [" 与 [", false, undefined],
+      ["38", false, 1],
+      ["]。", false, undefined],
+    ]);
+    // The brackets still hold on to the number: no line breaks between them.
+    const atoms = atomsOf(runsOf(marked), regular, bold);
+    expect(atoms.map((a) => [a.text, a.link, !!a.glue]).slice(-4)).toEqual([
+      ["[", undefined, false],
+      ["38", 1, true],
+      ["]", undefined, true],
+      ["。", undefined, true],
+    ]);
+  });
+
+  it("finds a rect for each stretch of a link on a line", () => {
+    const text = "一二三四五六七八图 2 九十";
+    const marked = markLinks(text, [{ start: 8, end: 11, link: 0 }]);
+    // Lines 9.5 wide, inside the room's padding.
+    const box = { id: 0, x: 0, y: 0, w: 10.5, h: 20, size: 1, lines: 2, kind: "text" };
+    const set = setBlock(atomsOf(runsOf(marked), regular, bold), box, { x: 0, y: 0, w: 10.5, h: 20 });
+    // 图 ends the first line; 2 starts the next.
+    expect(set.lines.map((l) => l.atoms.map((a) => a.text).join(""))).toEqual(["一二三四五六七八图", "2 九十"]);
+    expect(linkRects(set, 0.5, 0.5, () => 0).map((r) => [r.link, r.rect])).toEqual([
+      [0, { x: 8.5, y: 0.5, w: 1, h: set.lineH }],
+      [0, { x: 0.5, y: 0.5 + set.lineH, w: 0.5, h: set.lineH }],
+    ]);
+  });
+});
+
+describe("exportPDF links", () => {
+  /** A paper of two pages: a citation in a paragraph of the first goes to
+   * the second, by a named destination; a URL below the paragraph. */
+  async function paper() {
+    const doc = await PDFDocument.create();
+    const [p1, p2] = [doc.addPage([300, 300]), doc.addPage([300, 300])];
+    const ctx = doc.context;
+    const dests = ctx.obj({ Names: [PDFString.of("cite.a"), ctx.obj([p2.ref, PDFName.of("XYZ"), 0, 300, 0])] });
+    doc.catalog.set(PDFName.of("Names"), ctx.obj({ Dests: ctx.register(dests) }));
+    const link = (rect: number[], target: Record<string, unknown>) =>
+      ctx.register(ctx.obj({ Type: "Annot", Subtype: "Link", Rect: rect, Border: [0, 0, 1], C: [0, 1, 0], ...target }));
+    p1.node.set(PDFName.of("Annots"), ctx.obj([
+      link([60, 250, 72, 260], { Dest: PDFString.of("cite.a") }),
+      link([100, 50, 160, 60], { A: { S: "URI", URI: PDFString.of("https://example.org") } }),
+    ]));
+    return doc.save();
+  }
+  const T = [1, 0, 0, -1, 0, 300];
+  const cite: PageLink = { rect: toRect(T, [60, 250, 72, 260]), dest: "cite.a", text: "38", label: "38", pre: "inspired by [", post: "], we find" };
+  const block = { id: 0, page: 1, x: 20, y: 30, w: 260, h: 40, size: 10, lines: 3, kind: "text", text: "" };
+  const links = (page: PDFDocument["getPages"] extends () => (infer P)[] ? P : never) =>
+    (page.node.Annots()?.asArray() ?? []).map((r) => page.doc.context.lookup(r) as PDFDict);
+  const rect = (d: PDFDict) => d.lookup(PDFName.of("Rect"), PDFArray).asArray().map((n) => (n as PDFNumber).asNumber());
+
+  it("moves the links of a translated paragraph onto its words, without a border, and keeps the others", async () => {
+    const out = await exportPDF({
+      original: await paper(),
+      pages: [{ transform: T, width: 300, height: 300, links: [cite] }, { transform: T, width: 300, height: 300, links: [] }],
+      blocks: [block],
+      items: new Map([[0, "inspired by [38], we find"]]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: true,
+    });
+    const doc = await PDFDocument.load(out.translated);
+    const [kept, moved, ...rest] = links(doc.getPages()[0]!);
+    expect(rest).toEqual([]);
+    // The URL below the paragraph stays as it was.
+    expect(rect(kept!)).toEqual([100, 50, 160, 60]);
+    expect(kept!.lookup(PDFName.of("A"), PDFDict).get(PDFName.of("S"))).toBe(PDFName.of("URI"));
+    // The citation goes where it went, from where the translation set 38:
+    // on the first line, after "inspired by [", in a sans serif.
+    expect((moved!.lookup(PDFName.of("Dest")) as PDFString).decodeText()).toBe("cite.a");
+    expect(moved!.lookup(PDFName.of("Border"), PDFArray).asArray().map((n) => (n as PDFNumber).asNumber())).toEqual([0, 0, 0]);
+    expect(moved!.get(PDFName.of("C"))).toBeDefined();
+    const [x1, y1, x2, y2] = rect(moved!) as [number, number, number, number];
+    expect(x1).toBeGreaterThan(20 + 50);
+    expect(x2 - x1).toBeGreaterThan(8);
+    expect(x2 - x1).toBeLessThan(14);
+    expect(300 - y2).toBeGreaterThanOrEqual(30);
+    expect(300 - y1).toBeLessThan(30 + 15);
+
+    // Side by side, each link goes to the page of its own kind: the
+    // original's to the original's second page, the translation's to the
+    // translated one, named destinations and all.
+    const bi = await PDFDocument.load(out.bilingual!);
+    const pages = bi.getPages();
+    expect(pages).toHaveLength(4);
+    const target = (d: PDFDict) => d.lookup(PDFName.of("Dest"), PDFArray).get(0) as PDFRef;
+    const [orig] = links(pages[0]!);
+    const [, tr] = links(pages[1]!);
+    expect(rect(orig!)).toEqual([60, 250, 72, 260]);
+    expect(target(orig!)).toBe(pages[2]!.ref);
+    expect(rect(tr!)).toEqual(rect(moved!));
+    expect(target(tr!)).toBe(pages[3]!.ref);
+  });
+
+  it("takes off the links of what a translation covers, linked in it or not", async () => {
+    const out = await exportPDF({
+      original: await paper(),
+      pages: [{ transform: T, width: 300, height: 300, links: [cite] }, { transform: T, width: 300, height: 300 }],
+      blocks: [block],
+      items: new Map([[0, "a translation without the citation"]]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: false,
+    });
+    const doc = await PDFDocument.load(out.translated);
+    expect(links(doc.getPages()[0]!).map(rect)).toEqual([[100, 50, 160, 60]]);
   });
 });

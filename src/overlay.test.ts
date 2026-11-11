@@ -12,6 +12,7 @@ vi.mock("katex", () => ({
   },
 }));
 const { renderInline } = await import("./overlay");
+const { markLinks } = await import("./links");
 
 describe("renderInline", () => {
   it("keeps a formula with the brackets and stop around it", () => {
@@ -64,5 +65,19 @@ describe("renderInline", () => {
 
   it("leaves text without formulas alone", () => {
     expect(renderInline("没有公式，<b>粗体</b>。")).toBe("没有公式，<strong>粗体</strong>。");
+  });
+
+  it("sets linked words as links, in their bold, and on both sides of a formula's group", () => {
+    const link = (i: number, t: string) => `<span class="tr-link" data-link="${i}">${t}</span>`;
+    const span = (text: string, words: string, link: number) => ({ start: text.indexOf(words), end: text.indexOf(words) + words.length, link });
+    const text = "受 [38] 启发，见<b>附录 D</b>。";
+    expect(renderInline(markLinks(text, [span(text, "38", 0), span(text, "附录 D", 1)]))).toBe(
+      `受 [${link(0, "38")}] 启发，见<strong>${link(1, "附录 D")}</strong>。`,
+    );
+    // The number goes into the formula's unbreakable group, 图 does not.
+    const fig = "见图 2$x$。";
+    expect(renderInline(markLinks(fig, [span(fig, "图 2", 0)]))).toBe(
+      `见${link(0, "图 ")}<span class="tr-nobr">${link(0, "2")}<k>x</k>。</span>`,
+    );
   });
 });

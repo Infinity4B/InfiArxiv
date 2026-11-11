@@ -4,8 +4,16 @@
 // pages with the translated ones.
 import fontkit from "@pdf-lib/fontkit";
 import {
+  PDFArray,
+  PDFDict,
   PDFDocument,
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFRef,
+  PDFString,
   type PDFFont,
+  type PDFObject,
   type PDFPage,
   concatTransformationMatrix,
   degrees,
@@ -16,6 +24,7 @@ import {
 } from "pdf-lib";
 import { fitLeading } from "./fit";
 import { inlineRuns } from "./inline";
+import { linkParts, linksIn, markLinks, matchLinks, toRect, type LinkState, type PageLink, type Rect } from "./links";
 import type { Block } from "./mygo";
 import { leading, pageRooms, type Box, type Room } from "./room";
 
@@ -24,6 +33,8 @@ export interface ExportPage {
   transform: number[];
   width: number;
   height: number;
+  /** The page's links, with the words they lie on (pageLinks). */
+  links?: PageLink[];
 }
 
 export interface ExportInput {
@@ -67,26 +78,165 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     const ctm = mul(invert(vp.transform), [1, 0, 0, -1, 0, vp.height]);
     page.pushOperators(pushGraphicsState(), concatTransformationMatrix(ctm[0]!, ctm[1]!, ctm[2]!, ctm[3]!, ctm[4]!, ctm[5]!));
     const rooms = pageRooms(allByPage.get(pageNo) ?? blocks);
-    for (const b of blocks) drawBlock(page, vp.height, b, rooms.get(b.id)!, inp.items.get(b.id)!, b.kind === "heading" ? bold : regular, bold);
+    const covers: Rect[] = [];
+    const placed: { link: PageLink; rect: Rect }[] = [];
+    for (const b of blocks) {
+      const text = inp.items.get(b.id)!;
+      const links = linksIn(b, vp.links ?? []);
+      const marked = markLinks(text, matchLinks(text, links));
+      const set = drawBlock(page, vp.height, b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold);
+      covers.push(set.cover);
+      for (const l of set.links) placed.push({ link: links[l.link]!, rect: l.rect });
+    }
     page.pushOperators(setCharacterSpacing(0), popGraphicsState());
+    relink(page, vp.transform, covers, placed);
     inp.onProgress?.(++done, byPage.size);
   }
   if (inp.title) doc.setTitle(inp.title);
   const translated = await doc.save();
   if (!inp.bilingual) return { translated };
 
-  // Original page, then its translation.
+  // Original page, then its translation. Internal links go to the page of
+  // their own kind: the original's to an original page, the translation's
+  // to a translated one.
   const out = await PDFDocument.create();
   const orig = await PDFDocument.load(inp.original, { ignoreEncryption: true, updateMetadata: false });
   const tr = await PDFDocument.load(translated, { updateMetadata: false });
+  pinDests(orig);
+  pinDests(tr);
   const idx = orig.getPageIndices();
   const [a, b] = [await out.copyPages(orig, idx), await out.copyPages(tr, idx)];
   idx.forEach((i) => {
     out.addPage(a[i]!);
     out.addPage(b[i]!);
   });
+  const outPages = out.getPages();
+  outPages.forEach((p, k) => unpinDests(p, (j) => outPages[2 * j + (k % 2)]?.ref));
   if (inp.title) out.setTitle(inp.title);
   return { translated, bilingual: await out.save() };
+}
+
+// ------------------------------------------------------------- links
+
+const LINK = PDFName.of("Link");
+const N = {
+  Subtype: PDFName.of("Subtype"), Rect: PDFName.of("Rect"), Border: PDFName.of("Border"), BS: PDFName.of("BS"),
+  AP: PDFName.of("AP"), QuadPoints: PDFName.of("QuadPoints"), StructParent: PDFName.of("StructParent"), NM: PDFName.of("NM"),
+  Dest: PDFName.of("Dest"), A: PDFName.of("A"), S: PDFName.of("S"), D: PDFName.of("D"), GoTo: PDFName.of("GoTo"),
+  Names: PDFName.of("Names"), Dests: PDFName.of("Dests"), Kids: PDFName.of("Kids"),
+};
+
+/** linkAnnots returns a page's link annotations, by their place in its
+ * Annots, with their rects in top-left page units. */
+function linkAnnots(page: PDFPage, t: number[]): { i: number; dict: PDFDict; rect: Rect }[] {
+  const annots = page.node.Annots();
+  const out: { i: number; dict: PDFDict; rect: Rect }[] = [];
+  for (let i = 0; i < (annots?.size() ?? 0); i++) {
+    const dict = annots!.lookup(i);
+    if (!(dict instanceof PDFDict) || dict.get(N.Subtype) !== LINK) continue;
+    const r = dict.lookup(N.Rect);
+    if (!(r instanceof PDFArray) || r.size() !== 4) continue;
+    const nums = r.asArray().map((n) => (n instanceof PDFNumber ? n.asNumber() : NaN));
+    if (nums.some(isNaN)) continue;
+    out.push({ i, dict, rect: toRect(t, nums) });
+  }
+  return out;
+}
+
+const centreIn = (r: Rect, c: Rect) => {
+  const x = r.x + r.w / 2;
+  const y = r.y + r.h / 2;
+  return x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h;
+};
+const same = (a: Rect, b: Rect) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.w - b.w) + Math.abs(a.h - b.h) < 0.05;
+
+/** relink takes the links off what the translations cover, whose words
+ * are gone, and puts each link that goes on words of a translation there:
+ * a copy of the original link, to the same place, without a border. */
+function relink(page: PDFPage, t: number[], covers: Rect[], placed: { link: PageLink; rect: Rect }[]) {
+  const annots = page.node.Annots();
+  if (!annots) return;
+  const ctx = page.doc.context;
+  const links = linkAnnots(page, t);
+  const copies = placed.flatMap(({ link, rect }) => {
+    const orig = links.find((l) => same(l.rect, link.rect));
+    if (!orig) return [];
+    const d = orig.dict.clone(ctx);
+    const inv = invert(t);
+    const [x1, y1] = [inv[0]! * rect.x + inv[2]! * rect.y + inv[4]!, inv[1]! * rect.x + inv[3]! * rect.y + inv[5]!];
+    const [x2, y2] = [inv[0]! * (rect.x + rect.w) + inv[2]! * (rect.y + rect.h) + inv[4]!, inv[1]! * (rect.x + rect.w) + inv[3]! * (rect.y + rect.h) + inv[5]!];
+    d.set(N.Rect, ctx.obj([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)].map((v) => Math.round(v * 1000) / 1000)));
+    d.set(N.Border, ctx.obj([0, 0, 0]));
+    for (const k of [N.BS, N.AP, N.QuadPoints, N.StructParent, N.NM]) d.delete(k);
+    return [ctx.register(d)];
+  });
+  for (const l of [...links].reverse()) if (covers.some((c) => centreIn(l.rect, c))) annots.remove(l.i);
+  for (const ref of copies) annots.push(ref);
+}
+
+/** destsOf reads a document's named destinations: the name tree in its
+ * Names, and the older Dests dictionary. */
+function destsOf(doc: PDFDocument): Map<string, PDFObject> {
+  const out = new Map<string, PDFObject>();
+  const walk = (node: PDFDict | undefined, depth = 0) => {
+    if (!node || depth > 32) return;
+    const names = node.lookupMaybe(N.Names, PDFArray);
+    for (let i = 0; names && i + 1 < names.size(); i += 2) {
+      const key = names.lookup(i);
+      if (key instanceof PDFString || key instanceof PDFHexString) out.set(key.decodeText(), names.get(i + 1));
+    }
+    const kids = node.lookupMaybe(N.Kids, PDFArray);
+    for (let i = 0; kids && i < kids.size(); i++) walk(kids.lookupMaybe(i, PDFDict), depth + 1);
+  };
+  walk(doc.catalog.lookupMaybe(N.Names, PDFDict)?.lookupMaybe(N.Dests, PDFDict));
+  const old = doc.catalog.lookupMaybe(N.Dests, PDFDict);
+  for (const [k, v] of old?.entries() ?? []) if (!out.has(k.decodeText())) out.set(k.decodeText(), v);
+  return out;
+}
+
+/** pinDests makes the internal links of a document go to its pages by
+ * their index, for unpinDests to turn into the pages of another document
+ * they are copied into, which has neither the document's pages nor its
+ * names. */
+function pinDests(doc: PDFDocument) {
+  const ctx = doc.context;
+  const index = new Map<PDFRef, number>(doc.getPages().map((p, i) => [p.ref, i]));
+  let names: Map<string, PDFObject> | undefined;
+  const explicit = (d: PDFObject | undefined): PDFArray | undefined => {
+    if (d instanceof PDFRef) d = ctx.lookup(d);
+    if (d instanceof PDFName || d instanceof PDFString || d instanceof PDFHexString) {
+      names ??= destsOf(doc);
+      d = names.get(d.decodeText());
+      if (d instanceof PDFRef) d = ctx.lookup(d);
+    }
+    if (d instanceof PDFDict) d = d.lookup(N.D);
+    return d instanceof PDFArray ? d : undefined;
+  };
+  for (const page of doc.getPages()) {
+    for (const { dict } of linkAnnots(page, [1, 0, 0, 1, 0, 0])) {
+      const action = dict.lookupMaybe(N.A, PDFDict);
+      const goTo = action?.get(N.S) === N.GoTo;
+      const dest = explicit(dict.get(N.Dest) ?? (goTo ? action!.get(N.D) : undefined));
+      const target = dest?.get(0);
+      const i = target instanceof PDFRef ? index.get(target) : undefined;
+      if (!dest || i === undefined) continue;
+      dict.set(N.Dest, ctx.obj([i, ...dest.asArray().slice(1)]));
+      if (goTo) dict.delete(N.A);
+    }
+  }
+}
+
+/** unpinDests turns the page indices pinDests left in a page's links into
+ * pages, by pageAt. */
+function unpinDests(page: PDFPage, pageAt: (i: number) => PDFRef | undefined) {
+  for (const { dict } of linkAnnots(page, [1, 0, 0, 1, 0, 0])) {
+    const dest = dict.lookupMaybe(N.Dest, PDFArray);
+    const i = dest?.get(0);
+    if (!(i instanceof PDFNumber)) continue;
+    const ref = pageAt(i.asNumber());
+    if (ref) dest!.set(0, ref);
+    else dict.delete(N.Dest);
+  }
 }
 
 /** isolate wraps the page's own content in q … Q, so that what it leaves in
@@ -187,6 +337,8 @@ interface Run {
   bold?: boolean;
   /** Set in italics (<i>…</i>). */
   italic?: boolean;
+  /** In the link of this index (markLinks). */
+  link?: number;
 }
 
 const greek: Record<string, string> = {
@@ -280,23 +432,28 @@ export function latex(src: string): Run[] {
 }
 
 /** runsOf splits a translation into text and inline math, in bold where
- * it marks <b>…</b> and in italics where it marks <i>…</i>. */
+ * it marks <b>…</b>, in italics where it marks <i>…</i>, and in a link
+ * where markLinks marked one. */
 export function runsOf(text: string): Run[] {
   const out: Run[] = [];
   const re = /\$([^$\n]{1,400}?)\$/g;
+  const state: LinkState = {};
   const add = (r: Run) => {
     const prev = out[out.length - 1];
-    if (prev && prev.script === r.script && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic) prev.text += r.text;
+    if (prev && prev.script === r.script && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic && prev.link === r.link) prev.text += r.text;
     else out.push({ ...r });
+  };
+  const words = (t: string, bold: boolean, italic: boolean) => {
+    for (const p of linkParts(t, state)) add({ text: p.text, script: 0, bold, italic, ...(p.link !== undefined ? { link: p.link } : {}) });
   };
   for (const { text: part, bold, italic } of inlineRuns(text)) {
     let last = 0;
     for (let m = re.exec(part); m; m = re.exec(part)) {
-      add({ text: part.slice(last, m.index), script: 0, bold, italic });
+      words(part.slice(last, m.index), bold, italic);
       for (const r of latex(m[1]!)) add({ ...r, bold, italic });
       last = m.index + m[0].length;
     }
-    add({ text: part.slice(last), script: 0, bold, italic });
+    words(part.slice(last), bold, italic);
   }
   return out.filter((r) => r.text);
 }
@@ -319,6 +476,8 @@ export interface Atom<F extends Metrics = Face> {
   italic?: boolean;
   /** Width at size 1. */
   w: number;
+  /** In the link of this index (markLinks). */
+  link?: number;
   /** No line may break before this atom: it is closing punctuation, follows
    * opening punctuation, or goes on a word across a change of script or
    * face (H, then the subscript 2). */
@@ -341,7 +500,7 @@ export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F): Atom<
     const text = f.clean(r.text.replace(/\s+/g, " "));
     for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
       const t = m[0];
-      atoms.push({ text: t, script: r.script, face: f, space: t.startsWith(" "), italic: !!r.italic, w: f.width(t) * scale(r.script) });
+      atoms.push({ text: t, script: r.script, face: f, space: t.startsWith(" "), italic: !!r.italic, w: f.width(t) * scale(r.script), ...(r.link !== undefined ? { link: r.link } : {}) });
     }
   }
   let prev = -1; // the last atom that is not a space
@@ -435,24 +594,51 @@ export function setBlock<F extends Metrics>(atoms: Atom<F>[], b: Box, room: Room
   return { ...layout(scale, tight), over };
 }
 
+/** linkRects finds where the links of set lines are: a rect for each
+ * stretch of a link on a line, from the top of the line to its bottom, in
+ * top-left page units. x0 is where the lines start, tc the spacing added
+ * after each character of a line (see drawBlock). */
+export function linkRects<F extends Metrics>(set: SetBlock<F>, x0: number, y0: number, tc: (line: number) => number): { link: number; rect: Rect }[] {
+  const out: { link: number; rect: Rect }[] = [];
+  set.lines.forEach((line, n) => {
+    const c = tc(n);
+    let x = x0;
+    let prev: number | undefined;
+    for (const a of line.atoms) {
+      const len = [...a.text].length;
+      const w = a.w + c * Math.max(0, len - 1);
+      const last = out[out.length - 1];
+      if (a.link !== undefined && a.link === prev && last) last.rect.w = x + w - last.rect.x;
+      else if (a.link !== undefined) out.push({ link: a.link, rect: { x, y: y0 + n * set.lineH, w, h: set.lineH } });
+      prev = a.link;
+      x += a.w + c * len;
+    }
+  });
+  return out;
+}
+
 /** drawBlock sets a block's translation in face, its bold spans in bold,
- * its italic ones slanted, in its room. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: string, face: Face, bold: Face) {
+ * its italic ones slanted, in its room, and tells what it covers and where
+ * the links marked in it are. */
+function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: string, face: Face, bold: Face): { cover: Rect; links: { link: number; rect: Rect }[] } {
   const heading = b.kind === "heading";
   const maxW = Math.max(1, room.w - 2 * PAD);
-  const { size, lines, lineH, h, over } = setBlock(atomsOf(runsOf(text), face, bold), b, room);
+  const set = setBlock(atomsOf(runsOf(text), face, bold), b, room);
+  const { size, lines, lineH, h, over } = set;
   // Cover the original paragraph and what the translation takes past it:
   // no more of its room than it needs, which may hold what is not a block,
   // and what overflowing text takes below that.
   const boxH = Math.max(b.h, over ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
   const boxW = Math.max(b.w, Math.min(room.w, Math.max(0, ...lines.map((l) => l.w)) + 2 * PAD));
   page.drawRectangle({ x: b.x, y: pageH - b.y - boxH, width: boxW, height: boxH, color: rgb(1, 1, 1) });
-  lines.forEach((line, n) => {
-    const last = n === lines.length - 1;
-    // Justify full lines of prose by spacing their characters.
+  // Justify full lines of prose by spacing their characters.
+  const spacing = lines.map((line, n) => {
     const chars = line.atoms.reduce((k, a) => k + [...a.text].length, 0);
     const extra = maxW - line.w;
-    const tc = !heading && !last && chars > 1 && extra > 0 && extra < size * 3 ? extra / (chars - 1) : 0;
+    return !heading && n < lines.length - 1 && chars > 1 && extra > 0 && extra < size * 3 ? extra / (chars - 1) : 0;
+  });
+  lines.forEach((line, n) => {
+    const tc = spacing[n]!;
     const base = pageH - (b.y + PAD + n * lineH + (lineH - size) / 2 + size * 0.86);
     let x = b.x + PAD;
     page.pushOperators(setCharacterSpacing(tc));
@@ -474,6 +660,7 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: str
       x += w + tc * [...s].length;
     }
   });
+  return { cover: { x: b.x, y: b.y, w: boxW, h: boxH }, links: linkRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!) };
 }
 
 /** toBase64 encodes bytes for the Go bridge, which takes []byte as base64. */

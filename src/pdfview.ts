@@ -4,7 +4,10 @@ import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { EventBus, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import "pdfjs-dist/web/pdf_viewer.css";
+import type { PageLink } from "./links";
 import { LibraryService } from "./mygo";
+import type { Links } from "./overlay";
+import { pageLinks } from "./pagetext";
 import { h } from "./ui";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -45,6 +48,8 @@ export class PdfView {
   private settlePages = () => {};
   /** Counts setViewState calls, so that only the latest one scrolls. */
   private stateSeq = 0;
+  /** The links of the open document's pages, as they are read. */
+  private linkCache = new Map<number, Promise<PageLink[]>>();
   onPage: ((page: number, total: number) => void) | null = null;
   onScale: ((scale: number) => void) | null = null;
   /** Called when pdf.js has drawn a page (again), e.g. to add a layer. */
@@ -133,6 +138,7 @@ export class PdfView {
     });
     const doc = await this.loadingTask.promise;
     this.doc = doc;
+    this.linkCache.clear();
     this.pagesReady = new Promise((resolve) => (this.settlePages = resolve));
     this.viewer.setDocument(doc);
     this.linkService.setDocument(doc);
@@ -156,7 +162,27 @@ export class PdfView {
       this.linkService.setDocument(null);
       this.doc = null;
     }
+    this.linkCache.clear();
   }
+
+  /** The links of the open document, for a translation over it: read once
+   * a page, and followed as pdf.js follows its own. */
+  readonly links: Links = {
+    of: (n) => {
+      const doc = this.doc;
+      if (!doc || n < 1 || n > doc.numPages) return Promise.resolve([]);
+      let p = this.linkCache.get(n);
+      if (!p) {
+        p = doc.getPage(n).then(pageLinks).catch(() => []);
+        this.linkCache.set(n, p);
+      }
+      return p;
+    },
+    follow: (l) => {
+      if (l.url) void LibraryService.openExternal(l.url);
+      else if (l.dest && this.doc) this.linkService.goToDestination(l.dest as string | unknown[]).catch(() => {});
+    },
+  };
 
   get document() {
     return this.doc;
