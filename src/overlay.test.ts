@@ -94,6 +94,25 @@ describe("renderInline", () => {
     );
   });
 
+  it("underlines in <u>, inside bold and around italics, and across a formula's glue", () => {
+    expect(renderInline("<i><u>小缓存的稀疏性</u></i>：我们")).toBe(`<u><em>小缓存的稀疏性</em></u>：我们`);
+    expect(renderInline("<b><u>都有</u>粗</b>")).toBe(`<strong><u>都有</u></strong><strong>粗</strong>`);
+    // The glue keeps the underline of what it takes, on both sides.
+    expect(renderInline("<u>称为重击者（$H_2$）</u>。")).toBe(
+      `<u>称为重击者</u><span class="tr-nobr"><u>（</u><u><k>H_2</k></u><u>）</u>。</span>`,
+    );
+    expect(renderInline("水是 <u>H</u>$_2$O，对吧")).toBe(`水是 <span class="tr-nobr"><u>H</u><k>_2</k>O，</span>对吧`);
+  });
+
+  it("keeps a link's box inside an underline", () => {
+    const at = (text: string, words: string, link: number) => ({ start: text.indexOf(words), end: text.indexOf(words) + words.length, link });
+    const pl: PageLink = { rect: { x: 0, y: 0, w: 1, h: 1 }, text: "", label: "", pre: "", post: "", box: { color: [0, 255, 0], width: 1, style: "solid" } };
+    const text = "<u>见附录 D 的证明</u>。";
+    expect(renderInline(markLinks(text, [at(text, "附录 D", 0)]), [pl])).toBe(
+      `<u>见<span class="tr-link boxed solid" data-link="0" style="--link-color: rgb(0 255 0); --link-width: 1px">附录 D</span> 的证明</u>。`,
+    );
+  });
+
   it("links a footnote's mark, a formula, and nothing else of its group", () => {
     const text = "组合问题$^{1}$。此外 $x$";
     const at = text.indexOf("$^{1}$");

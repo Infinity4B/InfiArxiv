@@ -95,7 +95,7 @@ export function toRect(t: number[], r: number[]): Rect {
 
 /** Widths, in ems, of what fonts without widths are guessed to have:
  * about Times'. */
-const guess = (ch: string) =>
+export const guess = (ch: string) =>
   /[0-9]/.test(ch) ? 0.5 : /[a-z]/.test(ch) ? (/[ilj]/.test(ch) ? 0.28 : /[mw]/.test(ch) ? 0.75 : 0.47)
     : /[A-Z]/.test(ch) ? (/[IJ]/.test(ch) ? 0.36 : /[MW]/.test(ch) ? 0.9 : 0.68)
     : /[.,:;'!|]/.test(ch) ? 0.27 : /[()[\]\-/]/.test(ch) ? 0.33 : ch.codePointAt(0)! > 0x2e80 ? 1 : 0.5;
@@ -303,7 +303,7 @@ export interface LinkSpan {
 }
 
 const MATH = /\$[^$\n]{1,400}?\$/g;
-const TAG = /<\/?[bi]>/g;
+const TAG = /<\/?[biu]>/g;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Nothing of a label may go on after it: 2 is not 21, nor 2.1. */
 const END = String.raw`(?![A-Za-z0-9]|\.[A-Za-z0-9])`;

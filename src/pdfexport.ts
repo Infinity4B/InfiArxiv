@@ -403,6 +403,8 @@ interface Run {
   bold?: boolean;
   /** Set in italics (<i>…</i>). */
   italic?: boolean;
+  /** Underlined (<u>…</u>). */
+  underline?: boolean;
   /** In the link of this index (markLinks). */
   link?: number;
 }
@@ -657,32 +659,36 @@ export function latex(src: string): Run[] {
 }
 
 /** runsOf splits a translation into text and inline math, in bold where
- * it marks <b>…</b>, in italics where it marks <i>…</i>, and in a link
- * where markLinks marked one. */
+ * it marks <b>…</b>, in italics where it marks <i>…</i>, underlined where
+ * it marks <u>…</u>, and in a link where markLinks marked one. */
 export function runsOf(text: string): Run[] {
   const out: Run[] = [];
   const re = /\$([^$\n]{1,400}?)\$/g;
   const state: LinkState = {};
   const add = (r: Run) => {
     const prev = out[out.length - 1];
-    if (prev && prev.script === r.script && prev.inner === r.inner && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic && prev.link === r.link) prev.text += r.text;
+    if (
+      prev && prev.script === r.script && prev.inner === r.inner && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic &&
+      !!prev.underline === !!r.underline && prev.link === r.link
+    ) prev.text += r.text;
     else out.push({ ...r });
   };
-  const words = (t: string, bold: boolean, italic: boolean) => {
-    for (const p of linkParts(t, state)) add({ text: p.text, script: 0, bold, italic, ...(p.link !== undefined ? { link: p.link } : {}) });
-  };
-  for (const { text: part, bold, italic } of inlineRuns(text)) {
+  for (const { text: part, bold, italic, underline } of inlineRuns(text)) {
+    const under = underline ? { underline } : {};
+    const words = (t: string) => {
+      for (const p of linkParts(t, state)) add({ text: p.text, script: 0, bold, italic, ...under, ...(p.link !== undefined ? { link: p.link } : {}) });
+    };
     let last = 0;
     for (let m = re.exec(part); m; m = re.exec(part)) {
-      words(part.slice(last, m.index), bold, italic);
+      words(part.slice(last, m.index));
       // A formula is in the link it starts in; the marks in it move on
       // where the next words are.
       const link = state.link !== undefined ? { link: state.link } : {};
       linkParts(m[1]!, state);
-      for (const r of latex(m[1]!.replace(linkMarks, ""))) add({ ...r, bold: bold || !!r.bold, italic, ...link });
+      for (const r of latex(m[1]!.replace(linkMarks, ""))) add({ ...r, bold: bold || !!r.bold, italic, ...under, ...link });
       last = m.index + m[0].length;
     }
-    words(part.slice(last), bold, italic);
+    words(part.slice(last));
   }
   return out.filter((r) => r.text);
 }
@@ -705,6 +711,8 @@ export interface Atom<F extends Metrics = Face> {
   space: boolean;
   /** Set slanted, as italics. */
   italic?: boolean;
+  /** Underlined. */
+  underline?: boolean;
   /** Width at size 1. */
   w: number;
   /** In the link of this index (markLinks). */
@@ -725,7 +733,8 @@ const scale = (s: Script, inner?: Script) => (s === 0 ? 1 : inner ? 0.55 : 0.7);
 const rise = (s: Script, inner?: Script) => (s === 1 ? 0.36 : s === -1 ? -0.14 : 0) + (inner === 1 ? 0.22 : inner === -1 ? -0.1 : 0);
 
 /** atomsOf breaks runs into what a line may break between, in face, or
- * in bold for bold runs, and slanted for italic ones. What their font has
+ * in bold for bold runs, slanted for italic ones and underlined for
+ * underlined ones. What their font has
  * no glyph for is set in symbols, when it has the glyph: each atom is in
  * the face that draws it, which measures it. It keeps the Chinese rules
  * for line breaks, no closing punctuation at the start of a line and no
@@ -740,6 +749,7 @@ export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F, symbol
         const t = m[0];
         atoms.push({
           text: t, script: r.script, ...(r.inner ? { inner: r.inner } : {}), face: f, space: t.startsWith(" "), italic: !!r.italic,
+          ...(r.underline ? { underline: true } : {}),
           w: f.width(t) * scale(r.script, r.inner), ...(r.link !== undefined ? { link: r.link } : {}),
         });
       }
@@ -808,6 +818,14 @@ const MIN_SCALE = 0.5;
  * sheared, as WebKit does in the translation view. */
 const SLANT = degrees(12);
 const ink = rgb(0.08, 0.08, 0.08);
+/** Where a line's baseline is, below its top, in ems of the text, in the
+ * line's height: lineH, at size. */
+const baseline = (lineH: number, size: number) => (lineH - size) / 2 + size * 0.86;
+/** An underline's centre below the baseline, and its thickness, in ems:
+ * as LaTeX sets them (\underline, ulem), about 0.2em down and 0.04em
+ * thick; and as the reader does (.tr-block u). */
+const UNDER_OFFSET = 0.2;
+const UNDER_WIDTH = 0.05;
 
 export interface SetBlock<F extends Metrics = Face> {
   size: number;
@@ -859,9 +877,35 @@ export function linkRects<F extends Metrics>(set: SetBlock<F>, x0: number, y0: n
   return out;
 }
 
+/** underlineRects finds where the underlines of set lines go: a thin rect
+ * for each stretch of underlined atoms on a line, from the start of its
+ * first glyph to the end of its last, under the baseline (UNDER_OFFSET,
+ * UNDER_WIDTH), in top-left page units. A space at a stretch's edge is
+ * left out. x0, y0 and tc are as linkRects takes them. */
+export function underlineRects<F extends Metrics>(set: SetBlock<F>, x0: number, y0: number, tc: (line: number) => number): Rect[] {
+  const out: Rect[] = [];
+  const { size, lineH } = set;
+  set.lines.forEach((line, n) => {
+    const c = tc(n);
+    const y = y0 + n * lineH + baseline(lineH, size) + (UNDER_OFFSET - UNDER_WIDTH / 2) * size;
+    let x = x0;
+    let cur: Rect | undefined;
+    for (const a of line.atoms) {
+      const len = [...a.text].length;
+      if (a.underline && !a.space) {
+        const end = x + a.w + c * Math.max(0, len - 1);
+        if (cur) cur.w = end - cur.x;
+        else out.push((cur = { x, y, w: end - x, h: UNDER_WIDTH * size }));
+      } else if (!a.underline) cur = undefined;
+      x += a.w + c * len;
+    }
+  });
+  return out;
+}
+
 /** drawBlock sets a block's translation in face, its bold spans in bold,
- * its italic ones slanted, in its room, and tells what it covers and where
- * the links marked in it are. */
+ * its italic ones slanted and its underlined ones underlined, in its
+ * room, and tells what it covers and where the links marked in it are. */
 function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face): { cover: Rect; links: { link: number; rect: Rect }[] } {
   const heading = b.kind === "heading";
   const maxW = Math.max(1, room.w - 2 * PAD);
@@ -881,7 +925,7 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: str
   });
   lines.forEach((line, n) => {
     const tc = spacing[n]!;
-    const base = pageH - (b.y + PAD + n * lineH + (lineH - size) / 2 + size * 0.86);
+    const base = pageH - (b.y + PAD + n * lineH + baseline(lineH, size));
     let x = b.x + PAD;
     page.pushOperators(setCharacterSpacing(tc));
     // Atoms of one script, face and slant go out as one string.
@@ -903,6 +947,9 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: str
       x += w + tc * [...s].length;
     }
   });
+  for (const u of underlineRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!)) {
+    page.drawRectangle({ x: u.x, y: pageH - u.y - u.h, width: u.w, height: u.h, color: ink });
+  }
   return { cover: { x: b.x, y: b.y, w: boxW, h: boxH }, links: linkRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!) };
 }
 

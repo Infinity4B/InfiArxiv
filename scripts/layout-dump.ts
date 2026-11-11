@@ -1,7 +1,8 @@
 // Prints the paragraphs found in a PDF for translation:
-//   node scripts/layout-dump.ts paper.pdf [--json out.json] [--bold] [--italic] [--scripts]
-// --bold, --italic and --scripts print only the blocks with bold spans,
-// italic spans, or sub- and superscripts ($_{…}$, $^{…}$), in full.
+//   node scripts/layout-dump.ts paper.pdf [--json out.json] [--bold] [--italic] [--underline] [--scripts]
+// --bold, --italic, --underline and --scripts print only the blocks with
+// bold, italic or underlined spans, or sub- and superscripts ($_{…}$,
+// $^{…}$), in full.
 import { readFileSync, writeFileSync } from "node:fs";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { analyze, type PageText } from "../src/layout.ts";
@@ -14,7 +15,7 @@ for (let i = 1; i <= doc.numPages; i++) pages.push(await pageText((await doc.get
 const layout = analyze(pages);
 const j = process.argv.indexOf("--json");
 if (j > 0) writeFileSync(process.argv[j + 1]!, JSON.stringify(layout));
-const marks = { "--bold": "<b>", "--italic": "<i>", "--scripts": /\$[_^]\{/ } as const;
+const marks = { "--bold": "<b>", "--italic": "<i>", "--underline": "<u>", "--scripts": /\$[_^]\{/ } as const;
 const only = Object.entries(marks).filter(([flag]) => process.argv.includes(flag)).map(([, m]) => m);
 const has = (text: string, m: string | RegExp) => (typeof m === "string" ? text.includes(m) : m.test(text));
 for (const b of layout.blocks) {
@@ -27,5 +28,6 @@ const links = layout.blocks.filter((b) => b.next !== undefined).length;
 const count = (m: string | RegExp) => layout.blocks.filter((b) => has(b.text, m)).length;
 console.error(
   `${layout.blocks.length} blocks, ${chars} chars, ${doc.numPages} pages, ${links} continued, ` +
-    `${count(marks["--bold"])} with bold, ${count(marks["--italic"])} with italics, ${count(marks["--scripts"])} with scripts`,
+    `${count(marks["--bold"])} with bold, ${count(marks["--italic"])} with italics, ${count(marks["--underline"])} with underlines, ` +
+    `${count(marks["--scripts"])} with scripts`,
 );

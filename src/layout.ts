@@ -2,9 +2,10 @@
 // items pdf.js finds on each page (strings with a position and a font), the
 // paragraphs, headings and captions of the paper, with their boxes, in
 // reading order. Pure functions, so they run in Node for tests.
+import { guess } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 9;
+export const LAYOUT_VERSION = 10;
 
 export interface TextItem {
   str: string;
@@ -28,12 +29,26 @@ export interface PageText {
   /** The fonts by fontName: their real names ("ABCDEF+NimbusRomNo9L-Medi"),
    * and whether pdf.js knows them to be bold or italic. */
   fonts?: Record<string, FontInfo>;
+  /** The thin horizontal rules the page draws (rulesOf in pagetext.ts),
+   * which may underline its text. */
+  rules?: Rule[];
+}
+
+/** A rule drawn on a page, its bounds in top-left page units. */
+export interface Rule {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
 }
 
 export interface FontInfo {
   name?: string;
   bold?: boolean;
   italic?: boolean;
+  /** The widths of a simple font's glyphs, in thousandths of an em, by
+   * character code (pdf.js's font.widths). */
+  widths?: Record<number, number>;
 }
 
 export interface Block {
@@ -47,9 +62,10 @@ export interface Block {
   lines: number;
   kind: "text" | "heading" | "caption" | "reference";
   /** The block's text, with the spans set in bold within it, if any, marked
-   * <b>…</b>, those in italics <i>…</i>, and its sub- and superscripts
-   * written as inline math, $_{…}$ and $^{…}$ (never in a heading, which is
-   * bold as a whole). Nothing else in it is markup: a "<" is a "<". */
+   * <b>…</b>, those in italics <i>…</i>, the underlined ones <u>…</u>, and
+   * its sub- and superscripts written as inline math, $_{…}$ and $^{…}$
+   * (never in a heading, which is bold as a whole). Nothing else in it is
+   * markup: a "<" is a "<". */
   text: string;
   /** The block the paragraph goes on in, when a column or page break, or
    * a table or figure set beside it, broke it off. */
@@ -75,6 +91,8 @@ interface Run {
   italic: boolean;
   /** Set in a font of mathematics (CMMI, CMSY, …). */
   math: boolean;
+  /** Whether each UTF-16 code unit of str is underlined (underline). */
+  under?: boolean[];
 }
 
 interface Line {
@@ -92,6 +110,8 @@ interface Line {
   fonts: string[];
   /** Whether each code unit is a superscript (1) or subscript (-1). */
   scripts: Script[];
+  /** Whether each code unit is underlined. */
+  under: boolean[];
 }
 
 interface RawBlock {
@@ -111,7 +131,7 @@ interface RawBlock {
   heading: boolean;
 }
 
-function mul(m: number[], n: number[]): number[] {
+export function mul(m: number[], n: number[]): number[] {
   return [
     m[0]! * n[0]! + m[2]! * n[1]!,
     m[1]! * n[0]! + m[3]! * n[1]!,
@@ -210,7 +230,7 @@ function vOverlap(a: { top: number; bottom: number }, b: { top: number; bottom: 
 }
 
 function newLine(r: Run): Line {
-  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "", fonts: [], scripts: [] };
+  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "", fonts: [], scripts: [], under: [] };
 }
 
 function addRun(l: Line, r: Run) {
@@ -251,7 +271,7 @@ function finishLine(l: Line) {
   if (main.length) l.base = median(main.map((r) => r.base));
   const scripts = scriptsOf(l);
   const accents = accentsOf(l);
-  const text: Styled = { text: "", fonts: [], scripts: [] };
+  const text: Styled = { text: "", fonts: [], scripts: [], under: [] };
   let prev: Run | null = null;
   l.runs.forEach((r, i) => {
     if (accents.has(r)) return;
@@ -261,14 +281,15 @@ function finishLine(l: Line) {
       const gap = r.x0 - prev.x1;
       if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text.text) && !/^\s/.test(r.str)) append(text, " ", "");
     }
-    append(text, r.str, r.font, scripts[i]);
-    for (const [a, on] of accents) if (on === r) append(text, ACCENTS[a.str.trim()] ?? "", r.font, scripts[i]);
+    append(text, r.str, r.font, scripts[i], r.under);
+    for (const [a, on] of accents) if (on === r) append(text, ACCENTS[a.str.trim()] ?? "", r.font, scripts[i], !!r.under?.[r.str.length - 1]);
     prev = r;
   });
   const t = squeeze(text);
   l.text = t.text;
   l.fonts = t.fonts;
   l.scripts = t.scripts;
+  l.under = t.under;
 }
 
 /** The combining marks of the accents accentsOf finds, by the character
@@ -409,8 +430,126 @@ export function linesOf(p: PageText): Line[] {
       }
     }
   }
+  underline(lines, p.rules ?? [], p.fonts ?? {});
   for (const l of lines) finishLine(l);
   return lines.filter((l) => l.text !== "");
+}
+
+/** The deepest an underline sits: its top edge below the baseline, in ems
+ * of the text. ulem's is about 0.18em down, \underline's under the
+ * descenders, about 0.3em. */
+const UNDER_DEPTH = 0.34;
+/** The thickest an underline is, in ems (ulem's and \underline's: 0.04). */
+const UNDER_THICK = 0.12;
+
+/** underline marks the characters of a page's lines (Run.under) that rules
+ * underline. A rule underlines a line's text when it is thin for the text
+ * (UNDER_THICK), just below its baseline (UNDER_DEPTH), and starts and
+ * ends where the line's text on that baseline, at the line's size, does,
+ * or within it: not a separator or the footnote rule, much wider than any
+ * text above them, nor a figure's line, with none. (A line's words are at
+ * most 1.2em apart, linesOf has it, so such a rule is under text for most
+ * of its width.) Nor is a rule that lies over text right under it that is
+ * about as wide (\overline, a fraction's bar over its denominator), or one
+ * of a table's: another rule as wide, from as far left, is drawn above or
+ * below it (booktabs' \toprule under a caption, and its \midrule and
+ * \bottomrule). Of the line's runs, the characters most of whose width is
+ * over the rule are underlined, their edges as charEdges places them. */
+function underline(lines: Line[], rules: Rule[], fonts: Record<string, FontInfo>) {
+  if (!rules.length) return;
+  const all = lines.flatMap((l) => l.runs.filter((r) => r.str.trim()));
+  const across = (r: { x0: number; x1: number }, u: Rule) => Math.min(r.x1, u.x1) - Math.max(r.x0, u.x0);
+  for (const u of rules) {
+    const w = u.x1 - u.x0;
+    // The line it is under, the nearest.
+    let best: { runs: Run[]; on: Run[]; s: number; d: number } | undefined;
+    for (const l of lines) {
+      const s = l.size;
+      const d = u.y0 - l.base;
+      if (u.y1 - u.y0 > UNDER_THICK * s || d < -0.02 * s || d > UNDER_DEPTH * s || w < 0.3 * s || (best && d >= best.d)) continue;
+      if (l.x1 < u.x0 - s || l.x0 > u.x1 + s) continue;
+      const on = l.runs.filter((r) => r.str.trim() && r.size >= 0.8 * s && Math.abs(r.base - l.base) <= 0.12 * s);
+      const hit = on.filter((r) => across(r, u) > -0.3 * s);
+      // pdf.js may give a word as a little narrower than it is drawn.
+      if (!hit.length || u.x0 < Math.min(...hit.map((r) => r.x0)) - 0.5 * s || u.x1 > Math.max(...hit.map((r) => r.x1)) + 0.5 * s) continue;
+      best = { runs: on.filter((r) => across(r, u) > 0), on, s, d };
+    }
+    if (!best) continue;
+    // A table's: another rule just as wide, and from as far left, and this
+    // one is long, or does not go from the start of a word to the end of
+    // one. (The same word underlined, ulem's way, word by word and a hyphen
+    // on its own, may well be on another line of a column at the same
+    // place.)
+    const twin = w >= 1.5 * best.s && rules.some((v) => v !== u && Math.abs(v.x0 - u.x0) < 1 && Math.abs(v.x1 - u.x1) < 1 && Math.abs(v.y0 - u.y0) > 0.5 * best!.s);
+    if (twin && (w > 10 * best.s || !wordEnds(best.on, u, 0.4 * best.s, fonts))) continue;
+    // Centred over text right under it, about as wide: an overline, a
+    // fraction's bar over its denominator. (Under a line set close, an
+    // underline is as near the next line's capitals, but not centred over
+    // a word as wide.)
+    const { s } = best;
+    const over = all.some((r) => {
+      const near = r.base > u.y1 && r.base - 0.75 * r.size < u.y1 + 0.25 * s;
+      return near && Math.abs(r.x0 + r.x1 - u.x0 - u.x1) / 2 <= 0.25 * s && r.x1 - r.x0 <= w + 0.6 * s && r.x1 - r.x0 >= 0.5 * w;
+    });
+    if (over) continue;
+    for (const r of best.runs) {
+      const edges = charEdges(r, fonts[r.font]?.widths);
+      const under = (r.under ??= new Array<boolean>(r.str.length).fill(false));
+      for (let k = 0; k < r.str.length; k++) {
+        const a = edges[k]!;
+        const b = edges[k + 1]!;
+        if (b > a && Math.min(b, u.x1) - Math.max(a, u.x0) >= 0.5 * (b - a)) under[k] = true;
+      }
+    }
+  }
+}
+
+/** wordEnds reports whether rule u starts where a word of runs does, and
+ * ends where one does, within tol: where its letters and digits start and
+ * stop (an underline may leave out the comma after a word), as charEdges
+ * places them. */
+function wordEnds(runs: Run[], u: Rule, tol: number, fonts: Record<string, FontInfo>): boolean {
+  let start = false;
+  let end = false;
+  for (const r of runs) {
+    const e = charEdges(r, fonts[r.font]?.widths);
+    const n = r.str.length;
+    const word = (k: number) => k >= 0 && k < n && /[\p{L}\p{N}]/u.test(r.str[k]!);
+    for (let k = 0; k < n; k++) {
+      if (!word(k)) continue;
+      if (!word(k - 1) && Math.abs(e[k]! - u.x0) <= tol) start = true;
+      if (!word(k + 1) && Math.abs(e[k + 1]! - u.x1) <= tol) end = true;
+    }
+  }
+  return start && end;
+}
+
+/** charEdges places each UTF-16 code unit of a run, where it starts, and
+ * where the last ends, as links.ts places a page's glyphs: by the widths
+ * of its font's glyphs, or of Times' where they are not known, its spaces
+ * taking what they leave of the run's width (a justified line's stretch),
+ * unless that is implausible: then every character stretches alike. */
+function charEdges(r: Run, widths?: Record<number, number>): number[] {
+  const em = (c: string) => {
+    const w = c.length === 1 && c.charCodeAt(0) < 0x7f ? widths?.[c.charCodeAt(0)] : undefined;
+    return w ? w / 1000 : guess(c);
+  };
+  const chars = Array.from(r.str);
+  const natural = chars.map((c) => (c === " " ? 0.25 : em(c)) * r.size);
+  const spaces = chars.filter((c) => c === " ").length;
+  const ink = natural.reduce((sum, w, k) => sum + (chars[k] === " " ? 0 : w), 0);
+  const width = r.x1 - r.x0;
+  const gap = spaces ? (width - ink) / spaces : -1;
+  const fit = gap >= 0 && gap < 1.5 * r.size;
+  const k = width / Math.max(1e-6, ink + spaces * 0.25 * r.size);
+  const out = [r.x0];
+  let x = r.x0;
+  chars.forEach((c, i) => {
+    out.push((x += fit ? (c === " " ? gap : natural[i]!) : natural[i]! * k));
+    // A surrogate pair is one character, two code units: the second is none.
+    if (c.length === 2) out.push(x);
+  });
+  return out;
 }
 
 const terminal = /[.!?:;。！？：；]["”’')\]]*$/;
@@ -449,7 +588,7 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
   const open: RawBlock[] = [];
   const done: RawBlock[] = [];
   const start = (l: Line, heading: boolean) => {
-    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", styled: { text: "", fonts: [], scripts: [] }, kind: "text", heading };
+    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", styled: { text: "", fonts: [], scripts: [], under: [] }, kind: "text", heading };
     open.push(b);
   };
   for (const l of sorted) {
@@ -626,7 +765,7 @@ function inside(a: RawBlock, b: RawBlock): boolean {
 }
 
 function joinLines(lines: Line[]): Styled {
-  const out: Styled = { text: "", fonts: [], scripts: [] };
+  const out: Styled = { text: "", fonts: [], scripts: [], under: [] };
   for (const l of lines) {
     const s = out.text;
     const t = l.text;
@@ -634,6 +773,7 @@ function joinLines(lines: Line[]): Styled {
       out.text = t;
       out.fonts = l.fonts.slice();
       out.scripts = l.scripts.slice();
+      out.under = l.under.slice();
       continue;
     }
     if (/\p{L}-$/u.test(s) && /^\p{Ll}/u.test(t)) {
@@ -641,12 +781,14 @@ function joinLines(lines: Line[]): Styled {
       out.text = s.slice(0, -1);
       out.fonts.pop();
       out.scripts.pop();
+      out.under.pop();
     } else if (urlTail.test(s) && urlHead.test(t)) {
       // a URL broken without a hyphen: no space in it
     } else if (!(/[　-鿿]$/.test(s) && /^[　-鿿]/.test(t))) append(out, " ", "");
     out.text += t;
     out.fonts.push(...l.fonts);
     out.scripts.push(...l.scripts);
+    out.under.push(...l.under);
   }
   return out;
 }
@@ -1010,26 +1152,30 @@ function round(x: number) {
 
 type Script = 0 | 1 | -1; // normal, superscript, subscript
 
-/** Text with the font each of its UTF-16 code units is set in, and whether
- * it is a sub- or superscript. */
+/** Text with the font each of its UTF-16 code units is set in, whether
+ * it is a sub- or superscript, and whether it is underlined. */
 interface Styled {
   text: string;
   fonts: string[];
   scripts: Script[];
+  under: boolean[];
 }
 
-function append(t: Styled, s: string, font: string, script: Script = 0) {
+/** append adds s to t, in font and script, underlined as under says of
+ * each of its code units, or of all. */
+function append(t: Styled, s: string, font: string, script: Script = 0, under: boolean | boolean[] = false) {
   t.text += s;
   for (let i = 0; i < s.length; i++) {
     t.fonts.push(font);
     t.scripts.push(script && !/\s/.test(s[i]!) ? script : 0);
+    t.under.push(typeof under === "boolean" ? under : !!under[i]);
   }
 }
 
 /** squeeze collapses runs of white space into one space and trims, as
  * .replace(/\s+/g, " ").trim() does, keeping the fonts in step. */
 function squeeze(t: Styled): Styled {
-  const out: Styled = { text: "", fonts: [], scripts: [] };
+  const out: Styled = { text: "", fonts: [], scripts: [], under: [] };
   let space = false;
   for (let i = 0; i < t.text.length; i++) {
     const c = t.text[i]!;
@@ -1042,6 +1188,7 @@ function squeeze(t: Styled): Styled {
     out.text += c;
     out.fonts.push(t.fonts[i] ?? "");
     out.scripts.push(t.scripts[i] ?? 0);
+    out.under.push(!!t.under[i]);
   }
   return out;
 }
@@ -1067,8 +1214,8 @@ const BRIDGE = 12;
  * TeX takes for a command. */
 const scriptText = /^[\p{L}\p{N}+\-−=,.()*∗†‡§′]+$/u;
 
-/** tagRE finds what reads as a tag of bold or italics in text. */
-const tagRE = /<\/?[bi]>/g;
+/** tagRE finds what reads as a tag of bold, italics or underline in text. */
+const tagRE = /<\/?[biu]>/g;
 
 /** unmarked keeps text that reads as a tag, rare in a paper, from being
  * taken for one, by writing its angle brackets as ‹ ›. */
@@ -1132,6 +1279,27 @@ function italicMask(styled: Styled, f: Faces): boolean[] {
   return on;
 }
 
+/** underMask marks the characters of text that are underlined, whole
+ * words at a time: the letters and digits of a word (from its first to its
+ * last) most of which are, or half of a short one (on, of), as the edges
+ * charEdges places may cut one; a few letters of a long word are none (the
+ * initials of an acronym's words). The punctuation around them goes by its
+ * own. A space between underlined words is underlined, as spaced does, and
+ * a span with no letter or digit is left out. */
+function underMask(styled: Styled): boolean[] {
+  const { text } = styled;
+  const on = styled.under.slice();
+  for (const m of text.matchAll(/[\p{L}\p{N}](?:\S*[\p{L}\p{N}])?/gu)) {
+    let k = 0;
+    for (let i = m.index; i < m.index + m[0].length; i++) if (on[i]) k++;
+    const n = m[0].length;
+    on.fill(2 * k > n || (n <= 3 && 2 * k >= n && k > 0), m.index, m.index + n);
+  }
+  spaced(text, on);
+  keepSpans(text, on, (s) => /[\p{L}\p{N}]/u.test(s));
+  return on;
+}
+
 /** bridge marks the stretches of up to BRIDGE characters between marked
  * ones that have no character stops rejects. */
 function bridge({ text, fonts }: Styled, on: boolean[], stops: (c: string, font: string) => boolean) {
@@ -1155,25 +1323,27 @@ function bridge({ text, fonts }: Styled, on: boolean[], stops: (c: string, font:
 }
 
 /** markup writes plain, a block's text, from styled, the same text before
- * NFKC with its fonts and scripts: the spans of it set in a bold face marked
- * <b>…</b>, those in an italic face <i>…</i> (inside the bold, where both
- * are), and sub- and superscripts as $_{…}$ and $^{…}$, styled as the
- * character they are set on. Should anything not line up, plain comes back
- * unmarked. */
+ * NFKC with its fonts, scripts and underlines: the spans of it set in a bold
+ * face marked <b>…</b>, those in an italic face <i>…</i>, the underlined
+ * ones <u>…</u> (nested as writeTags does), and sub- and superscripts as
+ * $_{…}$ and $^{…}$, styled as the character they are set on. Should
+ * anything not line up, plain comes back unmarked. */
 function markup(styled: Styled, plain: string, f: Faces): string {
   const { text, fonts } = styled;
-  if (/<\/?[bi]>/.test(text)) return unmarked(plain);
+  if (/<\/?[biu]>/.test(text)) return unmarked(plain);
   const n = text.length;
   // A $ of the text's own would pair with a script's.
   const scripts: Script[] = text.includes("$") ? new Array<Script>(n).fill(0) : styled.scripts.slice();
   const anyBold = fonts.some((x) => f.bold.has(x));
   const anyItalic = fonts.some((x) => f.italic.has(x));
-  if (!anyBold && !anyItalic && !scripts.some((s) => s)) return unmarked(plain);
+  const anyUnder = styled.under.some((u) => u);
+  if (!anyBold && !anyItalic && !anyUnder && !scripts.some((s) => s)) return unmarked(plain);
   const bold = anyBold ? boldMask(styled, f) : new Array<boolean>(n).fill(false);
   const italic = anyItalic ? italicMask(styled, f) : new Array<boolean>(n).fill(false);
+  const under = anyUnder ? underMask(styled) : new Array<boolean>(n).fill(false);
 
   // The pieces: stretches of one style, NFKC'd; a script is one, as math.
-  const pieces: { text: string; flat: string; bold: boolean; italic: boolean }[] = [];
+  const pieces: { text: string; flat: string; bold: boolean; italic: boolean; under: boolean }[] = [];
   for (let i = 0; i < n; ) {
     let j = i + 1;
     if (scripts[i]) {
@@ -1183,26 +1353,26 @@ function markup(styled: Styled, plain: string, f: Faces): string {
         // Styled as the character it is set on, or, opening a footnote, the
         // one after it.
         const k = i > 0 && !/\s/.test(text[i - 1]!) ? i - 1 : j < n ? j : i;
-        pieces.push({ text: `$${scripts[i] === 1 ? "^" : "_"}{${t}}$`, flat: t, bold: bold[k]!, italic: italic[k]! });
+        pieces.push({ text: `$${scripts[i] === 1 ? "^" : "_"}{${t}}$`, flat: t, bold: bold[k]!, italic: italic[k]!, under: under[k]! });
         i = j;
         continue;
       }
       scripts.fill(0, i, j);
       j = i + 1;
     }
-    while (j < n && !scripts[j] && bold[j] === bold[i] && italic[j] === italic[i]) j++;
+    while (j < n && !scripts[j] && bold[j] === bold[i] && italic[j] === italic[i] && under[j] === under[i]) j++;
     const t = text.slice(i, j).normalize("NFKC");
-    pieces.push({ text: t, flat: t, bold: bold[i]!, italic: italic[i]! });
+    pieces.push({ text: t, flat: t, bold: bold[i]!, italic: italic[i]!, under: under[i]! });
     i = j;
   }
   // As characters, white space squeezed.
-  const chars: { c: string; bold: boolean; italic: boolean }[] = [];
+  const chars: { c: string; bold: boolean; italic: boolean; under: boolean }[] = [];
   let flat = "";
   for (const p of pieces) {
     flat += p.flat;
     for (const c of p.text) {
-      if (!/\s/.test(c)) chars.push({ c, bold: p.bold, italic: p.italic });
-      else if (chars.length && chars[chars.length - 1]!.c !== " ") chars.push({ c: " ", bold: p.bold, italic: p.italic });
+      if (!/\s/.test(c)) chars.push({ c, bold: p.bold, italic: p.italic, under: p.under });
+      else if (chars.length && chars[chars.length - 1]!.c !== " ") chars.push({ c: " ", bold: p.bold, italic: p.italic, under: p.under });
     }
   }
   if (chars[chars.length - 1]?.c === " ") chars.pop();
@@ -1214,21 +1384,24 @@ function markup(styled: Styled, plain: string, f: Faces): string {
     const b = chars[i + 1]!;
     ch.bold &&= a.bold && b.bold;
     ch.italic &&= a.italic && b.italic;
+    ch.under &&= a.under && b.under;
   });
   return writeTags(
     chars.map((ch) => ch.c),
-    chars.map((ch) => (ch.bold ? BOLD : 0) | (ch.italic ? ITALIC : 0)),
+    chars.map((ch) => (ch.bold ? BOLD : 0) | (ch.italic ? ITALIC : 0) | (ch.under ? UNDER : 0)),
   );
 }
 
 const BOLD = 1;
 const ITALIC = 2;
+const UNDER = 4;
 const TAGS: [number, string][] = [
   [BOLD, "b"],
   [ITALIC, "i"],
+  [UNDER, "u"],
 ];
 
-/** writeTags writes chars with the styles of marks (BOLD | ITALIC, each)
+/** writeTags writes chars with the styles of marks (BOLD, ITALIC, UNDER)
  * as tags, nested: of two spans that open together, or one inside the
  * other, the longer goes outside; one that ends inside another closes it,
  * to open it again after. (The engine writes them alike: see

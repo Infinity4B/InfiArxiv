@@ -309,8 +309,119 @@ func TestPlainDropsItalics(t *testing.T) {
 
 func TestSystemPromptAsksToKeepItalicsAndScripts(t *testing.T) {
 	p := systemPrompt(Settings{TargetLanguage: "zh-Hans"})
-	if !strings.Contains(p, "<i>…</i>") || !strings.Contains(p, "never add <b> or <i>") || !strings.Contains(p, "H$_{2}$") {
-		t.Fatalf("system prompt says nothing of italics or scripts:\n%s", p)
+	if !strings.Contains(p, "<i>…</i>") || !strings.Contains(p, "<u>…</u>") || !strings.Contains(p, "never add <b>, <i> or <u>") || !strings.Contains(p, "H$_{2}$") {
+		t.Fatalf("system prompt says nothing of italics, underlines or scripts:\n%s", p)
+	}
+}
+
+func TestPromptTextKeepsUnderlines(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		// The lead-ins of 2306.14048, p2: in italics and underlined.
+		{"<i><u>Sparsity for small cache size</u></i>: We observe", "<i><u>Sparsity for small cache size</u></i>: We observe"},
+		{"<u>Heavy-Hitters</u> and <b><u>bold</u> too</b>, a < b", "<u>Heavy-Hitters</u> and <b><u>bold</u> too</b>, a &lt; b"},
+		// Only <u> and </u> are tags: <U> and <ins> in a source are text.
+		{"<U>x</U> <ins>y</ins>", "&lt;U&gt;x&lt;/U&gt; &lt;ins&gt;y&lt;/ins&gt;"},
+	} {
+		if got := promptText(c.in); got != c.want {
+			t.Errorf("promptText(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := stylesOf("<i><u>Sparsity</u></i>: x"); got != italic|underline {
+		t.Errorf("stylesOf = %v", got)
+	}
+	if got := Plain("<i><u>Sparsity</u></i>: <u>x</u>"); got != "Sparsity: x" {
+		t.Errorf("Plain = %q", got)
+	}
+}
+
+func TestCleanSegmentRepairsUnderlineTags(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		keep style
+		want string
+	}{
+		{"<i><u>小缓存的稀疏性</u></i>：我们", italic | underline, "<i><u>小缓存的稀疏性</u></i>：我们"},
+		// <ins>, other cases and stray spaces are <u>.
+		{"<ins>稀疏性</ins>：我们", underline, "<u>稀疏性</u>：我们"},
+		{"&lt;u&gt;稀疏性&lt;/u&gt;：我们", underline, "<u>稀疏性</u>：我们"},
+		{"< U >稀疏性</ INS> 我们", underline, "<u>稀疏性</u> 我们"},
+		// Unpaired, nested in itself, empty, or in math: dropped.
+		{"<u>没有闭合的下划线", underline, "没有闭合的下划线"},
+		{"<u>外<u>内</u>尾</u>后", underline, "<u>外内</u>尾后"},
+		{"<u> </u>空的", underline, "空的"},
+		{"公式 $<u>x</u>_{2}$ 与 <u>下划线</u>", underline, "公式 $x_{2}$ 与 <u>下划线</u>"},
+		// Where the source has none, dropped; the others kept.
+		{"<u>多出来的</u>下划线与<i>斜体</i>", italic, "多出来的下划线与<i>斜体</i>"},
+		{"<i>斜体</i>与<u>下划线</u>", underline, "斜体与<u>下划线</u>"},
+		// Nested or crossed with italics and bold, they come out well formed.
+		{"<u><i>都有</u></i>后", italic | underline, "<i><u>都有</u></i>后"},
+		{"<i>斜<u>斜下</i>下</u>正", italic | underline, "<i>斜<u>斜下</u></i><u>下</u>正"},
+		{"<b><i><u>三者</u></i>粗</b>", bold | italic | underline, "<b><i><u>三者</u></i>粗</b>"},
+	} {
+		got := cleanSegment(c.in, c.keep)
+		if got != c.want {
+			t.Errorf("cleanSegment(%q, %v) = %q, want %q", c.in, c.keep, got, c.want)
+		}
+		if !wellFormed(got) {
+			t.Errorf("cleanSegment(%q) = %q, not well formed", c.in, got)
+		}
+	}
+}
+
+func TestSplitTranslationKeepsUnderlines(t *testing.T) {
+	text := "前文。<i><u>下划线的一段话，还有句号。继续下划线。再来一句。</u></i>后文<u>也有</u>。最后一句。"
+	reopened := false
+	for k := 2; k <= 4; k++ {
+		for w := 1; w <= 6; w++ {
+			weights := make([]int, k)
+			for i := range weights {
+				weights[i] = 1 + (i*w)%5
+			}
+			parts := splitTranslation(text, weights)
+			for i, p := range parts {
+				if !wellFormed(p) {
+					t.Fatalf("weights %v: part %q not well formed in %q", weights, p, parts)
+				}
+				// A cut through the span closes it and opens it again.
+				reopened = reopened || (i > 0 && strings.HasPrefix(p, "<i><u>") && !strings.HasPrefix(p, "<i><u>下划线的"))
+			}
+			if Plain(strings.Join(parts, "")) != Plain(text) {
+				t.Fatalf("weights %v: parts %q do not make up the text", weights, parts)
+			}
+		}
+	}
+	if !reopened {
+		t.Error("no cut went through the underlined span")
+	}
+}
+
+func TestRunKeepsUnderlines(t *testing.T) {
+	var requests atomic.Int32
+	var bodies []string
+	var mu sync.Mutex
+	srv := mockModel(t, nil, &requests, &bodies, &mu)
+	defer srv.Close()
+	l := &Layout{Version: LayoutVersion, Pages: []Page{{W: 612, H: 792}}}
+	l.Blocks = []Block{
+		{ID: 0, Page: 1, Kind: "text", Text: "<i><u>Sparsity for small cache size</u></i>: We observe that even when trained densely."},
+		{ID: 1, Page: 1, Kind: "text", Text: "No underline here, a < b."},
+	}
+	res := &Result{Items: map[int]string{}}
+	tr := &Translator{
+		Endpoint: llm.Endpoint{Format: llm.FormatOpenAI, BaseURL: srv.URL},
+		Settings: Settings{Model: "m", TargetLanguage: "zh-Hans"},
+	}
+	if err := tr.Run(context.Background(), l, res); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bodies[0], `<i><u>Sparsity for small cache size</u></i>: We observe`) {
+		t.Fatalf("request %s", bodies[0])
+	}
+	if res.Items[0] != "译<i><u>Sparsity for small cache size</u></i>: We observe that even when trained densely." {
+		t.Fatalf("item 0 = %q", res.Items[0])
+	}
+	if res.Items[1] != "译No underline here, a < b." {
+		t.Fatalf("item 1 = %q", res.Items[1])
 	}
 }
 
