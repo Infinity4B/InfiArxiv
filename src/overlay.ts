@@ -3,11 +3,12 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { fitScale, sideSlack } from "./fit";
+import { fitLeading, sideSlack } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
+import { leading, pageRooms, type Room } from "./room";
 
 /** extractLayout finds the paragraphs of a loaded PDF. */
 export async function extractLayout(doc: PDFDocumentProxy): Promise<Layout> {
@@ -31,6 +32,7 @@ export class TranslationDoc {
   /** The block a paragraph broken across blocks comes from (Block.next reversed). */
   readonly prev = new Map<number, number>();
   private listeners = new Set<Listener>();
+  private rooms = new Map<number, Map<number, Room>>();
   private off: () => void;
 
   private constructor(readonly paperId: string, readonly language: string, data: DocData) {
@@ -52,6 +54,16 @@ export class TranslationDoc {
 
   static async load(paperId: string, language: string): Promise<TranslationDoc> {
     return new TranslationDoc(paperId, language, await TranslatorService.paragraphs(paperId, language));
+  }
+
+  /** room returns where a block's translation may go (pageRooms). */
+  room(b: Block): Room {
+    let rooms = this.rooms.get(b.page);
+    if (!rooms) {
+      rooms = pageRooms(this.byPage.get(b.page) ?? [b]);
+      this.rooms.set(b.page, rooms);
+    }
+    return rooms.get(b.id) ?? { x: b.x, y: b.y, w: b.w, h: b.h };
   }
 
   on(l: Listener): () => void {
@@ -78,8 +90,8 @@ export class Overlay {
   private visible = false;
   /** Layers by page, kept across pdf.js's re-renders of the page. */
   private layers = new Map<number, HTMLElement>();
-  /** Font scale that fits each block's translation in its box. */
-  private fits = new Map<number, number>();
+  /** Font scale, and line height, that fit each block's translation in its room. */
+  private fits = new Map<number, { scale: number; tight: boolean }>();
   /** Blocks whose translation overflows its box even at the smallest size. */
   private overflowing = new Set<number>();
   private pending = new Set<HTMLElement>();
@@ -229,7 +241,12 @@ export class Overlay {
       el.className = `tr-block ${b.kind}`;
       el.dataset.id = String(b.id);
       const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
-      Object.assign(el.style, { left: px(b.x), top: px(b.y), width: px(b.w), height: px(b.h), minHeight: px(b.h) });
+      // At least the original's box, to cover it, and as much of its room
+      // as the translation takes: the room may hold what is not a block.
+      const room = this.doc!.room(b);
+      Object.assign(el.style, { left: px(b.x), top: px(b.y), minHeight: px(b.h), maxHeight: px(room.h) });
+      if (room.w > b.w) Object.assign(el.style, { width: "fit-content", minWidth: px(b.w), maxWidth: px(room.w) });
+      else el.style.width = px(b.w);
       // In reading order, for the assistant's context around a selection.
       const next = [...layer.querySelectorAll<HTMLElement>(".tr-block")].find((c) => Number(c.dataset.id) > b.id) ?? null;
       layer.insertBefore(el, next);
@@ -242,16 +259,18 @@ export class Overlay {
     const fit = this.fits.get(b.id);
     if (fit === undefined) {
       el.classList.remove("overflow");
-      this.setFont(el, b, 1);
+      this.setFont(el, b, 1, false);
       this.pending.add(el);
     } else {
-      this.setFont(el, b, fit);
+      this.setFont(el, b, fit.scale, fit.tight);
       el.classList.toggle("overflow", this.overflowing.has(b.id));
     }
   }
 
-  private setFont(el: HTMLElement, b: Block, f: number) {
+  private setFont(el: HTMLElement, b: Block, f: number, tight: boolean) {
     el.style.fontSize = `calc(var(--total-scale-factor) * ${(b.size * f).toFixed(2)}px)`;
+    const lead = leading(b);
+    el.style.lineHeight = String(tight ? lead.tight : lead.normal);
   }
 
   private schedule() {
@@ -271,17 +290,17 @@ export class Overlay {
       const b = this.doc.blocks[Number(el.dataset.id)];
       if (!b) continue;
       el.classList.remove("overflow");
-      const { scale: f, over } = fitScale((scale) => {
-        this.setFont(el, b, scale);
+      const { scale: f, tight, over } = fitLeading((scale, t) => {
+        this.setFont(el, b, scale, t);
         return {
           tall: el.scrollHeight > el.clientHeight + 1,
           wide: el.scrollWidth > el.clientWidth + sideSlack(parseFloat(getComputedStyle(el).fontSize)),
         };
       }, MIN_FIT);
-      this.fits.set(b.id, f);
+      this.fits.set(b.id, { scale: f, tight });
       if (over) this.overflowing.add(b.id);
       else this.overflowing.delete(b.id);
-      this.setFont(el, b, f);
+      this.setFont(el, b, f, tight);
       el.classList.toggle("overflow", over);
     }
   }

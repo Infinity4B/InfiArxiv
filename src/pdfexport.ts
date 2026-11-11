@@ -14,8 +14,10 @@ import {
   rgb,
   setCharacterSpacing,
 } from "pdf-lib";
+import { fitLeading } from "./fit";
 import { inlineRuns } from "./inline";
 import type { Block } from "./mygo";
+import { leading, pageRooms, type Box, type Room } from "./room";
 
 export interface ExportPage {
   /** pdf.js's viewport transform at scale 1, PDF space to top-left page space. */
@@ -42,7 +44,12 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
   const regular = new Face(await doc.embedFont(inp.regular, { subset: true }));
   const bold = new Face(await doc.embedFont(inp.bold, { subset: true }));
   const byPage = new Map<number, Block[]>();
+  // Every block of a page, translated or not, bounds the others' rooms.
+  const allByPage = new Map<number, Block[]>();
   for (const b of inp.blocks) {
+    const all = allByPage.get(b.page) ?? [];
+    all.push(b);
+    allByPage.set(b.page, all);
     if (!inp.items.get(b.id)) continue;
     const list = byPage.get(b.page) ?? [];
     list.push(b);
@@ -59,7 +66,8 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     // its crop box and rotation.
     const ctm = mul(invert(vp.transform), [1, 0, 0, -1, 0, vp.height]);
     page.pushOperators(pushGraphicsState(), concatTransformationMatrix(ctm[0]!, ctm[1]!, ctm[2]!, ctm[3]!, ctm[4]!, ctm[5]!));
-    for (const b of blocks) drawBlock(page, vp.height, b, inp.items.get(b.id)!, b.kind === "heading" ? bold : regular, bold);
+    const rooms = pageRooms(allByPage.get(pageNo) ?? blocks);
+    for (const b of blocks) drawBlock(page, vp.height, b, rooms.get(b.id)!, inp.items.get(b.id)!, b.kind === "heading" ? bold : regular, bold);
     page.pushOperators(setCharacterSpacing(0), popGraphicsState());
     inp.onProgress?.(++done, byPage.size);
   }
@@ -400,38 +408,45 @@ const MIN_SCALE = 0.5;
 const SLANT = degrees(12);
 const ink = rgb(0.08, 0.08, 0.08);
 
-/** drawBlock sets a block's translation in face, its bold spans in bold,
- * its italic ones slanted. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, text: string, face: Face, bold: Face) {
-  const atoms = atomsOf(runsOf(text), face, bold);
-  const heading = b.kind === "heading";
-  const leading = heading ? 1.2 : 1.32;
-  const maxW = Math.max(1, b.w - 2 * PAD);
-  const layout = (s: number) => {
+export interface SetBlock<F extends Metrics = Face> {
+  size: number;
+  lines: Line<F>[];
+  /** The line height, in page units. */
+  lineH: number;
+  /** The height of the lines. */
+  h: number;
+  /** It is too tall for its room even at the smallest size. */
+  over: boolean;
+}
+
+/** setBlock finds the largest size, up to the original's, at which atoms
+ * fit a block's room, as the reader does (fitLeading), in the block's line
+ * height or, if that is too tall at full size, its tighter one. */
+export function setBlock<F extends Metrics>(atoms: Atom<F>[], b: Box, room: Room): SetBlock<F> {
+  const lead = leading(b);
+  const maxW = Math.max(1, room.w - 2 * PAD);
+  const layout = (s: number, tight: boolean) => {
     const size = b.size * s;
+    const lineH = size * (tight ? lead.tight : lead.normal);
     const lines = breakLines(atoms.map((a) => ({ ...a, w: a.w * size })), maxW);
-    return { size, lines, h: lines.length * size * leading };
+    return { size, lines, lineH, h: lines.length * lineH };
   };
-  // The largest size, up to the original's, at which the text fits.
-  let best = layout(1);
-  if (best.h > b.h + 0.5) {
-    let lo = MIN_SCALE;
-    let hi = 1;
-    best = layout(lo);
-    if (best.h <= b.h + 0.5) {
-      for (let k = 0; k < 7; k++) {
-        const mid = (lo + hi) / 2;
-        const l = layout(mid);
-        if (l.h <= b.h + 0.5) ((lo = mid), (best = l));
-        else hi = mid;
-      }
-    }
-  }
-  const { size, lines, h } = best;
-  const boxH = Math.max(b.h, h + 2 * PAD);
-  // Cover the original paragraph (and what overflowing text takes below it).
-  page.drawRectangle({ x: b.x, y: pageH - b.y - boxH, width: b.w, height: boxH, color: rgb(1, 1, 1) });
-  const lineH = size * leading;
+  const { scale, tight, over } = fitLeading((s, t) => ({ tall: layout(s, t).h > room.h + 0.5, wide: false }), MIN_SCALE, 7);
+  return { ...layout(scale, tight), over };
+}
+
+/** drawBlock sets a block's translation in face, its bold spans in bold,
+ * its italic ones slanted, in its room. */
+function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: string, face: Face, bold: Face) {
+  const heading = b.kind === "heading";
+  const maxW = Math.max(1, room.w - 2 * PAD);
+  const { size, lines, lineH, h, over } = setBlock(atomsOf(runsOf(text), face, bold), b, room);
+  // Cover the original paragraph and what the translation takes past it:
+  // no more of its room than it needs, which may hold what is not a block,
+  // and what overflowing text takes below that.
+  const boxH = Math.max(b.h, over ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
+  const boxW = Math.max(b.w, Math.min(room.w, Math.max(0, ...lines.map((l) => l.w)) + 2 * PAD));
+  page.drawRectangle({ x: b.x, y: pageH - b.y - boxH, width: boxW, height: boxH, color: rgb(1, 1, 1) });
   lines.forEach((line, n) => {
     const last = n === lines.length - 1;
     // Justify full lines of prose by spacing their characters.
