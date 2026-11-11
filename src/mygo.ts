@@ -52,6 +52,11 @@ export interface DownloadInfo {
 export interface ExportFonts {
   regular: string;
   bold: string;
+  /**
+   * Symbols is the face for the symbols of formulas the others lack, or
+   * "" when there is none.
+   */
+  symbols: string;
 }
 
 export type Format = string;

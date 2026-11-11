@@ -777,6 +777,9 @@ func (TranslatorService) SaveLayout(paperID string, layout engine.Layout) error 
 type ExportFonts struct {
 	Regular string `json:"regular"`
 	Bold    string `json:"bold"`
+	// Symbols is the face for the symbols of formulas the others lack, or
+	// "" when there is none.
+	Symbols string `json:"symbols"`
 }
 
 // PrepareFonts readies the fonts the page embeds into translated PDFs.
@@ -786,7 +789,10 @@ func (TranslatorService) PrepareFonts() (ExportFonts, error) {
 		return ExportFonts{}, err
 	}
 	r, b, err := fonts.Prepare(c.fontsDir)
-	return ExportFonts{Regular: r, Bold: b}, err
+	if err != nil {
+		return ExportFonts{}, err
+	}
+	return ExportFonts{Regular: r, Bold: b, Symbols: fonts.PrepareSymbols(c.fontsDir)}, nil
 }
 
 // SaveExport stores in the paper's folder the PDFs the page made of the

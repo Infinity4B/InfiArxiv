@@ -57,6 +57,34 @@ func Prepare(dir string) (regular, bold string, err error) {
 	return "", "", errors.New("没有找到可嵌入 PDF 的中文字体（宋体、黑体或 Arial Unicode）")
 }
 
+// symbols are the fonts tried in order for the symbols of formulas the
+// Chinese fonts lack: ⊂ ⊆ ℝ ⊤ ∅ ∘ ⟨ ⟩ ≫ ⪰ ≔ and more. Apple Symbols has
+// nearly all of them; Arial Unicode most. STIX's fonts have more, but CFF
+// outlines, which the PDF writer's subsets break.
+var symbols = []Face{
+	{"/System/Library/Fonts/Apple Symbols.ttf", ""},
+	{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""},
+}
+
+// PrepareSymbols writes the face for the symbols of formulas into dir,
+// unless there already, and returns its file name in dir, or "" when the
+// system has none: exported PDFs then use stand-ins for those symbols.
+func PrepareSymbols(dir string) string {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	for i, f := range symbols {
+		if _, err := os.Stat(f.File); err != nil {
+			continue
+		}
+		name := fmt.Sprintf("symbols%d.ttf", i)
+		if write(f, filepath.Join(dir, name)) == nil {
+			return name
+		}
+	}
+	return ""
+}
+
 func write(f Face, dest string) error {
 	if st, err := os.Stat(dest); err == nil && st.Size() > 0 {
 		return nil

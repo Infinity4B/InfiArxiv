@@ -1,7 +1,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { markLinks, toRect, type PageLink } from "./links";
-import { atomsOf, breakLines, exportPDF, linkRects, runsOf, setBlock, type Metrics } from "./pdfexport";
+import { atomsOf, breakLines, exportPDF, inFaces, latex, linkRects, runsOf, setBlock, type Metrics } from "./pdfexport";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
 // everything else 0.5.
@@ -9,7 +9,7 @@ const wide = /[⺀-鿿豈-﫿　-〿＀-￯]/;
 const font = (name: string): Metrics & { name: string } => ({
   name,
   width: (t) => [...t].reduce((w, ch) => w + (wide.test(ch) ? 1 : 0.5), 0),
-  clean: (t) => t,
+  has: () => true,
 });
 // pdf.js's own Liberation Sans, for whole exports: Chinese is dropped, the rest is set.
 const fs = (await import("node:fs" as string)) as { readFileSync(path: URL): Uint8Array };
@@ -247,5 +247,127 @@ describe("exportPDF links", () => {
     });
     const doc = await PDFDocument.load(out.translated);
     expect(links(doc.getPages()[0]!).map(rect)).toEqual([[100, 50, 160, 60]]);
+  });
+});
+
+describe("formulas", () => {
+  const math = (f: string) => runsOf(`$${f}$`).map((r) => [r.text, r.script, ...(r.inner ? [r.inner] : [])]);
+  const text = (f: string) => latex(f).map((r) => r.text).join("");
+
+  it("sets ℝ for \\mathbb{R}, and the exponent of ℝ^{n × d} raised", () => {
+    expect(math("Q \\in \\mathbb{R}^{n \\times d}")).toEqual([["Q ∈ ℝ", 0], ["n × d", 1]]);
+    expect(text("\\mathbb{E}\\mathbb{N}\\mathbb{1}")).toBe("𝔼ℕ𝟙");
+  });
+
+  it("sets \\setminus as ∖, the 1 of \\mathbf{1} in bold, and the i of S_i in a subscript as a script within it", () => {
+    expect(runsOf("$\\mathbf{1}_{[i]\\setminus S_i}$").map((r) => [r.text, r.script, r.inner, !!r.bold])).toEqual([
+      ["1", 0, undefined, true],
+      ["[i]∖ S", -1, undefined, false],
+      ["i", -1, -1, false],
+    ]);
+  });
+
+  it("keeps a subscript within a subscript a level of its own: K_{S_{i-1},*}", () => {
+    expect(math("K_{S_{i-1},*}")).toEqual([["K", 0], ["S", -1], ["i-1", -1, -1], [",*", -1]]);
+  });
+
+  it("raises ⊤ for \\top: (K_{S_i,*})^{\\top}", () => {
+    expect(math("(K_{S_i,*})^{\\top}")).toEqual([["(K", 0], ["S", -1], ["i", -1, -1], [",*", -1], [")", 0], ["⊤", 1]]);
+  });
+
+  it("sets \\subset as ⊂: S_i \\subset [n]", () => {
+    expect(math("S_i \\subset [n]")).toEqual([["S", 0], ["i", -1], [" ⊂ [n]", 0]]);
+  });
+
+  it("sets \\succeq, \\varnothing and \\coloneqq", () => {
+    expect(math("a \\succeq b")).toEqual([["a ⪰ b", 0]]);
+    expect(math("S = \\varnothing")).toEqual([["S = ∅", 0]]);
+    expect(math("x \\coloneqq y")).toEqual([["x ≔ y", 0]]);
+  });
+
+  it("never spells out a command's name", () => {
+    // The commands of the translation of 2306.14048 and more, but the
+    // operators, which are set as their names.
+    const names = [
+      "in", "times", "le", "top", "subseteq", "setminus", "cdot", "sigma", "Omega", "tilde{K}", "widetilde{K}", "succeq", "preceq",
+      "langle", "rangle", "circ", "coloneqq", "varnothing", "gg", "dagger", "to", "ge", "cup", "subset", "varepsilon", "cdots",
+      "Lambda", "geq", "leq", "ell", "widehat{K}", "infty", "pm", "Rightarrow", "implies", "mapsto", "forall", "exists", "nabla",
+      "partial", "approx", "equiv", "propto", "perp", "otimes", "oplus", "emptyset", "lesssim", "sqrt{x}", "frac{a}{b}",
+      "left(", "right)", "mathcal{L}", "mathrm{d}", "text{x}", "boldsymbol{x}", "hat{y}", "bar{x}", "vec{v}", "overline{AB}",
+      "not\\in", "hspace{1em}", "label{eq}", "quad", "displaystyle", "unknownmacro", "frobnicate{x}",
+    ];
+    for (const n of names) expect(text(`a \\${n} b`), n).not.toMatch(/[a-z]{3,}/);
+    expect(text("\\exp(x) + \\min_i y")).toBe("exp(x) + mini y");
+    expect(text("\\operatorname*{argmax}_i \\sigma*")).toBe("argmaxi σ*");
+  });
+
+  it("sets the argument of a command it does not know, and nothing for its name", () => {
+    expect(text("\\mathscr{A} \\frob x")).toBe("A  x");
+  });
+
+  it("composes an accent with its letter where Unicode has the letter, and raises it after others", () => {
+    expect(math("\\hat{y} + \\tilde{y}")).toEqual([["ŷ + ỹ", 0]]);
+    expect(math("\\widetilde{K}")).toEqual([["K", 0], ["˜", 1]]);
+  });
+
+  it("carries a link into a formula, without its marks", () => {
+    const t = "见 $\\mathbb{R}^n$ 中";
+    const marked = markLinks(t, [{ start: 2, end: t.indexOf(" 中"), link: 0 }]);
+    expect(runsOf(marked).map((r) => [r.text, r.script, r.link])).toEqual([
+      ["见 ", 0, undefined],
+      ["ℝ", 0, 0],
+      ["n", 1, 0],
+      [" 中", 0, undefined],
+    ]);
+  });
+});
+
+describe("glyphs the font lacks", () => {
+  // A Chinese font without ⊂ ℝ ⊤ ∅ ☃, and a symbols font with ⊂ ℝ ⊤, wider.
+  const songti = { ...font("songti"), has: (ch: string) => !/[⊂ℝ⊤∅☃]/.test(ch) };
+  const symbols = { name: "symbols", width: (t: string) => [...t].length * 0.8, has: (ch: string) => /[⊂ℝ⊤]/.test(ch) };
+
+  it("sets them in the symbols face, which measures them", () => {
+    const atoms = atomsOf(runsOf("令 $S_i \\subset [n]$ 表示"), songti, songti, symbols);
+    expect(atoms.map((a) => [a.text, a.face.name, a.w, a.script])).toEqual([
+      ["令", "songti", 1, 0],
+      [" ", "songti", 0.5, 0],
+      ["S", "songti", 0.5, 0],
+      ["i", "songti", 0.5 * 0.7, -1],
+      [" ", "songti", 0.5, 0],
+      ["⊂", "symbols", 0.8, 0],
+      [" ", "songti", 0.5, 0],
+      ["[n]", "songti", 1.5, 0],
+      [" ", "songti", 0.5, 0],
+      ["表", "songti", 1, 0],
+      ["示", "songti", 1, 0],
+    ]);
+    // ℝ is one word with what is on either side, across faces and scripts.
+    const r = atomsOf(runsOf("$x\\in\\mathbb{R}^{n}$"), songti, songti, symbols);
+    expect(r.map((a) => [a.text, a.face.name, !!a.glue])).toEqual([
+      ["x∈", "songti", false],
+      ["ℝ", "symbols", true],
+      ["n", "songti", true],
+    ]);
+    // Wrapped where it may, the lines are as wide as the faces measure.
+    const ls = breakLines(atoms, 4);
+    for (const l of ls) expect(l.w).toBeCloseTo(l.atoms.reduce((w, a) => w + (a.face === symbols ? 0.8 : a.face.width(a.text) * (a.script ? 0.7 : 1)), 0));
+  });
+
+  it("sets the symbols of formulas in the symbols face where it has them, and Chinese punctuation in the text's face", () => {
+    // The Chinese font draws ∈ × full width.
+    const sym = { ...symbols, has: (ch: string) => /[⊂ℝ⊤∈×·…]/.test(ch) };
+    expect(inFaces("x∈A × B，张三·李四…", songti, sym).map((s) => [s.text, s.face.name])).toEqual([
+      ["x", "songti"],
+      ["∈", "symbols"],
+      ["A ", "songti"],
+      ["×", "symbols"],
+      [" B，张三·李四…", "songti"],
+    ]);
+  });
+
+  it("uses stand-ins where no face has the glyph, and drops what has none", () => {
+    expect(inFaces("S ⊂ ℝ, ∅ ☃", songti).map((s) => s.text).join("")).toBe("S < R, Ø ");
+    expect(inFaces("∅", songti, symbols)).toEqual([{ text: "Ø", face: songti }]);
   });
 });

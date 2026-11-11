@@ -154,7 +154,13 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
   if (!doc.complete || !doc.items.length) return undefined;
   const items = new Map(doc.items.map((s) => [s.id, s.text] as [number, string]));
   const fonts = await TranslatorService.prepareFonts();
-  const [original, regular, bold] = await Promise.all([bytes(paperURL(p.id, p.file)), bytes(fontURL(fonts.regular)), bytes(fontURL(fonts.bold))]);
+  const [original, regular, bold, symbols] = await Promise.all([
+    bytes(paperURL(p.id, p.file)),
+    bytes(fontURL(fonts.regular)),
+    bytes(fontURL(fonts.bold)),
+    // Without it, the symbols the Chinese fonts lack get stand-ins.
+    fonts.symbols ? bytes(fontURL(fonts.symbols)).catch(() => undefined) : undefined,
+  ]);
   // pdf.js measured the paragraphs; its page geometry places them, and it
   // reads the links and the words they lie on, by the widths of the fonts'
   // glyphs. It gets a copy, as it takes the bytes over.
@@ -183,7 +189,7 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
     await task.destroy().catch(() => {});
   }
   const out = await render({
-    original, pages, blocks: doc.blocks, items, regular, bold, bilingual,
+    original, pages, blocks: doc.blocks, items, regular, bold, symbols, bilingual,
     title: `${texPlain(p.title)}（${languageNames[language] ?? language}）`,
   });
   return TranslatorService.saveExport(p.id, language, tr.createdAt, out.translated, out.bilingual);
@@ -204,7 +210,8 @@ function render(inp: WorkerInput): Promise<{ translated: string; bilingual: stri
       if ("ready" in out) {
         // The input's buffers go over to the worker, which owns them from here.
         started = true;
-        worker.postMessage(inp, [inp.original.buffer, inp.regular.buffer, inp.bold.buffer]);
+        const buffers = [inp.original.buffer, inp.regular.buffer, inp.bold.buffer, ...(inp.symbols ? [inp.symbols.buffer] : [])];
+        worker.postMessage(inp, buffers);
         return;
       }
       worker.terminate();

@@ -44,6 +44,9 @@ export interface ExportInput {
   items: Map<number, string>;
   regular: Uint8Array;
   bold: Uint8Array;
+  /** A font for the symbols of formulas the others have no glyphs for,
+   * with TrueType outlines: pdf-lib's subsets of CFF fonts are broken. */
+  symbols?: Uint8Array;
   bilingual: boolean;
   title?: string;
   onProgress?: (done: number, total: number) => void;
@@ -54,6 +57,8 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
   doc.registerFontkit(fontkit);
   const regular = new Face(await doc.embedFont(inp.regular, { subset: true }));
   const bold = new Face(await doc.embedFont(inp.bold, { subset: true }));
+  // The symbols of formulas the Chinese fonts lack (⊂ ℝ ⊤ ⟨ ⟩ …).
+  const symbols = inp.symbols?.length ? new Face(await doc.embedFont(inp.symbols, { subset: true })) : undefined;
   const byPage = new Map<number, Block[]>();
   // Every block of a page, translated or not, bounds the others' rooms.
   const allByPage = new Map<number, Block[]>();
@@ -84,7 +89,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
       const text = inp.items.get(b.id)!;
       const links = linksIn(b, vp.links ?? []);
       const marked = markLinks(text, matchLinks(text, links));
-      const set = drawBlock(page, vp.height, b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold);
+      const set = drawBlock(page, vp.height, b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols);
       covers.push(set.cover);
       for (const l of set.links) placed.push({ link: links[l.link]!, rect: l.rect });
     }
@@ -274,7 +279,7 @@ interface FontkitFont {
   layout(text: string): { glyphs: unknown[] };
 }
 
-/** Face measures and filters text for one embedded font. */
+/** Face measures text and finds glyphs in one embedded font. */
 class Face {
   private widths = new Map<string, number>();
   private fk: FontkitFont | null;
@@ -303,28 +308,77 @@ class Face {
     }
     return w;
   }
-  /** clean replaces or drops characters the font has no glyph for. */
-  clean(text: string): string {
-    if (!this.fk) return text;
-    let out = "";
-    for (const ch of text) {
-      const cp = ch.codePointAt(0)!;
-      if (this.fk.hasGlyphForCodePoint(cp)) out += ch;
-      else {
-        const sub = substitutes[ch];
-        if (sub && [...sub].every((c) => this.fk!.hasGlyphForCodePoint(c.codePointAt(0)!))) out += sub;
-        else if (/\s/.test(ch)) out += " ";
-      }
-    }
-    return out;
+  /** has tells whether the font has a glyph for the character ch. */
+  has(ch: string): boolean {
+    return !this.fk || this.fk.hasGlyphForCodePoint(ch.codePointAt(0)!);
   }
 }
 
+/**
+ * Stand-ins for characters no face has a glyph for. The Chinese fonts lack
+ * most of the symbols of formulas and the symbols face (Apple Symbols) has
+ * nearly all of them, so these show mostly when there is no symbols face.
+ * Each is short, to keep the formula's shape, and close in meaning: the
+ * subset relations read as the order they are (⊆ as ≤, ⊂ as <), as do
+ * ⪯ ⪰ ≺ ≻; ⟨ ⟩ become the Chinese angle brackets. A character with no
+ * stand-in here falls back to its compatibility decomposition without
+ * accents (ℝ and 𝔼 become R and E, 𝟙 becomes 1), and is dropped only when
+ * that has no glyph either.
+ */
 const substitutes: Record<string, string> = {
-  "−": "-", "∗": "*", "′": "'", "″": "''", "‖": "||", "⋯": "…", "·": "·", "∼": "~", "≈": "≈",
-  "→": "->", "←": "<-", "⇒": "=>", "≤": "<=", "≥": ">=", "≠": "!=", "∈": "∈", "⊙": "(.)", "⊕": "(+)", "⊗": "(x)",
-  "ℓ": "l", "ε": "ε", "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", " ": " ", " ": " ", "​": "",
+  "−": "-", "⋅": "·", "∗": "*", "⋆": "*", "′": "'", "″": "''", "‖": "||", "∣": "|", "⋯": "…", "∼": "~", "≃": "~=", "≅": "~=",
+  "→": "->", "←": "<-", "⇒": "=>", "⇐": "<=", "⇔": "<=>", "⟹": "=>", "⟸": "<=", "⟺": "<=>", "↦": "|->", "↔": "<->",
+  "≤": "<=", "≥": ">=", "≠": "!=", "≪": "<<", "≫": ">>", "≔": ":=", "≕": "=:", "≜": "=", "≝": "=",
+  "⊂": "<", "⊆": "≤", "⊊": "<", "⊃": ">", "⊇": "≥", "⊋": ">", "⪯": "≤", "⪰": "≥", "≼": "≤", "≽": "≥", "≺": "<", "≻": ">",
+  "∉": "¬∈", "∌": "¬∋", "∅": "Ø", "⊤": "T", "⊥": "_|_", "∘": "o", "⟨": "〈", "⟩": "〉", "⌊": "[", "⌋": "]", "⌈": "[", "⌉": "]",
+  "∀": "A", "∃": "E", "∇": "V", "∓": "-+", "⊙": "(.)", "⊕": "(+)", "⊗": "(x)", "⊖": "(-)", "ℓ": "l", "ℏ": "h",
+  "ϵ": "ε", "ϕ": "φ", "ϑ": "θ", "ϱ": "ρ", "ϖ": "π", "˜": "~", "ˆ": "^", "¯": "-", "˙": ".", "​": "",
 };
+
+/** A link's marks (markLinks), never set in the PDF. */
+const linkMark = /[\uE000-\uEFFF]/;
+const linkMarks = /[\uE000-\uEFFF]/g;
+
+/** The symbols of formulas: letterlike symbols, arrows, operators and
+ * delimiters, and × ÷ ±. The Chinese fonts that have them draw them full
+ * width, a wide space on each side ("Q ∈ ℝ"), so the symbols face sets
+ * them where it has them. The punctuation Chinese sets full width, · … —
+ * “ ”, stays in the text's face. */
+const mathSymbol = /[×÷±\u2100-\u214F\u2190-\u21FF\u2200-\u23FF\u27C0-\u27FF\u2980-\u2AFF]/;
+
+/**
+ * inFaces splits text into stretches, each in the face that has its
+ * glyphs: own, the text's face, or symbols, which goes first for the
+ * symbols of formulas. A character neither has goes to its stand-in
+ * (substitutes, or its decomposition) where they have that, or is dropped.
+ * Spaces stay in own.
+ */
+export function inFaces<F extends Metrics>(text: string, own: F, symbols?: F): { text: string; face: F }[] {
+  const out: { text: string; face: F }[] = [];
+  const put = (t: string, face: F) => {
+    const last = out[out.length - 1];
+    if (last?.face === face) last.text += t;
+    else out.push({ text: t, face });
+  };
+  const faceOf = (ch: string): F | undefined => {
+    if (ch === " ") return own;
+    if (symbols && mathSymbol.test(ch) && symbols.has(ch)) return symbols;
+    return own.has(ch) ? own : symbols?.has(ch) ? symbols : undefined;
+  };
+  for (const ch of text) {
+    if (linkMark.test(ch)) continue;
+    const f = faceOf(ch);
+    if (f) {
+      put(ch, f);
+      continue;
+    }
+    const stand = substitutes[ch] ?? ch.normalize("NFKD").replace(/\p{M}/gu, "");
+    if (stand === ch) continue;
+    const parts = [...stand].map((c) => [c, faceOf(c)] as const);
+    if (parts.every(([, pf]) => pf)) for (const [c, pf] of parts) put(c, pf!);
+  }
+  return out;
+}
 
 // ------------------------------------------------------------- the text
 
@@ -333,7 +387,10 @@ type Script = 0 | 1 | -1; // normal, superscript, subscript
 interface Run {
   text: string;
   script: Script;
-  /** Set in bold (<b>…</b> in the translation). */
+  /** A script within the script: the i of K_{S_i}. Scripts nested deeper
+   * stay at this level. */
+  inner?: Script;
+  /** Set in bold (<b>…</b> in the translation, \mathbf in a formula). */
   bold?: boolean;
   /** Set in italics (<i>…</i>). */
   italic?: boolean;
@@ -343,90 +400,249 @@ interface Run {
 
 const greek: Record<string, string> = {
   alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η", theta: "θ",
-  vartheta: "θ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π", rho: "ρ", sigma: "σ",
-  tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω", Gamma: "Γ", Delta: "Δ",
-  Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+  vartheta: "ϑ", iota: "ι", kappa: "κ", varkappa: "ϰ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", omicron: "ο", pi: "π",
+  varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ",
+  chi: "χ", psi: "ψ", omega: "ω", digamma: "ϝ", Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π",
+  Sigma: "Σ", Upsilon: "Υ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
+  varGamma: "Γ", varDelta: "Δ", varTheta: "Θ", varLambda: "Λ", varXi: "Ξ", varPi: "Π", varSigma: "Σ",
+  varUpsilon: "Υ", varPhi: "Φ", varPsi: "Ψ", varOmega: "Ω",
 };
 const symbols: Record<string, string> = {
-  cdot: "·", times: "×", div: "÷", pm: "±", mp: "∓", leq: "≤", le: "≤", geq: "≥", ge: "≥", neq: "≠", ne: "≠",
-  approx: "≈", sim: "~", simeq: "≃", equiv: "≡", propto: "∝", in: "∈", notin: "∉", subset: "⊂", subseteq: "⊆",
-  supset: "⊃", cup: "∪", cap: "∩", infty: "∞", sum: "∑", prod: "∏", int: "∫", partial: "∂", nabla: "∇",
-  rightarrow: "→", to: "→", leftarrow: "←", gets: "←", Rightarrow: "⇒", Leftarrow: "⇐", leftrightarrow: "↔",
-  mapsto: "↦", ldots: "…", cdots: "⋯", dots: "…", forall: "∀", exists: "∃", circ: "∘", odot: "⊙", oplus: "⊕",
-  otimes: "⊗", top: "⊤", perp: "⊥", langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉",
-  ell: "ℓ", prime: "′", star: "*", ast: "*", vert: "|", mid: "|", Vert: "‖", emptyset: "∅", neg: "¬",
-  land: "∧", lor: "∨", wedge: "∧", vee: "∨", "%": "%", "#": "#", "&": "&", _: "_", "{": "{", "}": "}", $: "$",
-  quad: " ", qquad: "  ", ",": " ", ";": " ", ":": " ", "!": "", " ": " ",
+  // Relations.
+  le: "≤", leq: "≤", ge: "≥", geq: "≥", leqslant: "⩽", geqslant: "⩾", leqq: "≦", geqq: "≧", ll: "≪", gg: "≫",
+  lll: "⋘", ggg: "⋙", ne: "≠", neq: "≠", approx: "≈", approxeq: "≊", sim: "∼", simeq: "≃", cong: "≅",
+  equiv: "≡", propto: "∝", varpropto: "∝", asymp: "≍", doteq: "≐", triangleq: "≜", coloneqq: "≔", coloneq: "≔",
+  Coloneqq: "⩴", eqqcolon: "≕", eqcolon: "≕", defeq: "≝", prec: "≺", succ: "≻", preceq: "⪯", succeq: "⪰",
+  preccurlyeq: "≼", succcurlyeq: "≽", precsim: "≾", succsim: "≿", lesssim: "≲", gtrsim: "≳", lessapprox: "⪅",
+  gtrapprox: "⪆", lessgtr: "≶", gtrless: "≷", nless: "≮", ngtr: "≯", nleq: "≰", ngeq: "≱", nsim: "≁",
+  in: "∈", ni: "∋", owns: "∋", notin: "∉", subset: "⊂", supset: "⊃", subseteq: "⊆", supseteq: "⊇",
+  subsetneq: "⊊", supsetneq: "⊋", nsubseteq: "⊈", nsupseteq: "⊉", sqsubset: "⊏", sqsupset: "⊐",
+  sqsubseteq: "⊑", sqsupseteq: "⊒", perp: "⊥", parallel: "∥", nparallel: "∦", mid: "|", nmid: "∤",
+  vdash: "⊢", dashv: "⊣", models: "⊨", vDash: "⊨", Vdash: "⊩", bowtie: "⋈", lhd: "⊲", rhd: "⊳",
+  unlhd: "⊴", unrhd: "⊵", triangleleft: "◁", triangleright: "▷", smile: "⌣", frown: "⌢",
+  // Operators.
+  pm: "±", mp: "∓", times: "×", div: "÷", cdot: "⋅", ast: "∗", star: "⋆", circ: "∘", bullet: "•",
+  oplus: "⊕", ominus: "⊖", otimes: "⊗", oslash: "⊘", odot: "⊙", cup: "∪", cap: "∩", sqcup: "⊔",
+  sqcap: "⊓", uplus: "⊎", setminus: "∖", smallsetminus: "∖", backslash: "\\", wedge: "∧", land: "∧",
+  vee: "∨", lor: "∨", dagger: "†", ddagger: "‡", dag: "†", ddag: "‡", amalg: "⨿", wr: "≀", diamond: "⋄",
+  bigcirc: "◯", ltimes: "⋉", rtimes: "⋊", cdotp: "⋅", centerdot: "⋅",
+  sum: "∑", prod: "∏", coprod: "∐", int: "∫", iint: "∬", iiint: "∭", oint: "∮", bigcup: "⋃", bigcap: "⋂",
+  bigoplus: "⨁", bigotimes: "⨂", bigodot: "⨀", biguplus: "⨄", bigsqcup: "⨆", bigvee: "⋁", bigwedge: "⋀",
+  // Arrows.
+  to: "→", rightarrow: "→", leftarrow: "←", gets: "←", leftrightarrow: "↔", Rightarrow: "⇒", Leftarrow: "⇐",
+  Leftrightarrow: "⇔", implies: "⟹", impliedby: "⟸", iff: "⟺", longrightarrow: "⟶", longleftarrow: "⟵",
+  longleftrightarrow: "⟷", Longrightarrow: "⟹", Longleftarrow: "⟸", Longleftrightarrow: "⟺", mapsto: "↦",
+  longmapsto: "⟼", hookrightarrow: "↪", hookleftarrow: "↩", uparrow: "↑", downarrow: "↓", updownarrow: "↕",
+  Uparrow: "⇑", Downarrow: "⇓", nearrow: "↗", searrow: "↘", swarrow: "↙", nwarrow: "↖", leadsto: "⇝",
+  rightharpoonup: "⇀", leftharpoonup: "↼", rightleftharpoons: "⇌", twoheadrightarrow: "↠", rightrightarrows: "⇉",
+  // Letters and signs.
+  infty: "∞", partial: "∂", nabla: "∇", forall: "∀", exists: "∃", nexists: "∄", emptyset: "∅", varnothing: "∅",
+  neg: "¬", lnot: "¬", top: "⊤", bot: "⊥", ell: "ℓ", hbar: "ℏ", hslash: "ℏ", imath: "ı", jmath: "ȷ", Re: "ℜ",
+  Im: "ℑ", wp: "℘", aleph: "ℵ", beth: "ℶ", angle: "∠", measuredangle: "∡", triangle: "△", square: "□", Box: "□",
+  Diamond: "◇", blacksquare: "■", checkmark: "✓", prime: "′", backprime: "‵", sharp: "♯", flat: "♭",
+  natural: "♮", clubsuit: "♣", diamondsuit: "♢", heartsuit: "♡", spadesuit: "♠", surd: "√", degree: "°",
+  S: "§", P: "¶", copyright: "©", pounds: "£", colon: ":",
+  ldots: "…", dots: "…", dotsc: "…", dotso: "…", cdots: "⋯", dotsb: "⋯", dotsm: "⋯", dotsi: "⋯", vdots: "⋮", ddots: "⋱",
+  // Delimiters.
+  vert: "|", lvert: "|", rvert: "|", Vert: "‖", lVert: "‖", rVert: "‖", "|": "‖", langle: "⟨", rangle: "⟩",
+  lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉", lbrace: "{", rbrace: "}", lbrack: "[", rbrack: "]",
+  // Escapes and spaces.
+  "%": "%", "#": "#", "&": "&", _: "_", "{": "{", "}": "}", $: "$", "\\": " ",
+  quad: " ", qquad: "  ", ",": " ", ";": " ", ":": " ", ">": " ", " ": " ", "!": "", "/": "", "-": "",
+  thinspace: " ", medspace: " ", thickspace: " ", enspace: " ", enskip: " ", negthinspace: "", negmedspace: "",
 };
-const named = new Set(["log", "exp", "max", "min", "arg", "sin", "cos", "tan", "lim", "det", "sup", "inf", "softmax", "argmax", "argmin", "Pr", "tanh", "sigmoid"]);
-const dropped = new Set(["left", "right", "big", "Big", "bigg", "Bigg", "displaystyle", "textstyle", "limits", "nolimits"]);
-const wrappers = new Set(["text", "textrm", "textbf", "textit", "mathrm", "mathbf", "mathit", "mathcal", "mathbb", "mathsf", "mathtt", "boldsymbol", "bm", "operatorname", "hat", "tilde", "bar", "vec", "overline", "underline", "widehat", "widetilde", "mathfrak"]);
+/** Operators set as their names. */
+const named = new Set([
+  "log", "ln", "lg", "exp", "max", "min", "arg", "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh",
+  "coth", "arcsin", "arccos", "arctan", "lim", "liminf", "limsup", "det", "dim", "ker", "deg", "gcd", "hom", "sup",
+  "inf", "Pr", "softmax", "argmax", "argmin", "sigmoid", "tr", "Tr", "diag", "rank", "sgn", "sign", "poly",
+  "polylog", "Var", "Cov", "KL", "ReLU", "erf",
+]);
+named.forEach((n) => (symbols[n] = n));
+symbols.bmod = "mod";
+/** \not before these. */
+const negated: Record<string, string> = {
+  in: "∉", ni: "∌", "=": "≠", "<": "≮", ">": "≯", le: "≰", leq: "≰", ge: "≱", geq: "≱", subset: "⊄", supset: "⊅",
+  subseteq: "⊈", supseteq: "⊉", equiv: "≢", sim: "≁", approx: "≉", mid: "∤", parallel: "∦", exists: "∄",
+};
+/** Commands without a mark of their own: sizes and styles of the text
+ * after them. \left and \right leave their delimiter. */
+const dropped = new Set([
+  "left", "right", "middle", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr",
+  "Biggl", "Biggr", "bigm", "Bigm", "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle", "limits",
+  "nolimits", "displaylimits", "nonumber", "notag", "allowbreak", "nobreak", "relax", "strut", "mathstrut", "rm",
+  "bf", "it", "sf", "tt", "cal", "boldmath", "unboldmath", "mathord", "mathbin", "mathrel", "mathpunct", "mathopen",
+  "mathclose", "mathinner", "small", "footnotesize", "scriptsize", "tiny", "normalsize", "large", "Large",
+]);
+/** Commands whose argument is not set: \hspace{1em} stands for a space. */
+const consumed: Record<string, string> = { label: "", hspace: " ", vspace: "", phantom: "", hphantom: "", vphantom: "", color: "", begin: "", end: "", tag: "" };
+/** Commands that set their argument as it is. */
+const wrappers = new Set([
+  "text", "textrm", "textnormal", "textup", "textsf", "texttt", "textit", "textsl", "textsc", "emph", "mbox", "hbox",
+  "mathrm", "mathit", "mathsf", "mathtt", "mathcal", "mathscr", "mathfrak", "mathnormal", "mathop", "operatorname",
+  "underline", "underbrace", "overbrace", "boxed", "fbox", "substack", "smash", "cancel", "ensuremath",
+]);
+/** Commands with a starred form: \operatorname*{argmax}. */
+const starred = new Set(["operatorname", "hspace", "vspace", "tag"]);
+const bolds = new Set(["textbf", "mathbf", "boldsymbol", "bm", "pmb", "mathbfit"]);
+const doubleStruck = new Set(["mathbb", "Bbb", "mathds", "mathbbm"]);
+/** Accents, by the mark set after a base they do not compose with, and
+ * the combining mark that composes them (ŷ). */
+const accents: Record<string, [string, string?]> = {
+  hat: ["ˆ", "̂"], widehat: ["ˆ", "̂"], tilde: ["˜", "̃"], widetilde: ["˜", "̃"],
+  bar: ["¯", "̄"], overline: ["¯", "̄"], vec: ["→"], overrightarrow: ["→"], overleftarrow: ["←"],
+  dot: ["˙", "̇"], ddot: ["¨", "̈"], check: ["ˇ", "̌"], widecheck: ["ˇ", "̌"],
+  breve: ["˘", "̆"], acute: ["´", "́"], grave: ["`", "̀"], mathring: ["˚", "̊"],
+};
+const struck: Record<string, string> = { C: "ℂ", H: "ℍ", N: "ℕ", P: "ℙ", Q: "ℚ", R: "ℝ", Z: "ℤ" };
+/** toStruck turns letters and digits into their double-struck forms. */
+const toStruck = (s: string) =>
+  s.replace(/[A-Za-z0-9]/g, (c) => {
+    const n = c.charCodeAt(0);
+    if (struck[c]) return struck[c]!;
+    if (n <= 57) return String.fromCodePoint(0x1d7d8 + n - 48);
+    return String.fromCodePoint(n <= 90 ? 0x1d538 + n - 65 : 0x1d552 + n - 97);
+  });
 
-/** latex turns a formula into runs of text, superscript and subscript:
- * enough for the inline math of translated prose, not a typesetter. */
+/**
+ * latex turns a formula into runs of text, superscript and subscript, and
+ * a script within a script: enough for the inline math of translated
+ * prose, not a typesetter. A command it does not know sets nothing, as
+ * spelling its name out would put a word in the formula that is not there;
+ * a {…} after it is set as a group, which shows the argument of the
+ * commands that take one (\mathscr{A} as A).
+ */
 export function latex(src: string): Run[] {
   let i = 0;
-  const runs: Run[] = [];
-  const push = (text: string, script: Script) => {
-    if (!text) return;
-    const last = runs[runs.length - 1];
-    if (last && last.script === script) last.text += text;
-    else runs.push({ text, script });
+  type Path = Script[];
+  const add = (to: Run[], r: Run) => {
+    if (!r.text) return;
+    const last = to[to.length - 1];
+    if (last && last.script === r.script && last.inner === r.inner && !!last.bold === !!r.bold) last.text += r.text;
+    else to.push({ ...r });
   };
-  // group reads one argument: {…} or a single token, as plain text.
-  const group = (): string => {
+  const run = (text: string, path: Path): Run => {
+    const r: Run = { text, script: path[0] ?? 0 };
+    if (path.length > 1) r.inner = path[1];
+    return r;
+  };
+  const one = (text: string, path: Path): Run[] => (text ? [run(text, path)] : []);
+  const textOf = (rs: Run[]) => rs.map((r) => r.text).join("");
+  const skipSpaces = () => {
     while (src[i] === " ") i++;
-    if (src[i] === "{") {
-      i++;
-      let depth = 1;
-      const start = i;
-      while (i < src.length && depth) {
-        if (src[i] === "{") depth++;
-        else if (src[i] === "}") depth--;
+  };
+  // seq reads up to the end of the group it is in, or of the formula.
+  const seq = (path: Path): Run[] => {
+    const rs: Run[] = [];
+    while (i < src.length && src[i] !== "}") {
+      const c = src[i]!;
+      if (c === "^" || c === "_") {
+        i++;
+        arg([...path, c === "^" ? 1 : -1]).forEach((r) => add(rs, r));
+      } else if (c === "\\") command(path).forEach((r) => add(rs, r));
+      else if (c === "{") group(path).forEach((r) => add(rs, r));
+      else {
+        add(rs, run(c === "~" ? " " : c, path));
         i++;
       }
-      return plain(src.slice(start, i - 1));
     }
-    if (src[i] === "\\") {
-      const m = /^\\([A-Za-z]+|.)/.exec(src.slice(i))!;
-      i += m[0].length;
-      return command(m[1]!);
-    }
-    return src[i++] ?? "";
+    return rs;
   };
-  const command = (name: string): string => {
-    if (greek[name]) return greek[name]!;
-    if (symbols[name] !== undefined) return symbols[name]!;
-    if (named.has(name)) return name;
-    if (dropped.has(name)) return "";
-    if (wrappers.has(name)) return group();
-    if (name === "frac" || name === "dfrac" || name === "tfrac") {
-      const a = group();
-      const b = group();
-      const wrap = (s: string) => ([...s].length > 1 ? `(${s})` : s);
-      return `${wrap(a)}/${wrap(b)}`;
+  const group = (path: Path): Run[] => {
+    i++;
+    const rs = seq(path);
+    if (src[i] === "}") i++;
+    return rs;
+  };
+  // arg reads one argument: {…}, a command or a character.
+  const arg = (path: Path): Run[] => {
+    skipSpaces();
+    if (i >= src.length || src[i] === "}") return [];
+    if (src[i] === "{") return group(path);
+    if (src[i] === "\\") return command(path);
+    const ch = String.fromCodePoint(src.codePointAt(i)!);
+    i += ch.length;
+    return one(ch, path);
+  };
+  // optional reads [ … ] if there is one, as plain text.
+  const optional = (): string => {
+    skipSpaces();
+    const end = src[i] === "[" ? src.indexOf("]", i) : -1;
+    if (end < 0) return "";
+    const text = textOf(latex(src.slice(i + 1, end)));
+    i = end + 1;
+    return text;
+  };
+  const command = (path: Path): Run[] => {
+    const m = /^\\([A-Za-z]+|.)?/.exec(src.slice(i))!;
+    i += m[0].length;
+    const name = m[1] ?? "";
+    if (starred.has(name) && src[i] === "*") i++;
+    if (greek[name]) return one(greek[name]!, path);
+    if (symbols[name] !== undefined) return one(symbols[name]!, path);
+    if (dropped.has(name)) {
+      if (src[i] === "." && (name === "left" || name === "right" || name === "middle")) i++;
+      return [];
+    }
+    if (consumed[name] !== undefined) {
+      arg(path);
+      return one(consumed[name]!, path);
+    }
+    if (wrappers.has(name)) return arg(path);
+    if (bolds.has(name)) return arg(path).map((r) => ({ ...r, bold: true }));
+    if (doubleStruck.has(name)) return arg(path).map((r) => ({ ...r, text: toStruck(r.text) }));
+    if (name === "textcolor" || name === "colorbox") {
+      arg(path);
+      return arg(path);
+    }
+    const accent = accents[name];
+    if (accent) {
+      const base = arg(path);
+      const text = textOf(base);
+      const composed = accent[1] && base.length === 1 ? (text + accent[1]).normalize("NFC") : "";
+      if ([...composed].length === 1) return one(composed, path);
+      const wrapped = [...text].length > 1 ? [...one("(", path), ...base, ...one(")", path)] : base;
+      return [...wrapped, ...one(accent[0], [...path, 1])];
+    }
+    if (name === "frac" || name === "dfrac" || name === "tfrac" || name === "cfrac") {
+      const wrap = (rs: Run[]) => ([...textOf(rs)].length > 1 ? [...one("(", path), ...rs, ...one(")", path)] : rs);
+      const a = wrap(arg(path));
+      const b = wrap(arg(path));
+      return [...a, ...one("/", path), ...b];
+    }
+    if (name === "binom" || name === "dbinom" || name === "tbinom") {
+      const a = arg(path);
+      const b = arg(path);
+      return [...one("C(", path), ...a, ...one(",", path), ...b, ...one(")", path)];
     }
     if (name === "sqrt") {
-      const a = group();
-      return [...a].length > 1 ? `√(${a})` : `√${a}`;
+      // The index of a root before it, raised: ³√x.
+      const index = one(optional(), [...path, 1]);
+      const a = arg(path);
+      const body = [...textOf(a)].length > 1 ? [...one("√(", path), ...a, ...one(")", path)] : [...one("√", path), ...a];
+      return [...index, ...body];
     }
-    return name;
+    if (name === "overset" || name === "stackrel" || name === "underset") {
+      const over = arg([...path, name === "underset" ? -1 : 1]);
+      return [...arg(path), ...over];
+    }
+    if (name === "pmod") return [...one(" (mod ", path), ...arg(path), ...one(")", path)];
+    if (name === "not") {
+      skipSpaces();
+      const n = /^\\([A-Za-z]+)|^./.exec(src.slice(i));
+      const neg = n ? negated[n[1] ?? n[0]] : undefined;
+      if (n && neg) {
+        i += n[0].length;
+        return one(neg, path);
+      }
+      return [];
+    }
+    return [];
   };
-  const plain = (s: string) => latex(s).map((r) => r.text).join("");
+  const runs: Run[] = [];
   while (i < src.length) {
-    const c = src[i]!;
-    if (c === "^" || c === "_") {
-      i++;
-      push(group(), c === "^" ? 1 : -1);
-    } else if (c === "\\") {
-      const m = /^\\([A-Za-z]+|.)/.exec(src.slice(i))!;
-      i += m[0].length;
-      push(command(m[1]!), 0);
-    } else if (c === "{" || c === "}") i++;
-    else {
-      push(c === "~" ? " " : c, 0);
-      i++;
-    }
+    seq([]).forEach((r) => add(runs, r));
+    if (src[i] === "}") i++; // a brace closing nothing
   }
   return runs;
 }
@@ -440,7 +656,7 @@ export function runsOf(text: string): Run[] {
   const state: LinkState = {};
   const add = (r: Run) => {
     const prev = out[out.length - 1];
-    if (prev && prev.script === r.script && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic && prev.link === r.link) prev.text += r.text;
+    if (prev && prev.script === r.script && prev.inner === r.inner && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic && prev.link === r.link) prev.text += r.text;
     else out.push({ ...r });
   };
   const words = (t: string, bold: boolean, italic: boolean) => {
@@ -450,7 +666,11 @@ export function runsOf(text: string): Run[] {
     let last = 0;
     for (let m = re.exec(part); m; m = re.exec(part)) {
       words(part.slice(last, m.index), bold, italic);
-      for (const r of latex(m[1]!)) add({ ...r, bold, italic });
+      // A formula is in the link it starts in; the marks in it move on
+      // where the next words are.
+      const link = state.link !== undefined ? { link: state.link } : {};
+      linkParts(m[1]!, state);
+      for (const r of latex(m[1]!.replace(linkMarks, ""))) add({ ...r, bold: bold || !!r.bold, italic, ...link });
       last = m.index + m[0].length;
     }
     words(part.slice(last), bold, italic);
@@ -460,16 +680,18 @@ export function runsOf(text: string): Run[] {
 
 // ----------------------------------------------------------- line breaks
 
-/** Metrics measures and filters text for one font: Face, or a stand-in in
- * tests. */
+/** Metrics measures text and finds glyphs in one font: Face, or a
+ * stand-in in tests. */
 export interface Metrics {
   width(text: string): number;
-  clean(text: string): string;
+  has(ch: string): boolean;
 }
 
 export interface Atom<F extends Metrics = Face> {
   text: string;
   script: Script;
+  /** The script within the script (Run). */
+  inner?: Script;
   face: F;
   space: boolean;
   /** Set slanted, as italics. */
@@ -487,20 +709,31 @@ export interface Atom<F extends Metrics = Face> {
 const cjk = /[⺀-鿿豈-﫿　-〿＀-￯]/;
 const noStart = /^[，。、；：？！）」』”’》〉】%,.;:!?)\]}·…—～]/;
 const noEnd = /[（「『“‘《〈【(\[{]$/;
-const scale = (s: Script) => (s === 0 ? 1 : 0.7);
+/** The size of a script, and of a script within it. */
+const scale = (s: Script, inner?: Script) => (s === 0 ? 1 : inner ? 0.55 : 0.7);
+/** How far a script is raised, at size 1: a script within a script from
+ * that script's baseline. */
+const rise = (s: Script, inner?: Script) => (s === 1 ? 0.36 : s === -1 ? -0.14 : 0) + (inner === 1 ? 0.22 : inner === -1 ? -0.1 : 0);
 
 /** atomsOf breaks runs into what a line may break between, in face, or
- * in bold for bold runs, and slanted for italic ones. It keeps the Chinese rules for line breaks, no
- * closing punctuation at the start of a line and no opening one at its end,
- * by gluing atoms to the one before them, whatever their script and face. */
-export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F): Atom<F>[] {
+ * in bold for bold runs, and slanted for italic ones. What their font has
+ * no glyph for is set in symbols, when it has the glyph: each atom is in
+ * the face that draws it, which measures it. It keeps the Chinese rules
+ * for line breaks, no closing punctuation at the start of a line and no
+ * opening one at its end, by gluing atoms to the one before them, whatever
+ * their script and face. */
+export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F, symbols?: F): Atom<F>[] {
   const atoms: Atom<F>[] = [];
   for (const r of runs) {
-    const f = r.bold ? bold : face;
-    const text = f.clean(r.text.replace(/\s+/g, " "));
-    for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
-      const t = m[0];
-      atoms.push({ text: t, script: r.script, face: f, space: t.startsWith(" "), italic: !!r.italic, w: f.width(t) * scale(r.script), ...(r.link !== undefined ? { link: r.link } : {}) });
+    const own = r.bold ? bold : face;
+    for (const { text, face: f } of inFaces(r.text.replace(/\s+/g, " "), own, symbols)) {
+      for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
+        const t = m[0];
+        atoms.push({
+          text: t, script: r.script, ...(r.inner ? { inner: r.inner } : {}), face: f, space: t.startsWith(" "), italic: !!r.italic,
+          w: f.width(t) * scale(r.script, r.inner), ...(r.link !== undefined ? { link: r.link } : {}),
+        });
+      }
     }
   }
   let prev = -1; // the last atom that is not a space
@@ -620,10 +853,10 @@ export function linkRects<F extends Metrics>(set: SetBlock<F>, x0: number, y0: n
 /** drawBlock sets a block's translation in face, its bold spans in bold,
  * its italic ones slanted, in its room, and tells what it covers and where
  * the links marked in it are. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: string, face: Face, bold: Face): { cover: Rect; links: { link: number; rect: Rect }[] } {
+function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face): { cover: Rect; links: { link: number; rect: Rect }[] } {
   const heading = b.kind === "heading";
   const maxW = Math.max(1, room.w - 2 * PAD);
-  const set = setBlock(atomsOf(runsOf(text), face, bold), b, room);
+  const set = setBlock(atomsOf(runsOf(text), face, bold, symbols), b, room);
   const { size, lines, lineH, h, over } = set;
   // Cover the original paragraph and what the translation takes past it:
   // no more of its room than it needs, which may hold what is not a block,
@@ -645,16 +878,17 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: str
     // Atoms of one script, face and slant go out as one string.
     let i = 0;
     while (i < line.atoms.length) {
-      const { script, face: f, italic } = line.atoms[i]!;
+      const { script, inner, face: f, italic } = line.atoms[i]!;
       let s = "";
       let w = 0;
-      while (i < line.atoms.length && line.atoms[i]!.script === script && line.atoms[i]!.face === f && !!line.atoms[i]!.italic === !!italic) {
+      const alike = (a: Atom) => a.script === script && a.inner === inner && a.face === f && !!a.italic === !!italic;
+      while (i < line.atoms.length && alike(line.atoms[i]!)) {
         s += line.atoms[i]!.text;
         w += line.atoms[i]!.w;
         i++;
       }
-      const fs = size * scale(script);
-      const dy = script === 1 ? size * 0.36 : script === -1 ? -size * 0.14 : 0;
+      const fs = size * scale(script, inner);
+      const dy = size * rise(script, inner);
       // pdf-lib's ySkew shears x by y, leaning the glyphs to the right.
       if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color: ink, ...(italic ? { ySkew: SLANT } : {}) });
       x += w + tc * [...s].length;
