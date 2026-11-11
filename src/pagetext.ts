@@ -2,6 +2,7 @@
 // scripts/layout-dump.ts alike.
 import type { PDFPageProxy } from "pdfjs-dist";
 import type { PageText } from "./layout";
+import { anchorLinks, type LinkSource, type PageLink } from "./links";
 
 /** pageText reads a page's text items, their fonts' metrics, and the real
  * names of the fonts, which tell bold and italic text apart.
@@ -34,4 +35,25 @@ export async function pageText(page: PDFPageProxy): Promise<PageText> {
     styles: tc.styles as PageText["styles"],
     fonts,
   };
+}
+
+/** pageLinks reads a page's links, internal ones and URLs, with the words
+ * they lie on (anchorLinks), placed by the widths of the fonts' glyphs. */
+export async function pageLinks(page: PDFPageProxy): Promise<PageLink[]> {
+  const annots = ((await page.getAnnotations()) as (LinkSource & { subtype?: string })[]).filter((a) => a.subtype === "Link" && (a.dest || a.url));
+  if (!annots.length) return [];
+  const vp = page.getViewport({ scale: 1 });
+  const tc = await page.getTextContent();
+  const items = tc.items.filter((x) => "str" in x) as PageText["items"];
+  const ids = new Set(items.filter((it) => it.str).map((it) => it.fontName));
+  const known = (id: string) => page.commonObjs.has(id);
+  if ([...ids].some((id) => !known(id))) await page.getOperatorList().catch(() => {});
+  const widths: Record<string, Record<number, number>> = {};
+  for (const id of ids) {
+    if (!known(id)) continue;
+    // Simple fonts only: a composite font's widths go by CID, not by character.
+    const f = page.commonObjs.get(id) as { widths?: unknown; composite?: unknown; type?: unknown } | null;
+    if (f && !f.composite && f.type !== "Type3" && f.widths && typeof f.widths === "object") widths[id] = f.widths as Record<number, number>;
+  }
+  return anchorLinks({ viewportTransform: vp.transform, items, widths }, annots.map((a) => ({ rect: a.rect, dest: a.dest, url: a.url })));
 }

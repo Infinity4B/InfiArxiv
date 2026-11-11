@@ -1,0 +1,420 @@
+// The links of a paper in its translation: where each link annotation of
+// the original (a citation, a reference to a figure, table, section or
+// appendix, a URL) points to in the translated text, so that the reader
+// and the exported PDF can link the same words again. Pure functions, so
+// they run in Node for tests.
+import type { TextItem } from "./layout";
+import type { Box } from "./room";
+
+/** A box in top-left page units. */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** A link annotation as pdf.js reads it. */
+export interface LinkSource {
+  /** In PDF space: [x1, y1, x2, y2]. */
+  rect: number[];
+  /** Where an internal link goes: a named or an explicit destination. */
+  dest?: string | unknown[] | null;
+  url?: string | null;
+}
+
+/** A link of a page, with the original words it lies on. */
+export interface PageLink {
+  rect: Rect;
+  dest?: string | unknown[];
+  url?: string;
+  /** The words under the link, as far as whole words go: 38, 2, D. */
+  text: string;
+  /** The label in it: the number or letter a reference is known by. */
+  label: string;
+  /** The page's text just before the label, and just after it. */
+  pre: string;
+  post: string;
+}
+
+/** The text of a page with what draws it, to read the words under links. */
+export interface LinkPage {
+  /** pdf.js's viewport transform at scale 1. */
+  viewportTransform: number[];
+  items: TextItem[];
+  /** The glyph widths, in thousandths of an em, of each font by character
+   * code (pdf.js's font.widths). Without them a guess is made. */
+  widths?: Record<string, Record<number, number> | undefined>;
+}
+
+/** A label: a number, a letter, or both, with dots in it (2, 38, D, C.9, 2.1). */
+const LABEL = /[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*/g;
+
+const apply = (m: number[], x: number, y: number): [number, number] => [m[0]! * x + m[2]! * y + m[4]!, m[1]! * x + m[3]! * y + m[5]!];
+
+/** toRect turns a rect in PDF space into top-left page units. */
+export function toRect(t: number[], r: number[]): Rect {
+  const [x1, y1] = apply(t, r[0]!, r[1]!);
+  const [x2, y2] = apply(t, r[2]!, r[3]!);
+  return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+}
+
+/** Widths, in ems, of what fonts without widths are guessed to have:
+ * about Times'. */
+const guess = (ch: string) =>
+  /[0-9]/.test(ch) ? 0.5 : /[a-z]/.test(ch) ? (/[ilj]/.test(ch) ? 0.28 : /[mw]/.test(ch) ? 0.75 : 0.47)
+    : /[A-Z]/.test(ch) ? (/[IJ]/.test(ch) ? 0.36 : /[MW]/.test(ch) ? 0.9 : 0.68)
+    : /[.,:;'!|]/.test(ch) ? 0.27 : /[()[\]\-/]/.test(ch) ? 0.33 : ch.codePointAt(0)! > 0x2e80 ? 1 : 0.5;
+
+interface Glyphs {
+  /** The page's text, the items one after the other. */
+  text: string;
+  /** For each character: its left and right edges, its baseline and its
+   * size, in top-left page units. NaN where nothing is drawn. */
+  x0: number[];
+  x1: number[];
+  base: number[];
+  size: number[];
+}
+
+/** glyphs places each character of a page's text, from its item's
+ * position and width and the widths of the font's glyphs. pdf.js puts the
+ * spaces between words where it finds gaps, so a justified line's extra
+ * space goes to its spaces. */
+function glyphs(page: LinkPage): Glyphs {
+  const g: Glyphs = { text: "", x0: [], x1: [], base: [], size: [] };
+  const t = page.viewportTransform;
+  const push = (s: string, x0: number, x1: number, base: number, size: number) => {
+    g.text += s;
+    for (let k = 0; k < s.length; k++) g.x0.push(x0), g.x1.push(x1), g.base.push(base), g.size.push(size);
+  };
+  for (const it of page.items) {
+    const s = it.str;
+    const m = it.transform;
+    const [ox, oy] = apply(t, m[4]!, m[5]!);
+    // The text runs left to right on the page as shown: its direction in
+    // page units, and its size.
+    const [ex, ey] = apply(t, m[4]! + m[0]!, m[5]! + m[1]!);
+    const [ux, uy] = apply(t, m[4]! + m[2]!, m[5]! + m[3]!);
+    const hscale = Math.hypot(ex - ox, ey - oy);
+    const size = Math.hypot(ux - ox, uy - oy);
+    if (!s || !(hscale > 0) || Math.abs(ey - oy) > 0.01 * hscale || ex < ox) {
+      push(s, NaN, NaN, NaN, NaN);
+      if (it.hasEOL) push(" ", NaN, NaN, NaN, NaN);
+      continue;
+    }
+    const widths = page.widths?.[it.fontName];
+    const chars = [...s];
+    const em = chars.map((ch) => {
+      const w = ch.length === 1 && ch.charCodeAt(0) < 0x7f ? widths?.[ch.charCodeAt(0)] : undefined;
+      return w ? w / 1000 : guess(ch);
+    });
+    // What each character takes at the item's size, spaces a guess.
+    const natural = chars.map((ch, k) => (ch === " " ? 0.25 : em[k]!) * hscale);
+    const spaces = chars.filter((ch) => ch === " ").length;
+    const ink = natural.reduce((sum, w, k) => sum + (chars[k] === " " ? 0 : w), 0);
+    const width = it.width * (hscale / Math.hypot(m[0]!, m[1]!));
+    // Spaces take what the glyphs leave, unless that is implausible: then
+    // every character stretches alike.
+    const gap = spaces ? (width - ink) / spaces : -1;
+    const fit = gap >= 0 && gap < 1.5 * hscale;
+    const k = width / Math.max(1e-6, ink + spaces * 0.25 * hscale);
+    let x = ox;
+    chars.forEach((ch, i) => {
+      const w = fit ? (ch === " " ? gap : natural[i]!) : natural[i]! * k;
+      push(ch, x, x + w, oy, size);
+      x += w;
+    });
+    if (it.hasEOL) push(" ", NaN, NaN, NaN, NaN);
+  }
+  return g;
+}
+
+/** anchorLinks finds the words under a page's links, internal ones and
+ * URLs; other links, such as named actions, are left out. */
+export function anchorLinks(page: LinkPage, sources: LinkSource[]): PageLink[] {
+  const g = glyphs(page);
+  const tokens = [...g.text.matchAll(LABEL)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  const out: PageLink[] = [];
+  for (const src of sources) {
+    const dest = src.dest ?? undefined;
+    const url = src.url ?? undefined;
+    if (!dest && !url) continue;
+    const rect = toRect(page.viewportTransform, src.rect);
+    // The characters in the rect: on its line, and centred inside it.
+    const inside = (k: number) => {
+      const size = g.size[k]!;
+      if (!(size > 0)) return false;
+      const top = g.base[k]! - 0.75 * size;
+      const bottom = g.base[k]! + 0.2 * size;
+      const v = Math.min(bottom, rect.y + rect.h) - Math.max(top, rect.y);
+      const c = (g.x0[k]! + g.x1[k]!) / 2;
+      return v > 0.4 * Math.min(bottom - top, rect.h) && c >= rect.x - 0.5 && c <= rect.x + rect.w + 0.5;
+    };
+    let start = -1;
+    let end = -1;
+    for (let k = 0; k < g.text.length; k++) {
+      if (!inside(k)) continue;
+      if (start < 0) start = k;
+      end = k + 1;
+    }
+    const link: PageLink = { rect, text: "", label: "", pre: "", post: "", ...(dest ? { dest } : {}), ...(url ? { url } : {}) };
+    out.push(link);
+    if (start < 0) continue;
+    // The label: the first word the rect covers most of, or else the one
+    // it covers most of all; and the words cut at the rect's edges whole.
+    const covered = (tk: { start: number; end: number }) => Math.max(0, Math.min(g.x1[tk.end - 1]!, rect.x + rect.w) - Math.max(g.x0[tk.start]!, rect.x));
+    const part = (tk: { start: number; end: number }) => covered(tk) / Math.max(1e-6, g.x1[tk.end - 1]! - g.x0[tk.start]!);
+    const near = tokens.filter((tk) => tk.end > start && tk.start < end);
+    const label = near.find((tk) => part(tk) >= 0.5) ?? near.reduce<(typeof near)[number] | undefined>((a, tk) => (!a || covered(tk) > covered(a) ? tk : a), undefined);
+    const first = near[0];
+    const last = near[near.length - 1];
+    if (first && first.start < start) start = first.start;
+    if (last && last.end > end) end = last.end;
+    link.text = g.text.slice(start, end).trim();
+    const from = label?.start ?? start;
+    const to = label?.end ?? end;
+    link.label = label ? g.text.slice(label.start, label.end) : "";
+    // Enough to see the brackets around a long list of citations.
+    link.pre = g.text.slice(Math.max(0, from - 200), from);
+    link.post = g.text.slice(to, to + 200);
+  }
+  return out;
+}
+
+/** linksIn returns the links of a page whose middle lies in a block. */
+export function linksIn(b: Box, links: PageLink[]): PageLink[] {
+  return links.filter((l) => {
+    const cx = l.rect.x + l.rect.w / 2;
+    const cy = l.rect.y + l.rect.h / 2;
+    return cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h;
+  });
+}
+
+// ---------------------------------------------------------- what they are
+
+/** What the words before a label call what it refers to, and what the
+ * translation calls it. */
+const KINDS: { kind: string; en: RegExp; zh: string[] }[] = [
+  { kind: "figure", en: /figures?|figs?\./, zh: ["图"] },
+  { kind: "table", en: /tables?|tabs?\./, zh: ["表"] },
+  { kind: "section", en: /sections?|secs?\.|§/, zh: [] },
+  { kind: "appendix", en: /appendix|appendices|apps?\./, zh: ["附录"] },
+  { kind: "definition", en: /definitions?|defs?\./, zh: ["定义"] },
+  { kind: "theorem", en: /theorems?|thms?\./, zh: ["定理"] },
+  { kind: "lemma", en: /lemmas?|lemmata/, zh: ["引理"] },
+  { kind: "corollary", en: /corollary|corollaries|cors?\./, zh: ["推论"] },
+  { kind: "proposition", en: /propositions?|props?\./, zh: ["命题"] },
+  { kind: "remark", en: /remarks?/, zh: ["注记", "备注", "注"] },
+  { kind: "assumption", en: /assumptions?/, zh: ["假设"] },
+  { kind: "example", en: /examples?/, zh: ["示例", "例"] },
+  { kind: "algorithm", en: /algorithms?|algs?\./, zh: ["算法"] },
+  { kind: "equation", en: /equations?|eqns?\.|eqs?\./, zh: ["公式", "方程", "等式", "式"] },
+  { kind: "line", en: /lines?/, zh: [] },
+];
+
+/** Between the labels of a list: Figures 2, 3 and 4. */
+const EN_SEP = String.raw`\s*(?:,|and|&|or|to|–|-)\s*`;
+const EN_LIST = String.raw`(?:\(?[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\)?(?:\([a-z]\))?${EN_SEP})*`;
+
+/** Destinations LaTeX names for what is not a citation. */
+const NOT_CITE = /^(?:figure|table|section|subsection|subsubsection|paragraph|appendix|chapter|equation|theorem|algorithm|lstlisting|Item|page|Hfootnote)\./i;
+
+export interface Anchor {
+  kind: string;
+  label: string;
+  /** The label follows others of a list: the 3 of Figures 2 and 3. */
+  listed?: boolean;
+}
+
+/** anchorOf tells what a link's words are, or null if it cannot tell
+ * well enough to find them in a translation. */
+export function anchorOf(l: PageLink): Anchor | null {
+  if (l.url) return { kind: "url", label: l.url };
+  if (typeof l.dest === "string" && /^Hfootnote/.test(l.dest)) return null;
+  if (l.label) {
+    // Words broken across lines: Ta- ble 6.
+    const pre = l.pre.replace(/([a-z])- ([a-z])/g, "$1$2");
+    for (const k of KINDS) {
+      const m = new RegExp(String.raw`(?:^|[^A-Za-z])(?:${k.en.source})\s*(${EN_LIST})\(?$`, "i").exec(pre);
+      if (m) return { kind: k.kind, label: l.label, ...(m[1] ? { listed: true } : {}) };
+    }
+    // In brackets: a citation, [38] or one of [1, 2, 3, 4], unless its
+    // destination is named for something else.
+    const named = typeof l.dest === "string" && NOT_CITE.test(l.dest);
+    if (!named && /\[[^[\]]*$/.test(l.pre) && /^[^[\]]*\]/.test(l.post)) return { kind: "cite", label: l.label };
+    // An equation by its number alone: (1).
+    if (typeof l.dest === "string" && /^equation\./.test(l.dest) && /\($/.test(pre) && /^\)/.test(l.post)) return { kind: "eqref", label: l.label };
+  }
+  // Words a translation keeps as they are, such as a model's name.
+  if ([...l.text].length >= 3 && /[A-Za-z]/.test(l.text) && /^[\w.\-/]+$/.test(l.text)) return { kind: "text", label: l.text };
+  return null;
+}
+
+// ---------------------------------------------------- in the translation
+
+/** A stretch of a translation that a link of its block goes on: from
+ * start to end, in the translation's own text, markup and all. */
+export interface LinkSpan {
+  start: number;
+  end: number;
+  /** The link's index in the block's links. */
+  link: number;
+}
+
+const MATH = /\$[^$\n]{1,400}?\$/g;
+const TAG = /<\/?[bi]>/g;
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Nothing of a label may go on after it: 2 is not 21, nor 2.1. */
+const END = String.raw`(?![A-Za-z0-9]|\.[A-Za-z0-9])`;
+const ZH_SEP = String.raw`\s*(?:,|，|、|和|与|及|以及|或|至|到|–|-|~|～)\s*`;
+const ZH_LIST = String.raw`(?:[(（]?[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*[)）]?(?:[(（][a-z][)）])?${ZH_SEP})+`;
+
+/** spans finds where an anchor's words are in a translation, as the
+ * translation shows them: [38] as it is, Figure 2 as 图 2, Section 3 as
+ * 第 3 节, a URL as it is. */
+function find(plain: string, a: Anchor): { start: number; end: number }[] {
+  // All the matches of re; or, with label, the label alone, which re
+  // captures last, at the end of what it matches.
+  const all = (re: RegExp, label = false) =>
+    [...plain.matchAll(re)].map((m) => {
+      const end = m.index + m[0].length;
+      return { start: label ? end - m[m.length - 1]!.length : m.index, end };
+    });
+  const L = esc(a.label);
+  if (a.kind === "cite") {
+    const out: { start: number; end: number }[] = [];
+    for (const m of plain.matchAll(/[[［]([^[\]［］\n]{1,400})[\]］]/g)) {
+      for (const t of m[1]!.matchAll(LABEL)) {
+        if (t[0] !== a.label) continue;
+        const start = m.index + 1 + t.index;
+        out.push({ start, end: start + t[0].length });
+      }
+    }
+    return out;
+  }
+  if (a.kind === "url") {
+    const bare = a.label.replace(/^[a-z]+:\/\//i, "");
+    const found = all(new RegExp(String.raw`(?:[a-z]+://)?${esc(bare)}/?`, "gi"));
+    if (found.length) return found;
+    // A part of the URL: what a line break left of it in the paragraph.
+    return [...plain.matchAll(/(?:https?:(?:\/\/)?|www\.)[^\s<>"'，。；、）」】]*/gi)]
+      .filter((m) => {
+        const t = m[0].replace(/[.,;:)\]]+$/, (p) => (/^https?:$/i.test(m[0]) ? p : ""));
+        return t.length >= 6 && a.label.toLowerCase().startsWith(t.toLowerCase());
+      })
+      .map((m) => ({ start: m.index, end: m.index + m[0].length }));
+  }
+  if (a.kind === "text") return all(new RegExp(String.raw`(?<![A-Za-z0-9])${L}${END}`, "g"));
+  if (a.kind === "eqref") return all(new RegExp(String.raw`[(（]${L}[)）]`, "g"));
+  // A label of a list, the 3 of 图 2 和 3, or one named again, 图 2 和图 3.
+  const listed = (words: string) => (a.listed ? all(new RegExp(String.raw`(?:${words})\s*${ZH_LIST}(${L})${END}`, "g"), true) : []);
+  if (a.kind === "section" || a.kind === "line") {
+    // 第 3 节, 3 节, 节 3; 第 10 行, 行 10.
+    const unit = a.kind === "section" ? "节|章|部分" : "行";
+    const before = a.kind === "section" ? "章节|小节|节|§" : "行";
+    return [
+      ...all(new RegExp(String.raw`第\s*${L}${END}\s*(?:${unit})`, "g")),
+      ...all(new RegExp(String.raw`(?<![A-Za-z0-9.第]\s*)${L}${END}\s*(?:${unit})`, "g")),
+      ...all(new RegExp(String.raw`(?:${before})\s*${L}${END}`, "g")),
+      ...listed("第"),
+      ...listed(before),
+    ];
+  }
+  const k = KINDS.find((k) => k.kind === a.kind);
+  if (!k) return [];
+  const words = k.zh.map(esc).join("|");
+  // A label in brackets keeps them: 式 (3), 式（3）.
+  return [...all(new RegExp(String.raw`(?:${words})\s*(?:[(（]${L}[)）]|${L}${END})`, "g")), ...listed(words)];
+}
+
+/** targetOf names where a link goes, to tell links apart. */
+const targetOf = (l: PageLink) => (l.url ? `url:${l.url}` : `dest:${JSON.stringify(l.dest)}`);
+
+/** matchLinks finds the words of a translation that a block's links go on.
+ * Links are told apart by what their words are: a citation by its number,
+ * a figure by its number, and so on. Every place a translation names what
+ * one link or several links to one target name gets that target; where
+ * links with one label go to different targets, the places get them in
+ * order, if there are as many. Anything else is left unlinked: no link
+ * ever goes on the wrong words. */
+export function matchLinks(text: string, links: PageLink[]): LinkSpan[] {
+  if (!links.length) return [];
+  // Formulas and tags are never linked, nor linked across: they become
+  // blanks of their length, so that places stay those of the text.
+  const blank = (m: string) => "\u0001".repeat(m.length);
+  const plain = text.replace(MATH, blank).replace(TAG, blank);
+  const groups = new Map<string, { anchor: Anchor; links: number[] }>();
+  links.forEach((l, i) => {
+    const a = anchorOf(l);
+    if (!a) return;
+    const key = `${a.kind}\n${a.label}\n${a.listed ? 1 : 0}`;
+    const g = groups.get(key) ?? { anchor: a, links: [] };
+    g.links.push(i);
+    groups.set(key, g);
+  });
+  const spans: LinkSpan[] = [];
+  for (const g of groups.values()) {
+    const places = find(plain, g.anchor).sort((a, b) => a.start - b.start);
+    if (!places.length) continue;
+    const one = new Set(g.links.map((i) => targetOf(links[i]!))).size === 1;
+    if (one) for (const p of places) spans.push({ ...p, link: g.links[0]! });
+    else if (places.length === g.links.length) places.forEach((p, n) => spans.push({ ...p, link: g.links[n]! }));
+  }
+  // No two links on the same words: the first, then the longer, wins.
+  spans.sort((a, b) => a.start - b.start || b.end - a.end);
+  const out: LinkSpan[] = [];
+  for (const s of spans) if (!out.length || s.start >= out[out.length - 1]!.end) out.push(s);
+  return out;
+}
+
+// ---------------------------------------------------- marks in the text
+
+/** Marks put into a translation where its links start and end, for the
+ * code that sets it to carry them through its own markup: characters of
+ * Unicode's Private Use Area, which no translation has. */
+const CLOSE = 0xe000;
+const OPEN = 0xe100;
+const MARK = /[\uE000-\uEFFF]/;
+const MARKS = /[\uE000-\uEFFF]/g;
+
+/** markLinks puts the marks of spans into a translation. */
+export function markLinks(text: string, spans: LinkSpan[]): string {
+  let out = "";
+  let last = 0;
+  for (const s of [...spans].sort((a, b) => a.start - b.start)) {
+    if (s.start < last || s.link > 0xeff) continue;
+    out += text.slice(last, s.start) + String.fromCharCode(OPEN + s.link) + text.slice(s.start, s.end) + String.fromCharCode(CLOSE);
+    last = s.end;
+  }
+  return out + text.slice(last);
+}
+
+/** The link open where a stretch of marked text starts. */
+export interface LinkState {
+  link?: number;
+}
+
+/** linkParts splits marked text into parts in a link or not, from the
+ * state where the text before it left off, and leaves the state where it
+ * ends. */
+export function linkParts(text: string, state: LinkState): { text: string; link?: number }[] {
+  if (!MARK.test(text)) return [{ text, ...(state.link !== undefined ? { link: state.link } : {}) }];
+  const out: { text: string; link?: number }[] = [];
+  let last = 0;
+  const flush = (end: number) => {
+    if (end > last) out.push({ text: text.slice(last, end), ...(state.link !== undefined ? { link: state.link } : {}) });
+  };
+  for (const m of text.matchAll(MARKS)) {
+    flush(m.index);
+    const c = m[0].charCodeAt(0);
+    if (c === CLOSE) delete state.link;
+    else state.link = c - OPEN;
+    last = m.index + 1;
+  }
+  flush(text.length);
+  return out;
+}
+
+/** stripLinks takes the marks out of marked text. */
+export const stripLinks = (text: string) => text.replace(MARKS, "");

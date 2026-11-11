@@ -4,7 +4,8 @@
 // user is waiting for goes first.
 import * as pdfjs from "pdfjs-dist";
 import { TranslatorService, type LibraryPaper, type Translation } from "./mygo";
-import { exportPDF, toBase64 } from "./pdfexport";
+import { pageLinks } from "./pagetext";
+import { exportPDF, toBase64, type ExportPage } from "./pdfexport";
 import type { WorkerInput, WorkerOutput } from "./pdfworker";
 // pdfview sets up pdf.js's worker.
 import "./pdfview";
@@ -154,8 +155,9 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
   const items = new Map(doc.items.map((s) => [s.id, s.text] as [number, string]));
   const fonts = await TranslatorService.prepareFonts();
   const [original, regular, bold] = await Promise.all([bytes(paperURL(p.id, p.file)), bytes(fontURL(fonts.regular)), bytes(fontURL(fonts.bold))]);
-  // pdf.js measured the paragraphs; its page geometry places them. It gets
-  // a copy, as it takes the bytes over.
+  // pdf.js measured the paragraphs; its page geometry places them, and it
+  // reads the links and the words they lie on, by the widths of the fonts'
+  // glyphs. It gets a copy, as it takes the bytes over.
   const assets = new URL("pdfjs/", document.baseURI).href;
   const task = pdfjs.getDocument({
     data: original.slice(),
@@ -164,13 +166,18 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
     wasmUrl: assets + "wasm/",
     iccUrl: assets + "iccs/",
     enableXfa: false,
+    fontExtraProperties: true,
   });
-  const pages = [];
+  const pages: ExportPage[] = [];
   try {
     const pdf = await task.promise;
     for (let i = 1; i <= pdf.numPages; i++) {
-      const vp = (await pdf.getPage(i)).getViewport({ scale: 1 });
-      pages.push({ transform: vp.transform, width: vp.width, height: vp.height });
+      const page = await pdf.getPage(i);
+      const vp = page.getViewport({ scale: 1 });
+      // Without its links, a page's translations go unlinked.
+      const links = await pageLinks(page).catch(() => undefined);
+      pages.push({ transform: vp.transform, width: vp.width, height: vp.height, ...(links ? { links } : {}) });
+      page.cleanup();
     }
   } finally {
     await task.destroy().catch(() => {});
