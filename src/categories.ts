@@ -4,6 +4,7 @@
 import { LibraryService, events, type LibraryPaper } from "./mygo";
 import { popupMenu } from "./reader";
 import { Signal, papers, upsertPaper } from "./state";
+import { texNode } from "./texmeta";
 import { clear, h, icon, modal, run, toast } from "./ui";
 
 /** The library's categories, in order. */
@@ -307,7 +308,7 @@ export function editTags(p: LibraryPaper) {
     "分类",
     h(
       "div.confirm",
-      h("div.tag-paper", p.title),
+      h("div.tag-paper", texNode(p.title)),
       list,
       h("div.row", input, h("button", { onclick: add }, icon("plus", 14), "添加")),
       h("div.actions", h("button", { onclick: () => close() }, "取消"), h("button.primary", { onclick: () => void save() }, "保存")),

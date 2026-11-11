@@ -5,6 +5,7 @@ import { renderMarkdown } from "./markdown";
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread } from "./mygo";
 import { settings } from "./state";
+import { texNode } from "./texmeta";
 import { clear, errorMessage, h, icon, iconButton, modal, relTime, run, toast, usageText } from "./ui";
 
 export interface QuickAction {
@@ -360,7 +361,7 @@ export class AssistantPanel {
       this.body.prepend(
         h(
           "div.orphan-bar",
-          h("span", `“${o.title || o.paperId}”已从文献库删除，对话仍然保留。`),
+          h("span", "“", texNode(o.title || o.paperId), "”已从文献库删除，对话仍然保留。"),
           h("button.link", { onclick: () => this.closeOrphan() }, "返回"),
         ),
       );
@@ -471,7 +472,7 @@ export class AssistantPanel {
           h(
             "div.thread-item",
             { onclick: () => void this.openOrphan(c) },
-            h("div.thread-q", c.title || c.paperId),
+            h("div.thread-q", texNode(c.title || c.paperId)),
             h(
               "div.thread-meta",
               h("span", `${c.threads} 个对话 · ${relTime(c.updatedAt)}`),

@@ -8,6 +8,7 @@ import { Reader, popupMenu } from "./reader";
 import { openSettings } from "./settings";
 import { languageNames, openPaperId, paperById, papers, settings, tasks, upsertPaper, upsertTask } from "./state";
 import { clear, h, icon, iconButton, relTime, run, shortAuthors, toast, usageText } from "./ui";
+import { texNode, titleMatches } from "./texmeta";
 import "./style.css";
 
 const assistant = new AssistantPanel();
@@ -96,7 +97,7 @@ function renderLibrary() {
   const list = papers.value.filter(
     (p) =>
       inView(p) &&
-      (!q || p.title.toLowerCase().includes(q) || p.authors.join(" ").toLowerCase().includes(q) || (p.arxivId ?? "").includes(q)),
+      (!q || titleMatches(p.title, q) || p.authors.join(" ").toLowerCase().includes(q) || (p.arxivId ?? "").includes(q)),
   );
   const current = openPaperId.value;
   const active = new Set(tasks.value.filter((t) => ["queued", "preparing", "running"].includes(t.status)).map((t) => t.paperId));
@@ -116,7 +117,7 @@ function renderLibrary() {
             libraryMenu(e.currentTarget as HTMLElement, p);
           },
         },
-        h("div.lib-title", p.starred ? h("span.star", "★ ") : null, p.title),
+        h("div.lib-title", p.starred ? h("span.star", "★ ") : null, texNode(p.title)),
         h(
           "div.lib-meta",
           h("span", shortAuthors(p.authors, 2) || (p.arxivId ? "" : "本地 PDF")),
@@ -217,7 +218,7 @@ function taskRow(t: Task) {
   return h(
     "div.task-row",
     { class: t.status },
-    h("div.task-title", { onclick: () => paperById(t.paperId) && openPaperId.set(t.paperId) }, t.title),
+    h("div.task-title", { onclick: () => paperById(t.paperId) && openPaperId.set(t.paperId) }, texNode(t.title)),
     h("div.task-msg", `${statusText[t.status] ?? t.status} · ${t.message}`),
     usageText(t.usage) ? h("div.task-usage", usageText(t.usage)) : null,
     active ? h("div.bar", { class: t.percent < 0 ? "indeterminate" : "" }, h("div.fill", { style: { width: `${t.percent < 0 ? 100 : t.percent}%` } })) : null,
