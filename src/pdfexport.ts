@@ -88,7 +88,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     for (const b of blocks) {
       const text = inp.items.get(b.id)!;
       const links = linksIn(b, vp.links ?? []);
-      const marked = markLinks(text, matchLinks(text, links));
+      const marked = markLinks(text, matchLinks(text, links, b.text));
       const set = drawBlock(page, vp.height, b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols);
       covers.push(set.cover);
       for (const l of set.links) placed.push({ link: links[l.link]!, rect: l.rect });
@@ -125,7 +125,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
 
 const LINK = PDFName.of("Link");
 const N = {
-  Subtype: PDFName.of("Subtype"), Rect: PDFName.of("Rect"), Border: PDFName.of("Border"), BS: PDFName.of("BS"),
+  Subtype: PDFName.of("Subtype"), Rect: PDFName.of("Rect"),
   AP: PDFName.of("AP"), QuadPoints: PDFName.of("QuadPoints"), StructParent: PDFName.of("StructParent"), NM: PDFName.of("NM"),
   Dest: PDFName.of("Dest"), A: PDFName.of("A"), S: PDFName.of("S"), D: PDFName.of("D"), GoTo: PDFName.of("GoTo"),
   Names: PDFName.of("Names"), Dests: PDFName.of("Dests"), Kids: PDFName.of("Kids"),
@@ -155,24 +155,33 @@ const centreIn = (r: Rect, c: Rect) => {
 };
 const same = (a: Rect, b: Rect) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.w - b.w) + Math.abs(a.h - b.h) < 0.05;
 
+/** The room, in page units, a link's box leaves on either side of its
+ * words: hyperref's \pdflinkmargin. */
+const LINK_MARGIN = 1;
+
 /** relink takes the links off what the translations cover, whose words
  * are gone, and puts each link that goes on words of a translation there:
- * a copy of the original link, to the same place, without a border. */
+ * a copy of the original link, to the same place, on each line of the
+ * words, with its border (/Border or /BS, and /C): viewers draw the box
+ * the original has around the translation's words. */
 function relink(page: PDFPage, t: number[], covers: Rect[], placed: { link: PageLink; rect: Rect }[]) {
   const annots = page.node.Annots();
   if (!annots) return;
   const ctx = page.doc.context;
   const links = linkAnnots(page, t);
-  const copies = placed.flatMap(({ link, rect }) => {
+  const copies = placed.flatMap(({ link, rect: line }) => {
     const orig = links.find((l) => same(l.rect, link.rect));
     if (!orig) return [];
+    // Clear of the words on either side, as hyperref's boxes are, so that
+    // a border never runs into a narrow mark: ¹.
+    const rect = { ...line, x: line.x - LINK_MARGIN, w: line.w + 2 * LINK_MARGIN };
     const d = orig.dict.clone(ctx);
     const inv = invert(t);
     const [x1, y1] = [inv[0]! * rect.x + inv[2]! * rect.y + inv[4]!, inv[1]! * rect.x + inv[3]! * rect.y + inv[5]!];
     const [x2, y2] = [inv[0]! * (rect.x + rect.w) + inv[2]! * (rect.y + rect.h) + inv[4]!, inv[1]! * (rect.x + rect.w) + inv[3]! * (rect.y + rect.h) + inv[5]!];
     d.set(N.Rect, ctx.obj([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)].map((v) => Math.round(v * 1000) / 1000)));
-    d.set(N.Border, ctx.obj([0, 0, 0]));
-    for (const k of [N.BS, N.AP, N.QuadPoints, N.StructParent, N.NM]) d.delete(k);
+    // What drew it, or placed it, at the original's place is gone.
+    for (const k of [N.AP, N.QuadPoints, N.StructParent, N.NM]) d.delete(k);
     return [ctx.register(d)];
   });
   for (const l of [...links].reverse()) if (covers.some((c) => centreIn(l.rect, c))) annots.remove(l.i);

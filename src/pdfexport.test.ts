@@ -1,6 +1,6 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { markLinks, toRect, type PageLink } from "./links";
+import { markLinks, matchLinks, toRect, type PageLink } from "./links";
 import { atomsOf, breakLines, exportPDF, inFaces, latex, linkRects, runsOf, setBlock, type Metrics } from "./pdfexport";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
@@ -180,7 +180,7 @@ describe("exportPDF links", () => {
     const link = (rect: number[], target: Record<string, unknown>) =>
       ctx.register(ctx.obj({ Type: "Annot", Subtype: "Link", Rect: rect, Border: [0, 0, 1], C: [0, 1, 0], ...target }));
     p1.node.set(PDFName.of("Annots"), ctx.obj([
-      link([60, 250, 72, 260], { Dest: PDFString.of("cite.a") }),
+      link([60, 250, 72, 260], { Dest: PDFString.of("cite.a"), BS: { W: 1.5, S: "S" } }),
       link([100, 50, 160, 60], { A: { S: "URI", URI: PDFString.of("https://example.org") } }),
     ]));
     return doc.save();
@@ -192,7 +192,15 @@ describe("exportPDF links", () => {
     (page.node.Annots()?.asArray() ?? []).map((r) => page.doc.context.lookup(r) as PDFDict);
   const rect = (d: PDFDict) => d.lookup(PDFName.of("Rect"), PDFArray).asArray().map((n) => (n as PDFNumber).asNumber());
 
-  it("moves the links of a translated paragraph onto its words, without a border, and keeps the others", async () => {
+  const nums = (a: PDFArray) => a.asArray().map((n) => (n as PDFNumber).asNumber());
+  /** The box a link draws: its colour, border and border style's width. */
+  const border = (d: PDFDict) => ({
+    C: nums(d.lookup(PDFName.of("C"), PDFArray)),
+    Border: nums(d.lookup(PDFName.of("Border"), PDFArray)),
+    W: (d.lookup(PDFName.of("BS"), PDFDict).lookup(PDFName.of("W")) as PDFNumber).asNumber(),
+  });
+
+  it("moves the links of a translated paragraph onto its words, with their boxes, and keeps the others", async () => {
     const out = await exportPDF({
       original: await paper(),
       pages: [{ transform: T, width: 300, height: 300, links: [cite] }, { transform: T, width: 300, height: 300, links: [] }],
@@ -211,8 +219,8 @@ describe("exportPDF links", () => {
     // The citation goes where it went, from where the translation set 38:
     // on the first line, after "inspired by [", in a sans serif.
     expect((moved!.lookup(PDFName.of("Dest")) as PDFString).decodeText()).toBe("cite.a");
-    expect(moved!.lookup(PDFName.of("Border"), PDFArray).asArray().map((n) => (n as PDFNumber).asNumber())).toEqual([0, 0, 0]);
-    expect(moved!.get(PDFName.of("C"))).toBeDefined();
+    // In the box the original draws: green, as wide.
+    expect(border(moved!)).toEqual({ C: [0, 1, 0], Border: [0, 0, 1], W: 1.5 });
     const [x1, y1, x2, y2] = rect(moved!) as [number, number, number, number];
     expect(x1).toBeGreaterThan(20 + 50);
     expect(x2 - x1).toBeGreaterThan(8);
@@ -233,6 +241,7 @@ describe("exportPDF links", () => {
     expect(target(orig!)).toBe(pages[2]!.ref);
     expect(rect(tr!)).toEqual(rect(moved!));
     expect(target(tr!)).toBe(pages[3]!.ref);
+    expect(border(tr!)).toEqual(border(orig!));
   });
 
   it("takes off the links of what a translation covers, linked in it or not", async () => {
@@ -318,6 +327,17 @@ describe("formulas", () => {
       ["ℝ", 0, 0],
       ["n", 1, 0],
       [" 中", 0, undefined],
+    ]);
+  });
+
+  it("links a footnote's mark as matchLinks finds it, the superscript alone", () => {
+    const t = "组合问题$^{1}$。此外 $x^{1}$";
+    const link: PageLink = { rect: { x: 0, y: 0, w: 1, h: 1 }, dest: "Hfootnote.1", text: "problem1", label: "problem1", pre: "", post: "" };
+    expect(runsOf(markLinks(t, matchLinks(t, [link]))).map((r) => [r.text, r.script, r.link])).toEqual([
+      ["组合问题", 0, undefined],
+      ["1", 1, 0],
+      ["。此外 x", 0, undefined],
+      ["1", 1, undefined],
     ]);
   });
 });
