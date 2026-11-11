@@ -8,12 +8,12 @@ import (
 )
 
 // Text set in bold inside a paragraph is marked <b>…</b> in a block's text,
-// text set in italics <i>…</i> (the reader finds both from the fonts), in
-// the segments sent to the model, and in the translations it gives back.
-// These tags are the only markup: any other "<" or ">" is the text's own.
-// A translation keeps only well-formed spans outside $…$ math, each style
-// one level deep, nested in the other or not; Plain drops them where plain
-// text is wanted.
+// text set in italics <i>…</i> (the reader finds both from the fonts), and
+// underlined text <u>…</u> (from the rules drawn under it), in the segments
+// sent to the model, and in the translations it gives back. These tags are
+// the only markup: any other "<" or ">" is the text's own. A translation
+// keeps only well-formed spans outside $…$ math, each style one level deep,
+// nested in the others or not; Plain drops them where plain text is wanted.
 
 // style is a set of inline styles.
 type style uint8
@@ -21,6 +21,7 @@ type style uint8
 const (
 	bold style = 1 << iota
 	italic
+	underline
 )
 
 // styles are the inline styles, with their tags.
@@ -30,14 +31,15 @@ var styles = []struct {
 }{
 	{bold, "<b>", "</b>"},
 	{italic, "<i>", "</i>"},
+	{underline, "<u>", "</u>"},
 }
 
 // tagRE finds the tags of a block's text, which the reader writes.
-var tagRE = regexp.MustCompile(`<(/?)([bi])>`)
+var tagRE = regexp.MustCompile(`<(/?)([biu])>`)
 
-// looseTagRE finds what reads as a tag in a model's answer: <b>, </i>, in
-// either case, with stray spaces, or as <strong> or <em>.
-var looseTagRE = regexp.MustCompile(`(?i)<\s*(/?)\s*(b|strong|i|em)\s*>`)
+// looseTagRE finds what reads as a tag in a model's answer: <b>, </i>, <u>,
+// in either case, with stray spaces, or as <strong>, <em> or <ins>.
+var looseTagRE = regexp.MustCompile(`(?i)<\s*(/?)\s*(b|strong|i|em|u|ins)\s*>`)
 
 // mathRE finds inline math as the reader renders it.
 var mathRE = regexp.MustCompile(`\$[^$\n]{1,400}?\$`)
@@ -69,6 +71,8 @@ func tagStyle(name string) style {
 	switch strings.ToLower(name) {
 	case "b", "strong":
 		return bold
+	case "u", "ins":
+		return underline
 	default: // i, em
 		return italic
 	}

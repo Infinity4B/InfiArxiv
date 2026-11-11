@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 9
+const LayoutVersion = 10
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -44,8 +44,8 @@ type Block struct {
 	// Kind is "text", "heading", "caption" or "reference".
 	Kind string `json:"kind"`
 	// Text is the block's text, with the spans set in bold within it marked
-	// <b>…</b>, those in italics <i>…</i>, and its sub- and superscripts
-	// written $_{…}$ and $^{…}$; see Plain.
+	// <b>…</b>, those in italics <i>…</i>, the underlined ones <u>…</u>, and
+	// its sub- and superscripts written $_{…}$ and $^{…}$; see Plain.
 	Text string `json:"text"`
 	// Next is the ID of the block the paragraph goes on in when a column or
 	// page break, or a table or figure set beside it, broke it off; 0 if
@@ -802,7 +802,7 @@ Rules:
 - Write mathematics as inline LaTeX between $ signs, e.g. $O(n^2 \cdot d)$ or $d_{\text{model}}$, repairing symbols the extraction garbled. Never use $$ or \[ \].
 - A segment with kind="heading" is a heading: keep its numbering and translate it concisely. kind="caption" is a figure or table caption: keep its label, e.g. "Figure 1:", translated.
 - Keep short labels that open a paragraph, such as "Q1:", "A1:", "C1." or "RQ2:", exactly as written, the same in every segment of the paper; translate only the text after them.
-- Text set in bold is marked <b>…</b>, and text set in italics <i>…</i>. Put the same tags around the words of your translation that render that text, as many spans of each as the segment has, nested as in the source: never add <b> or <i> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
+- Text set in bold is marked <b>…</b>, text set in italics <i>…</i>, and underlined text <u>…</u>. Put the same tags around the words of your translation that render that text, as many spans of each as the segment has, nested as in the source: never add <b>, <i> or <u> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
 - Sub- and superscripts of the text are written as inline math, e.g. H$_{2}$ or a footnote mark problem$^{1}$: keep each one, on the word it goes with in your translation.
 - Never merge, split, skip or reorder segments.
 `)
