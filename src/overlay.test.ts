@@ -13,6 +13,7 @@ vi.mock("katex", () => ({
 }));
 const { renderInline } = await import("./overlay");
 const { markLinks } = await import("./links");
+type PageLink = import("./links").PageLink;
 
 describe("renderInline", () => {
   it("keeps a formula with the brackets and stop around it", () => {
@@ -78,6 +79,26 @@ describe("renderInline", () => {
     const fig = "见图 2$x$。";
     expect(renderInline(markLinks(fig, [span(fig, "图 2", 0)]))).toBe(
       `见${link(0, "图 ")}<span class="tr-nobr">${link(0, "2")}<k>x</k>。</span>`,
+    );
+  });
+
+  it("draws the box the original draws around a link, in its colour and width", () => {
+    const at = (text: string, words: string, link: number) => ({ start: text.indexOf(words), end: text.indexOf(words) + words.length, link });
+    const pl = (box?: PageLink["box"]): PageLink => ({ rect: { x: 0, y: 0, w: 1, h: 1 }, text: "", label: "", pre: "", post: "", ...(box ? { box } : {}) });
+    const links = [pl({ color: [0, 255, 0], width: 1, style: "solid" }), pl()];
+    const text = "受 [38] 启发，见附录 D。";
+    expect(renderInline(markLinks(text, [at(text, "38", 0), at(text, "附录 D", 1)]), links)).toBe(
+      `受 [<span class="tr-link boxed solid" data-link="0" style="--link-color: rgb(0 255 0); --link-width: 1px">38</span>] 启发，` +
+        // Without a box, as before.
+        `见<span class="tr-link" data-link="1">附录 D</span>。`,
+    );
+  });
+
+  it("links a footnote's mark, a formula, and nothing else of its group", () => {
+    const text = "组合问题$^{1}$。此外 $x$";
+    const at = text.indexOf("$^{1}$");
+    expect(renderInline(markLinks(text, [{ start: at, end: at + 6, link: 0 }]))).toBe(
+      `组合问题<span class="tr-nobr"><span class="tr-link" data-link="0"><k>^{1}</k></span>。</span>此外 <span class="tr-nobr"><k>x</k></span>`,
     );
   });
 });

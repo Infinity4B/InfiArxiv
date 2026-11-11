@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TextItem } from "./layout";
-import { anchorLinks, anchorOf, linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkSource, type LinkState, type PageLink } from "./links";
+import { anchorLinks, anchorOf, linkBox, linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkSource, type LinkState, type PageLink } from "./links";
 import type { Box } from "./room";
 import data from "./testdata/2306.14048-links.json";
 
@@ -9,7 +9,8 @@ import data from "./testdata/2306.14048-links.json";
 interface Case {
   page: number;
   viewportTransform: number[];
-  block: Box & { page: number };
+  /** With its text, for some. */
+  block: Box & { page: number; text?: string };
   translation: string;
   items: TextItem[];
   widths: Record<string, Record<number, number>>;
@@ -19,7 +20,7 @@ const fixture = data as unknown as { pages: Case[] };
 const of = (block: number) => {
   const c = fixture.pages.find((p) => p.block.id === block)!;
   const links = linksIn(c.block, anchorLinks(c, c.links));
-  return { c, links, spans: matchLinks(c.translation, links) };
+  return { c, links, spans: matchLinks(c.translation, links, c.block.text) };
 };
 /** The words each span links, and where it goes. */
 const linked = (block: number) => {
@@ -58,6 +59,26 @@ describe("anchorLinks", () => {
     expect(anchorOf(l!)).toEqual({ kind: "url", label: "https://github.com/FMInference/H2O" });
   });
 
+  it("reads the box the original draws around each link", () => {
+    // hyperref's: green around citations, red around references, cyan
+    // around URLs, all 1 wide.
+    const green = { color: [0, 255, 0], width: 1, style: "solid" };
+    expect(of(4).links.map((l) => l.box)).toEqual(Array(6).fill(green));
+    expect(of(41).links.map((l) => l.box)).toEqual([green, { color: [255, 0, 0], width: 1, style: "solid" }]);
+    expect(of(2).links[0]!.box).toEqual({ color: [0, 255, 255], width: 1, style: "solid" });
+  });
+
+  it("reads no box where the original draws none, and the style of one it draws", () => {
+    const src = (s: Partial<LinkSource>): LinkSource => ({ rect: [0, 0, 1, 1], dest: "x", ...s });
+    expect(linkBox(src({}))).toBeUndefined();
+    expect(linkBox(src({ color: [255, 0, 0], borderStyle: { width: 0, style: 1 } }))).toBeUndefined();
+    expect(linkBox(src({ color: null, borderStyle: { width: 1, style: 1 } }))).toBeUndefined();
+    expect(linkBox(src({ color: new Uint8ClampedArray([255, 0, 0]), borderStyle: { width: 2, style: 2, dashArray: [3, 1] } }))).toEqual({
+      color: [255, 0, 0], width: 2, style: "dashed", dash: [3, 1],
+    });
+    expect(linkBox(src({ color: [0, 0, 0], borderColor: [0, 0, 255], borderStyle: { width: 0.5, style: 5 } }))).toEqual({ color: [0, 0, 255], width: 0.5, style: "underline" });
+  });
+
   it("leaves out links that go nowhere it can follow", () => {
     const c = fixture.pages.find((p) => p.block.id === 41)!;
     expect(anchorLinks(c, [{ rect: c.links[0]!.rect }])).toEqual([]);
@@ -85,6 +106,32 @@ describe("matchLinks", () => {
 
   it("links Figure 2 (a) as 图 2", () => {
     expect(linked(35)).toEqual([["图 2", "figure.caption.3"]]);
+  });
+
+  it("links a footnote's mark, $^{1}$, as the translation sets it", () => {
+    // The mark's glyph runs on into the word before it: problem1.
+    expect(of(8).links.map((l) => [l.text, anchorOf(l)])).toEqual([["problem1.", { kind: "footnote", label: "1" }]]);
+    expect(linked(8)).toEqual([["$^{1}$", "Hfootnote.1"]]);
+  });
+
+  it("links a footnote's mark in superscript digits, and never another formula", () => {
+    const links: PageLink[] = [{ rect: { x: 0, y: 0, w: 1, h: 1 }, dest: "Hfootnote.1", text: "problem1", label: "problem1", pre: "", post: "" }];
+    const words = (text: string) => matchLinks(text, links).map((s) => text.slice(s.start, s.end));
+    expect(words("组合问题¹。")).toEqual(["¹"]);
+    expect(words("组合问题$^1$，见 $^{ 1 }$。")).toEqual(["$^1$", "$^{ 1 }$"]);
+    expect(words("组合问题¹²，$x^{1}$、$^{12}$、$^{2}$、$^{1}_{2}$、$10^{1}$ 与 $¹$。")).toEqual([]);
+  });
+
+  it("links the whole of a line of the contents that a link lies on", () => {
+    // The link lies on all of "A More Implementation Details", which has
+    // no label a translation keeps.
+    expect(linked(258)).toEqual([["A 更多实现细节", "appendix.A"]]);
+    const { c, links } = of(258);
+    expect(matchLinks(c.translation, links)).toEqual([]);
+    // Nor on a paragraph a link lies on only a few words of.
+    expect(matchLinks("  更多实现细节 ", links, "See A More Implementation Details for the details of how we implement it")).toEqual([]);
+    const text = "  更多实现细节 ";
+    expect(matchLinks(text, links, c.block.text).map((s) => text.slice(s.start, s.end))).toEqual(["更多实现细节"]);
   });
 
   it("links what the translation keeps of a URL", () => {

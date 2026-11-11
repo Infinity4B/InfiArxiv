@@ -6,7 +6,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { fitLeading, sideSlack } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
-import { linkParts, linksIn, markLinks, matchLinks, type LinkState, type PageLink } from "./links";
+import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, type LinkState, type PageLink } from "./links";
 import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
@@ -300,11 +300,11 @@ export class Overlay {
     }
     // The links go on words of the text, set as they are: the fit stays.
     const links = linksIn(b, this.links.get(b.page) ?? []);
-    const marked = markLinks(text, matchLinks(text, links));
+    const marked = markLinks(text, matchLinks(text, links, b.text));
     this.blockLinks.set(b.id, links);
     if (this.made.get(el) !== marked) {
       this.made.set(el, marked);
-      el.innerHTML = renderInline(marked);
+      el.innerHTML = renderInline(marked, links);
     }
     const fit = this.fits.get(b.id);
     if (fit === undefined) {
@@ -482,11 +482,12 @@ const closers = /^(?:[，。、；：？！）」』》〉】〕］｝％～]|[\
 
 /** renderInline turns a translation into HTML, with <b>…</b> as bold,
  * <i>…</i> as italics, $…$ as KaTeX and the stretches markLinks marked as
- * links (.tr-link, by their index in data-link); everything else is text. WebKit may break a line on either
+ * links (.tr-link, by their index in data-link, in the box the original
+ * draws around links[index], if any); everything else is text. WebKit may break a line on either
  * side of a formula's boxes whatever is next to them, so each formula goes
  * in an unbreakable span with the punctuation and letters it holds on to:
  * （$H_2$）。 never leaves ）。 at the start of a line. */
-export function renderInline(text: string): string {
+export function renderInline(text: string, links?: readonly PageLink[]): string {
   const pieces: Piece[] = [];
   for (const r of inlineRuns(text)) {
     // Text and formulas alternate.
@@ -531,7 +532,10 @@ export function renderInline(text: string): string {
   const state: LinkState = {};
   for (const p of out) {
     if (!p.text) continue;
-    const parts = p.math ? [] : linkParts(p.text, state);
+    // A formula is in the link it starts in, as in the exported PDF: a
+    // footnote's mark, $^{1}$, or one in a link on a whole line.
+    const inLink = state.link;
+    const parts = linkParts(p.text, state);
     if (!p.math && !parts.some((t) => t.text)) continue;
     if (p.nobr !== open) {
       if (open !== undefined) html += "</span>";
@@ -539,12 +543,27 @@ export function renderInline(text: string): string {
       open = p.nobr;
     }
     let inner = p.math
-      ? tex(p.text)
-      : parts.map((t) => (t.link === undefined ? escapeHTML(t.text) : `<span class="tr-link" data-link="${t.link}">${escapeHTML(t.text)}</span>`)).join("");
+      ? inLink === undefined ? tex(stripLinks(p.text)) : linkSpan(inLink, tex(stripLinks(p.text)), links)
+      : parts.map((t) => (t.link === undefined ? escapeHTML(t.text) : linkSpan(t.link, escapeHTML(t.text), links))).join("");
     if (p.italic) inner = `<em>${inner}</em>`;
     html += p.bold ? `<strong>${inner}</strong>` : inner;
   }
   return open === undefined ? html : html + "</span>";
+}
+
+/** linkSpan puts HTML in the span of link i, with the colour and width of
+ * the box the original draws around links[i] (see .tr-link.boxed). */
+function linkSpan(i: number, inner: string, links?: readonly PageLink[]): string {
+  const box = links?.[i]?.box;
+  if (!box) return `<span class="tr-link" data-link="${i}">${inner}</span>`;
+  return `<span class="tr-link boxed ${box.style}" data-link="${i}" style="${boxStyle(box)}">${inner}</span>`;
+}
+
+/** boxStyle gives a link box's colour, width and dashes, in CSS pixels as
+ * pdf.js draws the original's at any zoom. */
+export function boxStyle(b: LinkBox): string {
+  const px = (n: number) => `${Math.round(n * 100) / 100}px`;
+  return `--link-color: rgb(${b.color.join(" ")}); --link-width: ${px(b.width)}` + (b.dash?.[0] ? `; --link-dash: ${px(b.dash[0])}` : "");
 }
 
 /** tex renders $…$ with KaTeX, or leaves it as text if it cannot. */

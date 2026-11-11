@@ -471,6 +471,32 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
    They select like the rest; a click that selects nothing follows them. */
 .tr-link { color: #1d4f91; cursor: pointer; }
 .tr-link:hover { text-decoration: underline; text-underline-offset: 0.15em; }
+/* With the box the original draws around it (hyperref's green around a
+   citation, red around a reference, cyan around a URL), in its colour and
+   width: one on each line it takes. Its four sides are backgrounds, which
+   take no room, so the lines and the fit stay as they are; and it is 1.1em
+   tall, centred on the line, where the words' own box, the font's ascent
+   to its descent, is taller than lines set 1.15em apart (TIGHT in room.ts):
+   it never runs into the next line, nor is it cut off at the block's edge. */
+.tr-link.boxed {
+  color: inherit;
+  --h: 1.1em;
+  --b: var(--link-width);
+  --top: linear-gradient(var(--link-color) 0 0);
+  --bottom: var(--top);
+  --side: var(--top);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  background:
+    var(--top) left calc(50% - (var(--h) - var(--b)) / 2) / 100% var(--b) no-repeat,
+    var(--bottom) left calc(50% + (var(--h) - var(--b)) / 2) / 100% var(--b) no-repeat,
+    var(--side) left center / var(--b) min(100%, var(--h)) no-repeat,
+    var(--side) right center / var(--b) min(100%, var(--h)) no-repeat;
+}
+.tr-link.boxed.dashed {
+  --top: repeating-linear-gradient(to right, var(--link-color) 0 var(--link-dash, 3px), transparent 0 calc(2 * var(--link-dash, 3px)));
+  --side: repeating-linear-gradient(to bottom, var(--link-color) 0 var(--link-dash, 3px), transparent 0 calc(2 * var(--link-dash, 3px)));
+}
+.tr-link.boxed.underline { --top: none; --side: none; }
 body.peek-original .tr-layer { visibility: hidden; }
 .tr-probe { position: absolute; left: 0; top: 0; height: 0; visibility: hidden; }
 /* Hover mode: the translations are laid out, to fit their boxes, but only

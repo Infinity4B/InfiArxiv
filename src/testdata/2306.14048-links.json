@@ -1,6 +1,6 @@
 {
  "paper": "2306.14048",
- "note": "Text items on the lines of a few blocks (layout v7), the widths of their glyphs, their link annotations, and the blocks' translations. For src/links.test.ts.",
+ "note": "Text items on the lines of a few blocks (layout v7; blocks 8 and 258, with their text, v8), the widths of their glyphs, their link annotations with their colours and borders, and the blocks' translations. For src/links.test.ts.",
  "pages": [
   {
    "page": 1,
@@ -290,7 +290,24 @@
       469.131,
       249.974
      ],
-     "url": "https://github.com/FMInference/H2O"
+     "url": "https://github.com/FMInference/H2O",
+     "color": [
+      0,
+      255,
+      255
+     ],
+     "borderColor": [
+      0,
+      255,
+      255
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     }
    ]
   },
@@ -411,7 +428,24 @@
       152.544,
       155.825
      ],
-     "dest": "cite.thoppilan2022lamda"
+     "dest": "cite.thoppilan2022lamda",
+     "color": [
+      0,
+      255,
+      0
+     ],
+     "borderColor": [
+      0,
+      255,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     },
     {
      "rect": [
@@ -420,7 +454,24 @@
       163.065,
       155.825
      ],
-     "dest": "cite.yuan2022wordcraft"
+     "dest": "cite.yuan2022wordcraft",
+     "color": [
+      0,
+      255,
+      0
+     ],
+     "borderColor": [
+      0,
+      255,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     },
     {
      "rect": [
@@ -429,7 +480,24 @@
       173.587,
       155.825
      ],
-     "dest": "cite.wei2022emergent"
+     "dest": "cite.wei2022emergent",
+     "color": [
+      0,
+      255,
+      0
+     ],
+     "borderColor": [
+      0,
+      255,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     },
     {
      "rect": [
@@ -438,7 +506,24 @@
       184.109,
       155.825
      ],
-     "dest": "cite.zhang2023benchmarking"
+     "dest": "cite.zhang2023benchmarking",
+     "color": [
+      0,
+      255,
+      0
+     ],
+     "borderColor": [
+      0,
+      255,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     },
     {
      "rect": [
@@ -447,7 +532,24 @@
       327.414,
       123.098
      ],
-     "dest": "cite.pope2022efficiently"
+     "dest": "cite.pope2022efficiently",
+     "color": [
+      0,
+      255,
+      0
+     ],
+     "borderColor": [
+      0,
+      255,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     },
     {
      "rect": [
@@ -456,7 +558,24 @@
       500.984,
       101.28
      ],
-     "dest": "cite.belady1969anomaly"
+     "dest": "cite.belady1969anomaly",
+     "color": [
+      0,
+      255,
+      0
+     ],
+     "borderColor": [
+      0,
+      255,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     }
    ]
   },
@@ -538,7 +657,24 @@
       387.587,
       98.057
      ],
-     "dest": "figure.caption.3"
+     "dest": "figure.caption.3",
+     "color": [
+      255,
+      0,
+      0
+     ],
+     "borderColor": [
+      255,
+      0,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     }
    ]
   },
@@ -709,7 +845,24 @@
       322.929,
       393.85
      ],
-     "dest": "cite.han2019resurrecting"
+     "dest": "cite.han2019resurrecting",
+     "color": [
+      0,
+      255,
+      0
+     ],
+     "borderColor": [
+      0,
+      255,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     },
     {
      "rect": [
@@ -718,7 +871,325 @@
       454.417,
       372.032
      ],
-     "dest": "appendix.D"
+     "dest": "appendix.D",
+     "color": [
+      255,
+      0,
+      0
+     ],
+     "borderColor": [
+      255,
+      0,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "page": 2,
+   "viewportTransform": [
+    1,
+    0,
+    0,
+    -1,
+    0,
+    792
+   ],
+   "block": {
+    "id": 8,
+    "page": 2,
+    "x": 107.09,
+    "y": 397.47,
+    "w": 398.17,
+    "h": 86.63,
+    "size": 10,
+    "lines": 8,
+    "kind": "text",
+    "text": "Therefore, an ideal KV cache should have (i) a <i>small cache size</i> to reduce memory footprint, (ii) a <i>low miss rate</i> to maintain the performance and long-content generation ability of LLMs, and (iii) a <i>low-cost eviction policy</i> to reduce the wall-clock time during generation. However, there are three technical challenges. First, it is not immediately clear whether the size of the KV cache can be restricted—each decoding step might, in principle, require access to all previous attention keys and values. Second, identifying an optimal eviction policy that maintains generation accuracy is a combinatorial problem$^{1}$. Finally, even if an optimal policy can be brute-forced, it is infeasible for deployment on real-world applications."
+   },
+   "translation": "因此，理想的 KV 缓存应具备：(i) <i>较小的缓存大小</i>以减少内存占用；(ii) <i>较低的未命中率</i>以保持 LLM 的性能和长内容生成能力；(iii) <i>低成本的驱逐策略</i>以减少生成过程中的实际耗时。然而，存在三个技术挑战。首先，目前尚不清楚 KV 缓存的大小能否被限制——原则上，每个解码步骤可能都需要访问所有先前的注意力键和值。其次，确定一个能够保持生成准确率的最优驱逐策略是一个组合问题$^{1}$。最后，即使可以通过暴力搜索得到最优策略，它在现实应用中的部署也是不可行的。",
+   "items": [
+    {
+     "str": "and values. Second, identifying an optimal eviction policy that maintains generation accuracy is a",
+     "transform": [
+      10.1518894,
+      0,
+      0,
+      9.9626,
+      108,
+      332.47
+     ],
+     "width": 395.99474982579966,
+     "fontName": "g_d0_f4",
+     "hasEOL": true
+    },
+    {
+     "str": "combinatorial problem",
+     "transform": [
+      10.161852,
+      0,
+      0,
+      9.9626,
+      108,
+      321.561
+     ],
+     "width": 92.93013654000003,
+     "fontName": "g_d0_f4",
+     "hasEOL": false
+    },
+    {
+     "str": "1",
+     "transform": [
+      6.9738,
+      0,
+      0,
+      6.9738,
+      200.931,
+      325.176
+     ],
+     "width": 3.4869,
+     "fontName": "g_d0_f4",
+     "hasEOL": false
+    },
+    {
+     "str": ". Finally, even if an optimal policy can be brute-forced, it is infeasible for",
+     "transform": [
+      10.161852,
+      0,
+      0,
+      9.9626,
+      204.916,
+      321.561
+     ],
+     "width": 299.25637954800015,
+     "fontName": "g_d0_f4",
+     "hasEOL": true
+    }
+   ],
+   "widths": {
+    "g_d0_f4": {
+     "32": 250,
+     "44": 250,
+     "45": 333,
+     "46": 250,
+     "49": 500,
+     "70": 556,
+     "83": 556,
+     "97": 444,
+     "98": 500,
+     "99": 444,
+     "100": 500,
+     "101": 444,
+     "102": 333,
+     "103": 500,
+     "104": 500,
+     "105": 278,
+     "108": 278,
+     "109": 778,
+     "110": 500,
+     "111": 500,
+     "112": 500,
+     "114": 333,
+     "115": 389,
+     "116": 278,
+     "117": 500,
+     "118": 500,
+     "121": 500
+    }
+   },
+   "links": [
+    {
+     "rect": [
+      199.935,
+      318.408,
+      205.913,
+      330.901
+     ],
+     "dest": "Hfootnote.1",
+     "color": [
+      255,
+      0,
+      0
+     ],
+     "borderColor": [
+      255,
+      0,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "page": 19,
+   "viewportTransform": [
+    1,
+    0,
+    0,
+    -1,
+    0,
+    792
+   ],
+   "block": {
+    "id": 258,
+    "page": 19,
+    "x": 131.31,
+    "y": 158.87,
+    "w": 146.37,
+    "h": 9.26,
+    "size": 9,
+    "lines": 1,
+    "kind": "heading",
+    "text": "A More Implementation Details"
+   },
+   "translation": "A 更多实现细节",
+   "items": [
+    {
+     "str": "",
+     "transform": [
+      8.9664,
+      0,
+      0,
+      8.9664,
+      131.91,
+      626.341
+     ],
+     "width": 0,
+     "fontName": "g_d0_f1",
+     "hasEOL": true
+    },
+    {
+     "str": "A",
+     "transform": [
+      8.9664,
+      0,
+      0,
+      8.9664,
+      131.91,
+      626.341
+     ],
+     "width": 6.473740800000001,
+     "fontName": "g_d0_f1",
+     "hasEOL": false
+    },
+    {
+     "str": " ",
+     "transform": [
+      8.9664,
+      0,
+      0,
+      8.9664,
+      138.3837408,
+      626.341
+     ],
+     "width": 6.975859200000002,
+     "fontName": "g_d0_f1",
+     "hasEOL": false
+    },
+    {
+     "str": "More Implementation Details",
+     "transform": [
+      8.9664,
+      0,
+      0,
+      8.9664,
+      145.3596,
+      626.341
+     ],
+     "width": 112.89594240000004,
+     "fontName": "g_d0_f1",
+     "hasEOL": false
+    },
+    {
+     "str": " ",
+     "transform": [
+      8.9664,
+      0,
+      0,
+      8.9664,
+      258.25554240000014,
+      626.341
+     ],
+     "width": 212.8713024,
+     "fontName": "g_d0_f1",
+     "hasEOL": false
+    },
+    {
+     "str": "20",
+     "transform": [
+      8.9664,
+      0,
+      0,
+      8.9664,
+      471.12684480000013,
+      626.341
+     ],
+     "width": 8.966400000000002,
+     "fontName": "g_d0_f1",
+     "hasEOL": true
+    }
+   ],
+   "widths": {
+    "g_d0_f1": {
+     "32": 250,
+     "48": 500,
+     "50": 500,
+     "65": 722,
+     "68": 722,
+     "73": 389,
+     "77": 944,
+     "97": 500,
+     "101": 444,
+     "105": 278,
+     "108": 278,
+     "109": 833,
+     "110": 556,
+     "111": 500,
+     "112": 556,
+     "114": 444,
+     "115": 389,
+     "116": 333
+    }
+   },
+   "links": [
+    {
+     "rect": [
+      130.914,
+      623.525,
+      259.251,
+      633.515
+     ],
+     "dest": "appendix.A",
+     "color": [
+      255,
+      0,
+      0
+     ],
+     "borderColor": [
+      255,
+      0,
+      0
+     ],
+     "borderStyle": {
+      "width": 1,
+      "style": 1,
+      "dashArray": [
+       3
+      ]
+     }
     }
    ]
   }

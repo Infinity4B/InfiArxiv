@@ -21,6 +21,38 @@ export interface LinkSource {
   /** Where an internal link goes: a named or an explicit destination. */
   dest?: string | unknown[] | null;
   url?: string | null;
+  /** The colour of its border, as pdf.js reads /C (RGB, 0 to 255); for a
+   * widget, /MK's border colour. */
+  color?: ArrayLike<number> | null;
+  borderColor?: ArrayLike<number> | null;
+  /** Its border, as pdf.js reads /Border or /BS: width in page units, and
+   * style by pdf.js's AnnotationBorderStyleType (1 solid, 2 dashed, 3
+   * beveled, 4 inset, 5 underline). */
+  borderStyle?: { width?: number; style?: number; dashArray?: ArrayLike<number> } | null;
+}
+
+/** The box the original draws around a link: hyperref's green around a
+ * citation, red around a reference, cyan around a URL. */
+export interface LinkBox {
+  /** RGB, 0 to 255. */
+  color: [number, number, number];
+  /** In page units. */
+  width: number;
+  style: "solid" | "dashed" | "underline";
+  /** A dashed border's dashes and gaps, in page units. */
+  dash?: number[];
+}
+
+/** linkBox reads the box of a link annotation, or undefined if it draws
+ * none: no colour, or no width. */
+export function linkBox(src: LinkSource): LinkBox | undefined {
+  const c = src.borderColor ?? src.color;
+  const width = src.borderStyle?.width ?? 0;
+  if (!c || c.length !== 3 || !(width > 0)) return undefined;
+  const color = [c[0]!, c[1]!, c[2]!].map((v) => Math.max(0, Math.min(255, Math.round(v)))) as [number, number, number];
+  const style = src.borderStyle?.style === 2 ? "dashed" : src.borderStyle?.style === 5 ? "underline" : "solid";
+  const dash = style === "dashed" && src.borderStyle?.dashArray?.length ? Array.from(src.borderStyle.dashArray) : undefined;
+  return { color, width, style, ...(dash ? { dash } : {}) };
 }
 
 /** A link of a page, with the original words it lies on. */
@@ -35,6 +67,8 @@ export interface PageLink {
   /** The page's text just before the label, and just after it. */
   pre: string;
   post: string;
+  /** The box the original draws around it, if any. */
+  box?: LinkBox;
 }
 
 /** The text of a page with what draws it, to read the words under links. */
@@ -158,7 +192,8 @@ export function anchorLinks(page: LinkPage, sources: LinkSource[]): PageLink[] {
       if (start < 0) start = k;
       end = k + 1;
     }
-    const link: PageLink = { rect, text: "", label: "", pre: "", post: "", ...(dest ? { dest } : {}), ...(url ? { url } : {}) };
+    const box = linkBox(src);
+    const link: PageLink = { rect, text: "", label: "", pre: "", post: "", ...(dest ? { dest } : {}), ...(url ? { url } : {}), ...(box ? { box } : {}) };
     out.push(link);
     if (start < 0) continue;
     // The label: the first word the rect covers most of, or else the one
@@ -231,7 +266,12 @@ export interface Anchor {
  * well enough to find them in a translation. */
 export function anchorOf(l: PageLink): Anchor | null {
   if (l.url) return { kind: "url", label: l.url };
-  if (typeof l.dest === "string" && /^Hfootnote/.test(l.dest)) return null;
+  // A footnote's mark, by the number hyperref names its destination for:
+  // the mark's own glyphs run on into the word before it (problem1).
+  if (typeof l.dest === "string" && /^Hfootnote/.test(l.dest)) {
+    const n = /^Hfootnote\.(\d+)$/.exec(l.dest)?.[1];
+    return n ? { kind: "footnote", label: n } : null;
+  }
   if (l.label) {
     // Words broken across lines: Ta- ble 6.
     const pre = l.pre.replace(/([a-z])- ([a-z])/g, "$1$2");
@@ -270,10 +310,27 @@ const END = String.raw`(?![A-Za-z0-9]|\.[A-Za-z0-9])`;
 const ZH_SEP = String.raw`\s*(?:,|，|、|和|与|及|以及|或|至|到|–|-|~|～)\s*`;
 const ZH_LIST = String.raw`(?:[(（]?[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*[)）]?(?:[(（][a-z][)）])?${ZH_SEP})+`;
 
+/** Unicode's superscript digits, 0 to 9. */
+const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+
+/** footnoteMarks finds a footnote's mark n in a translation: a formula
+ * that is nothing but the superscript, $^{1}$ or $^1$, whole; or the
+ * number in superscript digits, ¹, outside formulas. No other formula is
+ * ever linked. plain is the text with its formulas blanked. */
+function footnoteMarks(text: string, plain: string, n: string): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  const only = new RegExp(String.raw`^\s*(?:\{\s*\})?\^\s*(?:\{\s*${n}\s*\}|${n})\s*$`);
+  for (const m of text.matchAll(MATH)) if (only.test(m[0].slice(1, -1))) out.push({ start: m.index, end: m.index + m[0].length });
+  const sup = [...n].map((d) => SUP[Number(d)]).join("");
+  for (const m of plain.matchAll(new RegExp(`(?<![${SUP}])${sup}(?![${SUP}])`, "g"))) out.push({ start: m.index, end: m.index + m[0].length });
+  return out;
+}
+
 /** spans finds where an anchor's words are in a translation, as the
  * translation shows them: [38] as it is, Figure 2 as 图 2, Section 3 as
- * 第 3 节, a URL as it is. */
-function find(plain: string, a: Anchor): { start: number; end: number }[] {
+ * 第 3 节, a URL as it is, a footnote's mark as its superscript. plain is
+ * the translation with its formulas and tags blanked, text as it is. */
+function find(plain: string, a: Anchor, text: string): { start: number; end: number }[] {
   // All the matches of re; or, with label, the label alone, which re
   // captures last, at the end of what it matches.
   const all = (re: RegExp, label = false) =>
@@ -282,6 +339,7 @@ function find(plain: string, a: Anchor): { start: number; end: number }[] {
       return { start: label ? end - m[m.length - 1]!.length : m.index, end };
     });
   const L = esc(a.label);
+  if (a.kind === "footnote") return footnoteMarks(text, plain, a.label);
   if (a.kind === "cite") {
     const out: { start: number; end: number }[] = [];
     for (const m of plain.matchAll(/[[［]([^[\]［］\n]{1,400})[\]］]/g)) {
@@ -331,14 +389,24 @@ function find(plain: string, a: Anchor): { start: number; end: number }[] {
 /** targetOf names where a link goes, to tell links apart. */
 const targetOf = (l: PageLink) => (l.url ? `url:${l.url}` : `dest:${JSON.stringify(l.dest)}`);
 
+/** How much of a block's words a link must lie on for the whole of its
+ * translation to be the link's words: a line of a table of contents, a
+ * title. */
+const WHOLE = 0.6;
+
+/** The letters and digits of a text, without its markup and formulas. */
+const letters = (s: string) => s.replace(MATH, "").replace(TAG, "").replace(/[^\p{L}\p{N}]/gu, "");
+
 /** matchLinks finds the words of a translation that a block's links go on.
  * Links are told apart by what their words are: a citation by its number,
  * a figure by its number, and so on. Every place a translation names what
  * one link or several links to one target name gets that target; where
  * links with one label go to different targets, the places get them in
- * order, if there are as many. Anything else is left unlinked: no link
- * ever goes on the wrong words. */
-export function matchLinks(text: string, links: PageLink[]): LinkSpan[] {
+ * order, if there are as many. A link on most of the words of the block,
+ * source (its original text), that nothing else finds goes on the whole
+ * translation, if no other link is in it. Anything else is left unlinked:
+ * no link ever goes on the wrong words. */
+export function matchLinks(text: string, links: PageLink[], source?: string): LinkSpan[] {
   if (!links.length) return [];
   // Formulas and tags are never linked, nor linked across: they become
   // blanks of their length, so that places stay those of the text.
@@ -355,11 +423,18 @@ export function matchLinks(text: string, links: PageLink[]): LinkSpan[] {
   });
   const spans: LinkSpan[] = [];
   for (const g of groups.values()) {
-    const places = find(plain, g.anchor).sort((a, b) => a.start - b.start);
+    const places = find(plain, g.anchor, text).sort((a, b) => a.start - b.start);
     if (!places.length) continue;
     const one = new Set(g.links.map((i) => targetOf(links[i]!))).size === 1;
     if (one) for (const p of places) spans.push({ ...p, link: g.links[0]! });
     else if (places.length === g.links.length) places.forEach((p, n) => spans.push({ ...p, link: g.links[n]! }));
+  }
+  if (!spans.length && source) {
+    const all = letters(source).length;
+    const whole = links.findIndex((l) => all > 0 && letters(l.text).length >= WHOLE * all);
+    const start = text.length - text.trimStart().length;
+    const end = text.trimEnd().length;
+    if (whole >= 0 && end > start) spans.push({ start, end, link: whole });
   }
   // No two links on the same words: the first, then the longer, wins.
   spans.sort((a, b) => a.start - b.start || b.end - a.end);

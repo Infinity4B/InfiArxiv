@@ -55,5 +55,5 @@ export async function pageLinks(page: PDFPageProxy): Promise<PageLink[]> {
     const f = page.commonObjs.get(id) as { widths?: unknown; composite?: unknown; type?: unknown } | null;
     if (f && !f.composite && f.type !== "Type3" && f.widths && typeof f.widths === "object") widths[id] = f.widths as Record<number, number>;
   }
-  return anchorLinks({ viewportTransform: vp.transform, items, widths }, annots.map((a) => ({ rect: a.rect, dest: a.dest, url: a.url })));
+  return anchorLinks({ viewportTransform: vp.transform, items, widths }, annots.map((a) => ({ rect: a.rect, dest: a.dest, url: a.url, color: a.color, borderColor: a.borderColor, borderStyle: a.borderStyle })));
 }
