@@ -8,6 +8,7 @@ import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
 import { languageNames, paperById, paperURL, settings, tasks } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
+import { texNode, texPlain } from "./texmeta";
 
 /** "hover" shows the original, and a paragraph's translation while the
  * pointer is over it. */
@@ -362,7 +363,7 @@ export class Reader {
       this.toolbar,
       h(
         "div.reader-title",
-        h("div.title-text", { title: p.title }, p.title),
+        h("div.title-text", { title: texPlain(p.title) }, texNode(p.title)),
         h("div.title-sub", [p.arxivId ? `arXiv:${p.arxivId}${p.version ?? ""}` : "本地 PDF", shortAuthors(p.authors)].filter(Boolean).join(" · ")),
       ),
       h(
@@ -428,7 +429,7 @@ export class Reader {
       const file = bilingual ? t?.bilingual : t?.file;
       if (!paper || !file) throw new Error("译文尚未完成");
       const suffix = bilingual ? "对照版" : languageNames[tr.language] ?? tr.language;
-      await LibraryService.saveAs(p.id, file, `${p.arxivId ? p.arxivId + " " : ""}${p.title}（${suffix}）`);
+      await LibraryService.saveAs(p.id, file, `${p.arxivId ? p.arxivId + " " : ""}${texPlain(p.title)}（${suffix}）`);
     } catch (err) {
       note();
       toast(`另存为失败：${errorMessage(err)}`, "error", 8000);

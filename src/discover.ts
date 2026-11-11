@@ -2,6 +2,7 @@
 import { CategoryPicker } from "./categories";
 import { ArxivService, LibraryService, events, type Category, type Paper } from "./mygo";
 import { openPaperId, paperById, upsertPaper } from "./state";
+import { texNode } from "./texmeta";
 import { clear, errorMessage, h, icon, toast } from "./ui";
 
 export class Discover {
@@ -120,12 +121,12 @@ export class Discover {
   }
 
   private card(p: Paper): HTMLElement {
-    const abs = h("p.abstract.clamp", p.abstract);
+    const abs = h("p.abstract.clamp", texNode(p.abstract));
     const inLib = !!paperById(p.id.replace(/[^A-Za-z0-9._-]/g, "_"));
     const action = h("button.primary", { onclick: () => void this.read(p, action) }, icon("book", 14), inLib ? "继续阅读" : "阅读");
     return h(
       "article.paper-card",
-      h("h3", { onclick: () => void this.read(p, action) }, p.title),
+      h("h3", { onclick: () => void this.read(p, action) }, texNode(p.title)),
       h("div.authors", p.authors.slice(0, 8).join(", ") + (p.authors.length > 8 ? ` 等 ${p.authors.length} 人` : "")),
       h(
         "div.meta",

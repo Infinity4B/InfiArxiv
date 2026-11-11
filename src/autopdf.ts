@@ -9,6 +9,7 @@ import type { WorkerInput, WorkerOutput } from "./pdfworker";
 // pdfview sets up pdf.js's worker.
 import "./pdfview";
 import { Signal, fontURL, languageNames, paperById, paperURL, upsertPaper } from "./state";
+import { texPlain } from "./texmeta";
 import { errorMessage, toast } from "./ui";
 
 /** The IDs of the papers whose PDFs are being made. */
@@ -176,7 +177,7 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
   }
   const out = await render({
     original, pages, blocks: doc.blocks, items, regular, bold, bilingual,
-    title: `${p.title}（${languageNames[language] ?? language}）`,
+    title: `${texPlain(p.title)}（${languageNames[language] ?? language}）`,
   });
   return TranslatorService.saveExport(p.id, language, tr.createdAt, out.translated, out.bilingual);
 }
