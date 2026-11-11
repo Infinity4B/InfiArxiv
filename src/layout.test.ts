@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyze, boldFont, italicFont, mathFont, writeTags, type PageText, type TextItem } from "./layout";
+import { analyze, boldFont, italicFont, linesOf, mathFont, writeTags, type PageText, type Rule, type TextItem } from "./layout";
 
 const fonts: PageText["fonts"] = {
   rm: { name: "ABCDEF+NimbusRomNo9L-Regu" },
@@ -207,6 +207,135 @@ describe("analyze", () => {
   it("leaves scripts out where the text has a $ of its own", () => {
     const layout = analyze([page([["rm", "It costs $5 and H"], ["ss8", "2", 7, -1.5], ["rm", " costs more, and so the text goes"]], filler, filler)]);
     expect(layout.blocks[0]!.text).toMatch(/^It costs \$5 and H2 costs more/);
+  });
+});
+
+describe("underlines", () => {
+  // Fonts whose glyphs are half an em wide, as page sets them.
+  const half = Object.fromEntries(Array.from({ length: 95 }, (_, i) => [i + 32, 500]));
+  const even = Object.fromEntries(Object.entries(fonts!).map(([id, f]) => [id, { ...f, widths: half }]));
+  /** The page of lines, with rules. */
+  const ruled = (rules: Rule[], ...lines: Parameters<typeof page>) => ({ ...page(...lines), fonts: even, rules });
+  /** A rule under the line whose baseline is y (in PDF space) from x0 to
+   * x1: as LaTeX's \underline sets it, 0.4 thick, its top dy below the
+   * baseline. */
+  const under = (y: number, x0: number, x1: number, dy = 3.2, h = 0.4): Rule => ({ x0, x1, y0: 792 - y + dy, y1: 792 - y + dy + h });
+  /** Where the k-th character of a line set from x = 72 at size 10 starts. */
+  const at = (k: number) => 72 + 5 * k;
+  const texts = (p: PageText) => analyze([p]).blocks.map((b) => b.text);
+
+  it("underlines the words a rule is drawn under, in italics or not", () => {
+    // 2306.14048, p2: "Sparsity for small cache size" in italics and
+    // underlined, not the colon after it.
+    const lead = "Sparsity for small cache size";
+    const p = ruled(
+      [under(700, at(0), at(lead.length)), under(676, at(28), at(41))],
+      [["it", lead], ["rm", ": We observe that even when trained densely, the attention"]],
+      [["rm", "matrices of LLMs are over 95% sparse at inference time, as is"]],
+      [["rm", "shown in our figures and in heavy hitters of this paper here."]],
+    );
+    expect(texts(p)).toEqual([
+      "<i><u>Sparsity for small cache size</u></i>: We observe that even when trained densely, the attention " +
+        "matrices of LLMs are over 95% sparse at inference time, as is shown in our figures and in <u>heavy hitters</u> of this paper here.",
+    ]);
+  });
+
+  it("underlines word by word, as ulem does, the same word at the same place on two lines too", () => {
+    // ulem draws a rule under each word, and one under each space.
+    const words = (y: number, from: number, ws: string[]) => {
+      const out: Rule[] = [];
+      let k = from;
+      for (const w of ws) {
+        out.push(under(y, at(k), at(k + w.length), 2.2), under(y, at(k + w.length) - 0.5, at(k + w.length + 1) + 0.5, 2.2));
+        k += w.length + 1;
+      }
+      return out.slice(0, -1);
+    };
+    const p = ruled(
+      [...words(700, 0, ["arXiv", "preprint"]), ...words(688, 0, ["arXiv", "preprint"])],
+      [["rm", "arXiv preprint arXiv:2307.03109, by many authors of the paper"]],
+      [["rm", "arXiv preprint with more of the reference going on and on here."]],
+    );
+    expect(texts(p)[0]).toMatch(/^<u>arXiv preprint<\/u> arXiv:2307\.03109, by many authors of the paper <u>arXiv preprint<\/u> with more/);
+  });
+
+  it("leaves out the footnote rule, a separator and a figure's lines", () => {
+    const body: Part[] = [["rm", "the last line of the page's text, before the footnotes go on."]];
+    const p = ruled(
+      [
+        // The footnote rule: 11 points under the text, 3 above the footnote.
+        { x0: 72, x1: 220, y0: 792 - 400 + 11, y1: 792 - 400 + 11.4 },
+        // A rule across the page under a short line.
+        under(500, 72, 540),
+        // A figure's axis, with no text above it.
+        under(300, 72, 300, 8),
+      ],
+      [400, body],
+      [380, [["rm", "1", 6, 3], ["rm", "Belady's Algorithm is optimal for standard cache, but not KV.", 8]]],
+      [500, [["rm", "A short line here."]]],
+      [520, filler],
+    );
+    for (const t of texts(p)) expect(t).not.toContain("<u>");
+  });
+
+  it("leaves out a table's rules: wider than the caption, or under it with their twins", () => {
+    const caption = "Table 1: Results of the methods on the benchmark we use here.";
+    const wide = ruled([under(700, 60, 560)], [["rm", caption]], [600, filler]);
+    expect(texts(wide)[0]).toBe(caption);
+    // Running on well past the end of the text, or from well before its
+    // start, which covers most of it.
+    const past = ruled([under(700, 72, at(caption.length) + 40)], [["rm", caption]], [600, filler]);
+    expect(texts(past)[0]).toBe(caption);
+    const before = ruled([under(700, 30, at(caption.length))], [["rm", caption]], [600, filler]);
+    expect(texts(before)[0]).toBe(caption);
+    // Within the text's ends, but over a wide gap: across a table's cells.
+    const cells = ruled([under(700, 72, 312)], [["rm", "Method name"], ["rm", "Score of it", 10, 0, 130]], [600, filler]);
+    expect(linesOf(cells)[0]!.under.some((u) => u)).toBe(false);
+    // A table narrower than its caption: \toprule just under it, and
+    // \midrule and \bottomrule as wide below.
+    const rules = [under(700, at(9) + 2, at(48) + 2, 3.3, 0.8), under(680, at(9) + 2, at(48) + 2, 3, 0.5), under(640, at(9) + 2, at(48) + 2, 3, 0.8)];
+    const narrow = ruled(rules, [["rm", caption]], [690, [["rm", "Method", 9, 0, 60], ["rm", "Score", 9, 0, 80]]], [600, filler]);
+    expect(texts(narrow).join(" ")).not.toContain("<u>");
+  });
+
+  it("leaves out a fraction's bar and an overline", () => {
+    // Text, then 1/2 inline: the numerator raised, the denominator lowered,
+    // the bar on the axis, under the numerator.
+    const frac = ruled(
+      [{ x0: at(26), x1: at(26) + 4, y0: 792 - 700 - 2.7, y1: 792 - 700 - 2.3 }],
+      [["rm", "the share of tokens kept is "], ["r7", "1", 7, 3.9, -10], ["r7", "2", 7, -3.4, -3.5], ["rm", " of all of them, and so on and so"]],
+      filler,
+    );
+    expect(texts(frac)[0]).not.toContain("<u>");
+    // \overline{AB} on the second line, set close: the bar is as far under
+    // the first line's baseline as an underline would be.
+    const over = ruled(
+      [{ x0: at(8), x1: at(10), y0: 792 - 689 - 8.2, y1: 792 - 689 - 7.8 }],
+      [["rm", "the set of all the inputs that we have seen so far in the run"]],
+      [689, [["rm", "and the "], ["mi", "AB"], ["rm", " is closed under the operations we use here"]]],
+    );
+    expect(texts(over)[0]).not.toContain("<u>");
+    // A bar through small letters: a strikeout, or \overline{xy}.
+    const through = ruled([{ x0: at(4), x1: at(10), y0: 792 - 700 - 3, y1: 792 - 700 - 2.6 }], [["rm", "the struck words are not underlined at all, and so on"]], filler);
+    expect(texts(through)[0]).not.toContain("<u>");
+  });
+
+  it("leaves out a bar too thick for the text", () => {
+    const p = ruled([under(700, at(4), at(9), 2, 1.5)], [["rm", "the words over a thick bar, as in a chart, and so on"]], filler);
+    expect(texts(p)[0]).not.toContain("<u>");
+  });
+
+  it("keeps a line's characters as they were, rules or not", () => {
+    const p = ruled([under(700, at(4), at(9))], [["rm", "the words and so on"]]);
+    const [l] = linesOf(p);
+    expect(l!.text).toBe("the words and so on");
+    expect(l!.under.map((u) => (u ? "^" : " ")).join("")).toBe("    ^^^^^          ");
+  });
+
+  it("writes <u> nested with bold and italics", () => {
+    const U = 4;
+    expect(writeTags([..."abcd"], [U | 2, U | 2, U, 0])).toBe("<u><i>ab</i>c</u>d");
+    expect(writeTags([..."abcd"], [2, 2 | U, 2 | U, 1])).toBe("<i>a<u>bc</u></i><b>d</b>");
   });
 });
 
