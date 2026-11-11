@@ -2,7 +2,7 @@
 // scripts/layout-dump.ts alike.
 import type { PDFPageProxy } from "pdfjs-dist";
 import type { PageText } from "./layout";
-import { anchorLinks, type LinkSource, type PageLink } from "./links";
+import { anchorLinks, type LinkSource, type PageLink } from "./links.ts";
 
 /** pageText reads a page's text items, their fonts' metrics, and the real
  * names of the fonts, which tell bold and italic text apart.

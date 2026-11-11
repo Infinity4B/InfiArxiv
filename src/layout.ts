@@ -4,7 +4,7 @@
 // reading order. Pure functions, so they run in Node for tests.
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 8;
+export const LAYOUT_VERSION = 9;
 
 export interface TextItem {
   str: string;
@@ -225,7 +225,11 @@ function addRun(l: Line, r: Run) {
 function joins(l: Line, r: Run): boolean {
   const s = Math.max(l.size, r.size);
   const gap = r.x0 - l.x1;
-  if (gap < -0.5 * s || gap > 0.8 * s) return false;
+  // A letter under an accent drawn before it (\widetilde{S}: the tilde,
+  // then the S) starts within the accent, left of its end.
+  const last = l.runs[l.runs.length - 1]!;
+  const under = last.str.trim().length === 1 && r.x0 >= last.x0 - 0.3 * s && r.x0 < last.x1;
+  if ((gap < -0.5 * s && !under) || gap > 0.8 * s) return false;
   // Sub- and superscripts are smaller and shifted, but overlap the line.
   return vOverlap(l, r) >= 0.45 * Math.min(l.bottom - l.top, r.bottom - r.top);
 }
@@ -246,20 +250,60 @@ function finishLine(l: Line) {
   const main = l.runs.filter((r) => Math.abs(r.size - l.size) < 0.6);
   if (main.length) l.base = median(main.map((r) => r.base));
   const scripts = scriptsOf(l);
+  const accents = accentsOf(l);
   const text: Styled = { text: "", fonts: [], scripts: [] };
   let prev: Run | null = null;
   l.runs.forEach((r, i) => {
+    if (accents.has(r)) return;
+    // A space drawn under a letter (an accent's, set apart) is none.
+    if (prev && !r.str.trim() && r.x0 < prev.x1 - 0.1 * prev.size) return;
     if (prev) {
       const gap = r.x0 - prev.x1;
       if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text.text) && !/^\s/.test(r.str)) append(text, " ", "");
     }
     append(text, r.str, r.font, scripts[i]);
+    for (const [a, on] of accents) if (on === r) append(text, ACCENTS[a.str.trim()] ?? "", r.font, scripts[i]);
     prev = r;
   });
   const t = squeeze(text);
   l.text = t.text;
   l.fonts = t.fonts;
   l.scripts = t.scripts;
+}
+
+/** The combining marks of the accents accentsOf finds, by the character
+ * pdf.js gives their glyphs: TeX's wide hat and tilde (\widehat,
+ * \widetilde), from cmex, read as letters, and the spacing accents. */
+const ACCENTS: Record<string, string> = {
+  b: "\u0302", c: "\u0302", d: "\u0302", e: "\u0303", f: "\u0303", g: "\u0303",
+  "^": "\u0302", "ˆ": "\u0302", "~": "\u0303", "˜": "\u0303", "¯": "\u0304", "˙": "\u0307", "¨": "\u0308",
+  "´": "\u0301", "`": "\u0300", "ˇ": "\u030C", "˘": "\u0306", "→": "\u20D7", "⃗": "\u20D7",
+};
+
+/** accentsOf finds the accents a line's math sets as glyphs of their own
+ * (\widetilde{S}, \widehat{f}), by the run each sits on: one character in
+ * a font of mathematics drawn over a run as large, and raised above it
+ * (over a capital) or a known accent (over a small letter, the glyph itself
+ * stands high). An accent is not part of the text: its mark goes after the
+ * letter it sits on, and an unknown one is dropped. */
+function accentsOf(l: Line): Map<Run, Run> {
+  const out = new Map<Run, Run>();
+  for (const a of l.runs) {
+    const c = a.str.trim();
+    const s = a.size;
+    if (!a.math || c.length !== 1) continue;
+    let on: Run | undefined;
+    let best = 0;
+    for (const r of l.runs) {
+      if (r === a || !r.str.trim() || Math.abs(r.size - s) > 0.1 * s || r.base < a.base - 0.05 * s) continue;
+      const raised = a.base < r.base - 0.15 * s;
+      if (!raised && !(c in ACCENTS)) continue;
+      const ov = Math.min(a.x1, r.x1) - Math.max(a.x0, r.x0);
+      if (ov > (raised ? 0.5 : 0.7) * (a.x1 - a.x0) && ov > best) ((on = r), (best = ov));
+    }
+    if (on) out.set(a, on);
+  }
+  return out;
 }
 
 /** The longest sub- or superscript, in characters, that scriptsOf finds. */
@@ -620,11 +664,8 @@ function finishBlock(b: RawBlock, st: Stats) {
     }
   for (const [k, n] of b.fonts) b.fonts.set(k, n / Math.max(chars, 1));
   const text = b.text;
-  const tokens = text.split(" ");
-  // A list item's words count hyphenated ones: "• Budget-additive functions".
   const item = bulletRE.test(text) || dashRE.test(text);
-  const wordRE = item ? /^[("“'‘]?\p{L}{3,}(?:-\p{L}+)*[)"”'’,.;:!?]?$/u : /^[("“'‘]?\p{L}{3,}[)"”'’,.;:!?]?$/u;
-  const words = tokens.filter((t) => wordRE.test(t)).length;
+  const t = tally(b);
   const letters = (text.match(/\p{L}/gu) ?? []).length;
   const visible = text.replace(/\s/g, "").length;
   if (b.heading && b.lines.length <= 3) {
@@ -638,11 +679,64 @@ function finishBlock(b: RawBlock, st: Stats) {
   // A list item or a labelled paragraph ("Definition 3.1 …") reads as text
   // by its words, however much math it has; an item may be two words long
   // ("• Coverage functions").
-  const labelled = words >= 5 && (item || starter.test(text) || runInLabel.test(text));
+  const labelled = t.words >= 5 && (item || starter.test(text) || runInLabel.test(text));
   if (letters < 4 || letters / Math.max(visible, 1) < 0.5) b.kind = "skip";
-  else if (words < (item ? 2 : 3) || (words / tokens.length < 0.4 && !labelled)) b.kind = "skip"; // labels, equations, table cells
-  else if (b.size < st.size * 0.78 && words < 10) b.kind = "skip"; // small figure text
+  else if (listing(b)) b.kind = "skip";
+  // Labels, equations, table cells, contents, code: few characters are set
+  // in text fonts, or few of the tokens that are are words. (The math's own
+  // tokens, a sentence's "S1," and "|Si|", count for neither.)
+  else if (t.words < (item ? 2 : 3) || t.textChars < 0.35 || (t.words < 0.45 * t.text && !labelled)) b.kind = "skip";
+  else if (b.size < st.size * 0.78 && t.words < 10) b.kind = "skip"; // small figure text
   else b.kind = "text";
+}
+
+/** A block's tokens (its text split at spaces), as finishBlock weighs
+ * them: those set mostly in fonts of mathematics (mathFont) are the math's,
+ * and the others, the text's, are words or not. */
+interface Tally {
+  /** Tokens set mostly in text fonts. */
+  text: number;
+  /** Words among them. */
+  words: number;
+  /** The share of the visible characters set in text fonts. */
+  textChars: number;
+}
+
+// A word: letters, maybe hyphenated or with an apostrophe ("budget-additive",
+// "model's"), or an abbreviation ("i.e.,", "e.g.", "w.r.t."), maybe in
+// brackets or quotes or followed by a stop. The article "a" is a word too;
+// other single letters are variables.
+const wordRE = /^[("“'‘[]*(?:\p{L}{2,}(?:[-'’]\p{L}+)*|(?:\p{L}\.){2,}\p{L}?|a)[)"”'’\]]*[.,;:!?]*[)"”'’\]]*$/u;
+// Operator names the math sets upright, in the text font: not words.
+const operatorRE = /^(?:arg|max|min|exp|log|ln|lim|sup|inf|det|diag|tr|Pr|sin|cos|tan|mod)\b/;
+
+function tally(b: RawBlock): Tally {
+  const math = new Set<string>();
+  for (const l of b.lines) for (const r of l.runs) if (r.math) math.add(r.font);
+  const { text, fonts } = b.styled;
+  const out: Tally = { text: 0, words: 0, textChars: 0 };
+  let visible = 0;
+  let textChars = 0;
+  for (const m of text.matchAll(/\S+/g)) {
+    const tok = m[0];
+    let n = 0;
+    for (let i = m.index; i < m.index + tok.length; i++) if (math.has(fonts[i] ?? "")) n++;
+    visible += tok.length;
+    textChars += tok.length - n;
+    if (n >= tok.length / 2) continue;
+    out.text++;
+    const t = tok.normalize("NFKC");
+    if (wordRE.test(t) && !operatorRE.test(t)) out.words++;
+  }
+  out.textChars = textChars / Math.max(visible, 1);
+  return out;
+}
+
+/** listing reports whether a block is an algorithm's listing: it has
+ * comments ("▷ Initialize the set"), or lines numbered "3:" ("3: for i = 1
+ * → n do"), the way algorithmic sets them. */
+function listing(b: RawBlock): boolean {
+  return b.text.includes("▷") || b.lines.filter((l) => /^\d{1,2}:(?:\s|$)/.test(l.text)).length >= 2;
 }
 
 /** order puts a page's blocks in reading order: full-width blocks split the
