@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitScale, sideSlack, type Measure } from "./fit";
+import { fitLeading, fitScale, sideSlack, type Measure } from "./fit";
 
 /** A translation as tall as height(scale) in a box 1 high, sticking out
  * sideways where wide(scale). */
@@ -54,5 +54,35 @@ describe("fitScale", () => {
 
   it("lets a translation too tall at the smallest size grow below its box", () => {
     expect(fitScale(layout((s) => 3 * s), 0.5)).toEqual({ scale: 0.5, over: true });
+  });
+});
+
+describe("fitLeading", () => {
+  /** Lines of a translation, each 1.32 high, or 1.15 tight, in a box 1 high. */
+  const lines =
+    (n: (s: number) => number, wide: (s: number) => boolean = () => false) =>
+    (s: number, tight: boolean): Measure => ({ tall: n(s) * s * (tight ? 1.15 : 1.32) > 1, wide: wide(s) });
+
+  it("keeps the normal line height when the translation fits", () => {
+    expect(fitLeading(lines(() => 0.7), 0.5)).toEqual({ scale: 1, over: false, tight: false });
+  });
+
+  it("sets lines closer before it shrinks them", () => {
+    // Too tall at 1.32, short enough at 1.15.
+    expect(fitLeading(lines(() => 0.8), 0.5)).toEqual({ scale: 1, over: false, tight: true });
+  });
+
+  it("shrinks in the tighter line height when that is too tall too", () => {
+    const { scale, tight, over } = fitLeading(lines(() => 1), 0.5);
+    expect(tight).toBe(true);
+    expect(over).toBe(false);
+    expect(scale).toBeLessThanOrEqual(1 / 1.15);
+    expect(scale).toBeGreaterThan(1 / 1.15 - 0.5 / 64);
+  });
+
+  it("does not tighten for what only sticks out sideways", () => {
+    const { scale, tight } = fitLeading(lines(() => 0.5, () => true), 0.5);
+    expect(tight).toBe(false);
+    expect(scale).toBeGreaterThan(0.99);
   });
 });

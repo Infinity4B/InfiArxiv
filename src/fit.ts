@@ -45,3 +45,17 @@ export function fitScale(measure: (scale: number) => Measure, min: number, steps
   }
   return { scale: lo, over: false };
 }
+
+export interface LeadFit extends Fit {
+  /** Set in the tighter line height. */
+  tight: boolean;
+}
+
+/** fitLeading fits a translation that may be set in two line heights. One
+ * too tall at full size in the normal one is set in the tighter one, and
+ * shrinks only if it is too tall in that too: a few lines of Chinese take
+ * as many lines as the English, but the paper set those closer together. */
+export function fitLeading(measure: (scale: number, tight: boolean) => Measure, min: number, steps = 6): LeadFit {
+  const tight = measure(1, false).tall;
+  return { ...fitScale((s) => measure(s, tight), min, steps), tight };
+}
