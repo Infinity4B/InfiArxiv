@@ -1,7 +1,8 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { markLinks, matchLinks, toRect, type PageLink } from "./links";
-import { atomsOf, breakLines, exportPDF, inFaces, latex, linkRects, runsOf, setBlock, type Metrics } from "./pdfexport";
+import { atomsOf, breakLines, exportPDF, inFaces, latex, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
+import { rulesOf } from "./pagetext";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
 // everything else 0.5.
@@ -256,6 +257,84 @@ describe("exportPDF links", () => {
     });
     const doc = await PDFDocument.load(out.translated);
     expect(links(doc.getPages()[0]!).map(rect)).toEqual([[100, 50, 160, 60]]);
+  });
+});
+
+describe("underlines", () => {
+  it("carries <u> into the runs and atoms, in italics and across a formula", () => {
+    expect(runsOf("<i><u>小缓存的稀疏性</u></i>：<u>H$_2$</u>")).toEqual([
+      { text: "小缓存的稀疏性", script: 0, bold: false, italic: true, underline: true },
+      { text: "：", script: 0, bold: false, italic: false },
+      { text: "H", script: 0, bold: false, italic: false, underline: true },
+      { text: "2", script: -1, bold: false, italic: false, underline: true },
+    ]);
+    const atoms = atomsOf(runsOf("甲<u>乙 丙</u>丁"), regular, bold);
+    expect(atoms.map((a) => [a.text, !!a.underline])).toEqual([
+      ["甲", false],
+      ["乙", true],
+      [" ", true],
+      ["丙", true],
+      ["丁", false],
+    ]);
+  });
+
+  it("draws a segment under each line's stretch, with the line's spacing", () => {
+    // Lines 9.5 wide: 一…九 on the first, 十 and the rest on the next.
+    const box = { id: 0, x: 0, y: 0, w: 10.5, h: 20, size: 1, lines: 2, kind: "text" };
+    const set = setBlock(atomsOf(runsOf("一二三<u>四五六七八九十</u>后"), regular, bold), box, { x: 0, y: 0, w: 10.5, h: 20 });
+    expect(set.lines.map((l) => l.atoms.map((a) => a.text).join(""))).toEqual(["一二三四五六七八九", "十后"]);
+    const base = (n: number) => 0.5 + n * set.lineH + (set.lineH - 1) / 2 + 0.86;
+    const near = (r: { x: number; y: number; w: number; h: number }, want: { x: number; y: number; w: number; h: number }) => {
+      for (const k of ["x", "y", "w", "h"] as const) expect(r[k], k).toBeCloseTo(want[k], 6);
+    };
+    // Justified, 0.05 after each character of the first line: six glyphs
+    // underlined, five of the spaces between them.
+    const tc = (n: number) => (n === 0 ? 0.05 : 0);
+    const rects = underlineRects(set, 0.5, 0.5, tc);
+    expect(rects).toHaveLength(2);
+    near(rects[0]!, { x: 0.5 + 3 * 1.05, y: base(0) + 0.175, w: 6 + 5 * 0.05, h: 0.05 });
+    near(rects[1]!, { x: 0.5, y: base(1) + 0.175, w: 1, h: 0.05 });
+  });
+
+  it("leaves out the spaces at a stretch's edges, and parts stretches apart", () => {
+    const box = { id: 0, x: 0, y: 0, w: 40, h: 20, size: 1, lines: 1, kind: "text" };
+    const set = setBlock(atomsOf(runsOf("a <u>bc</u> d <u>e</u>"), regular, bold), box, { x: 0, y: 0, w: 40, h: 20 });
+    const rects = underlineRects(set, 0, 0, () => 0);
+    expect(rects.map((r) => [r.x, r.w])).toEqual([
+      [1, 1],
+      [3.5, 0.5],
+    ]);
+  });
+
+  it("draws the underlines in the exported page, where the original's would be found again", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([300, 300]);
+    const T = [1, 0, 0, -1, 0, 300];
+    const block = { id: 0, page: 1, x: 20, y: 30, w: 260, h: 40, size: 10, lines: 3, kind: "text", text: "" };
+    const out = await exportPDF({
+      original: await doc.save(),
+      pages: [{ transform: T, width: 300, height: 300, links: [] }],
+      blocks: [block],
+      items: new Map([[0, "<i><u>Sparsity for small cache size</u></i>: we observe"]]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: false,
+    });
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const page = await (await pdfjs.getDocument({ data: out.translated, verbosity: 0 }).promise).getPage(1);
+    const ops = await page.getOperatorList();
+    const rules = rulesOf(ops.fnArray, ops.argsArray, page.getViewport({ scale: 1 }).transform).filter((r) => r.y1 - r.y0 < 1);
+    // One, under the words: 0.05em thick, 0.2em below the first line's
+    // baseline, from the left of the text.
+    expect(rules).toHaveLength(1);
+    const [u] = rules as [{ x0: number; x1: number; y0: number; y1: number }];
+    expect(u.y1 - u.y0).toBeCloseTo(0.5, 3);
+    expect(u.x0).toBeCloseTo(20.5, 3);
+    expect(u.x1 - u.x0).toBeGreaterThan(100);
+    expect(u.x1 - u.x0).toBeLessThan(200);
+    const text = (await page.getTextContent()).items.filter((it) => "str" in it && it.str.startsWith("Sparsity")) as { transform: number[] }[];
+    const base = 300 - text[0]!.transform[5]!;
+    expect((u.y0 + u.y1) / 2 - base).toBeCloseTo(2, 3);
   });
 });
 

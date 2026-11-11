@@ -1,28 +1,30 @@
-// Bold and italic spans in a translation, marked <b>…</b> and <i>…</i> (see
-// internal/engine/inline.go). The tags are the only markup in it:
-// everything else is text.
+// Bold, italic and underlined spans in a translation, marked <b>…</b>,
+// <i>…</i> and <u>…</u> (see internal/engine/inline.go). The tags are the
+// only markup in it: everything else is text.
 
 export interface InlineRun {
   text: string;
   bold: boolean;
   italic: boolean;
+  underline: boolean;
 }
 
 /** Inline math, as the translation view renders it. */
 const MATH = /\$[^$\n]{1,400}?\$/g;
-const TAG = /<(\/?)([bi])>/g;
+const TAG = /<(\/?)([biu])>/g;
 
-type Style = "b" | "i";
+type Style = "b" | "i" | "u";
 type Tag = { style: Style; close: boolean; ok?: boolean };
 type Token = { text: string } | Tag;
 
-/** inlineRuns splits a translation into runs of text, each bold or not and
- * in italics or not, with the tags taken out. Each style pairs its own
- * tags, so the two may nest one in the other; only whole spans count, not
- * one inside another of its style. Any other tag, and one inside $…$, is
- * dropped, so that it never shows. A run never splits $…$ math. */
+/** inlineRuns splits a translation into runs of text, each bold or not, in
+ * italics or not and underlined or not, with the tags taken out. Each
+ * style pairs its own tags, so they may nest one in another; only whole
+ * spans count, not one inside another of its style. Any other tag, and one
+ * inside $…$, is dropped, so that it never shows. A run never splits $…$
+ * math. */
 export function inlineRuns(text: string): InlineRun[] {
-  if (!text.includes("<")) return text ? [{ text, bold: false, italic: false }] : [];
+  if (!text.includes("<")) return text ? [{ text, bold: false, italic: false, underline: false }] : [];
   const tokens: Token[] = [];
   const words = (s: string) => {
     let last = 0;
@@ -52,7 +54,7 @@ export function inlineRuns(text: string): InlineRun[] {
     }
   }
   const out: InlineRun[] = [];
-  const on = { b: false, i: false };
+  const on = { b: false, i: false, u: false };
   for (const t of tokens) {
     if (!("text" in t)) {
       if (t.ok) on[t.style] = !t.close;
@@ -60,8 +62,8 @@ export function inlineRuns(text: string): InlineRun[] {
     }
     if (!t.text) continue;
     const prev = out[out.length - 1];
-    if (prev && prev.bold === on.b && prev.italic === on.i) prev.text += t.text;
-    else out.push({ text: t.text, bold: on.b, italic: on.i });
+    if (prev && prev.bold === on.b && prev.italic === on.i && prev.underline === on.u) prev.text += t.text;
+    else out.push({ text: t.text, bold: on.b, italic: on.i, underline: on.u });
   }
   return out;
 }

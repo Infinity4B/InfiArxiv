@@ -465,6 +465,7 @@ interface Piece {
   math: boolean;
   bold: boolean;
   italic: boolean;
+  underline: boolean;
   /** The unbreakable group the piece is in, around one formula. */
   nobr?: number;
 }
@@ -481,7 +482,7 @@ const glueAfter = /^(?:[^\s⺀-鿿豈-﫿　-〿＀-￯]|[\uE000-\uEFFF])*(?:[�
 const closers = /^(?:[，。、；：？！）」』》〉】〕］｝％～]|[\uE000-\uEFFF])*/;
 
 /** renderInline turns a translation into HTML, with <b>…</b> as bold,
- * <i>…</i> as italics, $…$ as KaTeX and the stretches markLinks marked as
+ * <i>…</i> as italics, <u>…</u> underlined, $…$ as KaTeX and the stretches markLinks marked as
  * links (.tr-link, by their index in data-link, in the box the original
  * draws around links[index], if any); everything else is text. WebKit may break a line on either
  * side of a formula's boxes whatever is next to them, so each formula goes
@@ -492,7 +493,7 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
   for (const r of inlineRuns(text)) {
     // Text and formulas alternate.
     r.text.split(/(\$[^$\n]{1,400}?\$)/).forEach((t, i) => {
-      if (t) pieces.push({ text: t, math: i % 2 === 1, bold: r.bold, italic: r.italic });
+      if (t) pieces.push({ text: t, math: i % 2 === 1, bold: r.bold, italic: r.italic, underline: r.underline });
     });
   }
   const out: Piece[] = [];
@@ -509,17 +510,17 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
       const tail = glueBefore.exec(prev.text)![0];
       if (tail) {
         prev.text = prev.text.slice(0, prev.text.length - tail.length);
-        out.push({ text: tail, math: false, bold: prev.bold, italic: prev.italic, nobr: g });
+        out.push({ text: tail, math: false, bold: prev.bold, italic: prev.italic, underline: prev.underline, nobr: g });
       }
     }
     out.push({ ...p, nobr: g });
-    // What follows, on past the edge of a bold or italic span: （$H_2$）。
-    // with ） in italics.
+    // What follows, on past the edge of a bold, italic or underlined span:
+    // （$H_2$）。 with ） in italics.
     for (let k = i + 1, re = glueAfter; pieces[k] && !pieces[k]!.math; k++, re = closers) {
       const next = pieces[k]!;
       const head = re.exec(next.text)![0];
       if (head) {
-        out.push({ text: head, math: false, bold: next.bold, italic: next.italic, nobr: g });
+        out.push({ text: head, math: false, bold: next.bold, italic: next.italic, underline: next.underline, nobr: g });
         next.text = next.text.slice(head.length);
       }
       if (next.text) break;
@@ -546,6 +547,7 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
       ? inLink === undefined ? tex(stripLinks(p.text)) : linkSpan(inLink, tex(stripLinks(p.text)), links)
       : parts.map((t) => (t.link === undefined ? escapeHTML(t.text) : linkSpan(t.link, escapeHTML(t.text), links))).join("");
     if (p.italic) inner = `<em>${inner}</em>`;
+    if (p.underline) inner = `<u>${inner}</u>`;
     html += p.bold ? `<strong>${inner}</strong>` : inner;
   }
   return open === undefined ? html : html + "</span>";
