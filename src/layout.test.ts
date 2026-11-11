@@ -10,11 +10,15 @@ const fonts: PageText["fonts"] = {
   mi: { name: "ABCDEF+CMMI10" },
   r7: { name: "ABCDEF+CMR7" },
   tt: { name: "ABCDEF+SFTT1000" },
+  sy: { name: "ABCDEF+CMSY10" },
+  ex: { name: "ABCDEF+CMEX10" },
+  r10: { name: "ABCDEF+CMR10" },
 };
 
-/** A part of a line: its font, its text, and its size and rise if not
- * 10 and 0. */
-type Part = [font: string, str: string, size?: number, rise?: number];
+/** A part of a line: its font, its text, its size and rise if not 10 and
+ * 0, and how far it is set from the end of the part before it (back, if
+ * negative), if not 0. */
+type Part = [font: string, str: string, size?: number, rise?: number, dx?: number];
 
 /** page sets lines of parts, each 12 points below the last, from the top;
  * a line given as [y, parts] starts at y. Characters are half their size
@@ -26,7 +30,8 @@ function page(...lines: (Part[] | [number, Part[]])[]): PageText {
     const [top, parts] = typeof l[0] === "number" ? (l as [number, Part[]]) : [y, l as Part[]];
     y = top;
     let x = 72;
-    for (const [font, str, size = 10, rise = 0] of parts) {
+    for (const [font, str, size = 10, rise = 0, dx = 0] of parts) {
+      x += dx;
       const width = str.length * size * 0.5;
       items.push({ str, fontName: font, width, transform: [size, 0, 0, size, x, y + rise] });
       x += width;
@@ -103,6 +108,74 @@ describe("analyze", () => {
       ["text", "• Coverage f"],
       ["text", "• For all se"],
     ]);
+  });
+
+  it("keeps text with much math in it, by the words set in text fonts", () => {
+    const layout = analyze([
+      page(
+        filler,
+        [],
+        [["rm", "If we load the sequence of "], ["mi", "S1, S2, Sn"], ["rm", " (we promise that "], ["sy", "|"], ["mi", "Si"], ["sy", "| ≤ "], ["mi", "k"], ["rm", " and "], ["sy", "|"], ["mi", "Si\\Si"], ["sy", "−"], ["r10", "1"], ["sy", "| ≤ "], ["r10", "1) into"]],
+        [["rm", "Definition 4.1, i.e., for each "], ["mi", "i"], ["sy", " ∈ "], ["r10", "["], ["mi", "n"], ["r10", "]"], ["rm", ", we choose "], ["mi", "Z"], ["r10", " = "], ["mi", "Si"], ["rm", ", it becomes"]],
+        [["rm", "a particular instance of the problem."]],
+        [],
+        [["rm", "• We define "], ["mi", "u"], ["r10", "("], ["mi", "x"], ["r10", ")"], ["rm", " as Definition D.35."]],
+        [["rm", "• We construct "], ["mi", "Si"], ["sy", " ← "], ["r10", "("], ["mi", "Si"], ["sy", "−"], ["r10", "1 "], ["sy", "∪ {"], ["mi", "i"], ["sy", "}) \\ {"], ["mi", "u"], ["sy", "}"], ["rm", " as "], ["mi", "u"], ["sy", " ← "], ["r10", "arg max "], ["mi", "F"], ["r10", "("], ["mi", "S"], ["r10", ")"]],
+        [],
+        [["rm", "For a matrix "], ["mi", "A"], ["sy", " ∈ "], ["mi", "R"], ["mi", "n×k", 7, 3.5], ["r10", " ("], ["rm", "suppose "], ["mi", "n"], ["sy", " ≥ "], ["mi", "k"], ["r10", "), "], ["rm", "we use "], ["sy", "∥"], ["mi", "A"], ["sy", "∥"], ["rm", " to denote its norm, i.e., "], ["sy", "∥"], ["mi", "A"], ["sy", "∥"], ["r10", " ="]],
+      ),
+    ]);
+    expect(layout.blocks.map((b) => [b.kind, b.text.slice(0, 16)])).toEqual([
+      ["text", "and so the text "],
+      ["text", "If we load the s"],
+      ["text", "• We define u(x)"],
+      ["text", "• We construct S"],
+      ["text", "For a matrix A ∈"],
+    ]);
+  });
+
+  it("skips algorithms, contents, tables and code, however many words they have", () => {
+    const layout = analyze([
+      page(
+        filler,
+        [],
+        [["r10", "1: "], ["bf", "procedure"], ["rm", " Eviction("], ["mi", "Q, K, k"], ["r10", ")"]],
+        [["r10", "2: "], ["mi", "S"], ["r7", "0", 7, -1.5], ["sy", " ← ∅"], ["rm", "   ▷ Initialize the set of the tokens"]],
+        [["r10", "3: "], ["bf", "for"], ["mi", " i"], ["r10", " = 1 "], ["sy", "→"], ["mi", " n "], ["bf", "do"], ["rm", "   ▷ Linear scan of each token"]],
+        [["r10", "4: "], ["bf", "if"], ["rm", " the cache is not full yet with the tokens "], ["bf", "then"]],
+        [],
+        [["rm", "D.1 Notations . . . . . . . . . . . . . . . . . . . . . . . . . . 32"]],
+        [["rm", "D.2 Submodular . . . . . . . . . . . . . . . . . . . . . . . . . 33"]],
+        [["rm", "D.3 Dynamic Submodular . . . . . . . . . . . . . . . . . . . . 34"]],
+        [],
+        [["rm", "Methods PiQA COPA OpenbookQA Winogrande"]],
+        [["rm", "Full 80.09 81.00 44.80 71.51 0-shot Full 78.89 76.00"]],
+        [["rm", "Local 57.94 56.00 28.40 51.30 H2O 79.22 85.00 43.80"]],
+        [],
+        [["tt", "k_new , v_new , evict_ids = cache_write_buffer . pop ()"]],
+        [["tt", "# circular queue for the last K entries"]],
+        [["tt", "new_k_cache , new_v_cache = compute_attention (h , ...)"]],
+      ),
+    ]);
+    expect(layout.blocks.map((b) => b.text)).toEqual([filler[0]![1]]);
+  });
+
+  it("keeps a line whole where an accent is drawn before its letter", () => {
+    // \widetilde{S}: cmex's tilde, which pdf.js reads as "e", raised, then
+    // the S, set back under it, starting left of the tilde's end.
+    const tilde: Part[] = [["ex", "e", 10, 2.5, 1], ["mi", "S", 10, 0, -6.4], ["mi", "i", 7, -1.5]];
+    const layout = analyze([
+      page(
+        [["bf", "Theorem 4.4"], ["it", " Under the mild assumption, let "], ["mi", "k"], ["it", " denote the budget, then we can show"]],
+        [["it", "the set "], ...tilde, ["it", " we generate each for token "], ["mi", "i"], ["it", " satisfy that "], ["mi", "f"], ["r10", "("], ...tilde, ["r10", ") "], ["sy", "≥"], ["r10", " (1 "], ["sy", "−"], ["mi", " α"], ["r10", ") max "], ["mi", "f"], ["r10", "("], ["mi", "S"], ["r10", ")"], ["sy", " −"], ["mi", " β,"]],
+        [["it", "where "], ["mi", "α, β >"], ["r10", " 0"], ["it", " are parameters."]],
+        [],
+        filler,
+      ),
+    ]);
+    expect(layout.blocks).toHaveLength(2);
+    const text = layout.blocks[0]!.text.replace(/<\/?[bi]>/g, "");
+    expect(text).toContain("then we can show the set S\u0303i we generate each for token i satisfy that f(S\u0303i) ≥ (1 − α) max f(S) − β, where α, β > 0 are parameters.");
   });
 
   it("joins a URL broken across lines to its paragraph", () => {
