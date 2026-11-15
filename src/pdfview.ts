@@ -48,6 +48,8 @@ export class PdfView {
   private settlePages = () => {};
   /** Counts setViewState calls, so that only the latest one scrolls. */
   private stateSeq = 0;
+  /** Counts loads and closes, so that only the latest load shows its document. */
+  private loadSeq = 0;
   /** The links of the open document's pages, as they are read. */
   private linkCache = new Map<number, Promise<PageLink[]>>();
   onPage: ((page: number, total: number) => void) | null = null;
@@ -118,25 +120,53 @@ export class PdfView {
     }, true);
   }
 
-  async load(url: string, page = 1): Promise<pdfjs.PDFDocumentProxy> {
-    await this.close();
-    // The PDF is read in the page and handed to pdf.js as bytes, so the
-    // worker never has to reach the custom scheme itself.
-    const resp = await fetch(url);
-    if (!resp.ok) throw new Error(`PDF 无法读取（HTTP ${resp.status}）`);
-    const data = new Uint8Array(await resp.arrayBuffer());
-    const assets = new URL("pdfjs/", document.baseURI).href;
-    this.loadingTask = pdfjs.getDocument({
-      data,
-      cMapUrl: assets + "cmaps/",
-      standardFontDataUrl: assets + "standard_fonts/",
-      wasmUrl: assets + "wasm/",
-      iccUrl: assets + "iccs/",
-      enableXfa: false,
-      // Fonts keep their real names, which tell bold text apart (see pageText).
-      fontExtraProperties: true,
-    });
-    const doc = await this.loadingTask.promise;
+  /** load opens a PDF, at a page. It resolves to null if another load or
+   * a close came after it: that one's document is shown, and this one is
+   * dropped without ever reaching the viewer. */
+  async load(url: string, page = 1): Promise<pdfjs.PDFDocumentProxy | null> {
+    const seq = ++this.loadSeq;
+    const stale = () => seq !== this.loadSeq;
+    await this.teardown();
+    if (stale()) return null;
+    let task: pdfjs.PDFDocumentLoadingTask;
+    try {
+      // The PDF is read in the page and handed to pdf.js as bytes, so the
+      // worker never has to reach the custom scheme itself.
+      const resp = await fetch(url);
+      if (stale()) return null;
+      if (!resp.ok) throw new Error(`PDF 无法读取（HTTP ${resp.status}）`);
+      const data = new Uint8Array(await resp.arrayBuffer());
+      if (stale()) return null;
+      const assets = new URL("pdfjs/", document.baseURI).href;
+      task = pdfjs.getDocument({
+        data,
+        cMapUrl: assets + "cmaps/",
+        standardFontDataUrl: assets + "standard_fonts/",
+        wasmUrl: assets + "wasm/",
+        iccUrl: assets + "iccs/",
+        enableXfa: false,
+        // Fonts keep their real names, which tell bold text apart (see pageText).
+        fontExtraProperties: true,
+      });
+    } catch (err) {
+      if (stale()) return null;
+      throw err;
+    }
+    // A close or load from now on destroys this task, and its document.
+    this.loadingTask = task;
+    let doc: pdfjs.PDFDocumentProxy;
+    try {
+      doc = await task.promise;
+    } catch (err) {
+      if (stale()) return null;
+      throw err;
+    }
+    if (stale()) {
+      // Whatever came after has let go of the task already, or will.
+      if (this.loadingTask === task) this.loadingTask = null;
+      await task.destroy().catch(() => {});
+      return null;
+    }
     this.doc = doc;
     this.linkCache.clear();
     this.pagesReady = new Promise((resolve) => (this.settlePages = resolve));
@@ -144,25 +174,32 @@ export class PdfView {
     this.linkService.setDocument(doc);
     if (page > 1) {
       this.eventBus.on("pagesinit", () => {
-        this.viewer.currentPageNumber = Math.min(page, doc.numPages);
+        if (this.doc === doc) this.viewer.currentPageNumber = Math.min(page, doc.numPages);
       }, { once: true });
     }
     return doc;
   }
 
+  /** close lets go of the open document, and of one still loading. */
   async close() {
+    ++this.loadSeq;
+    await this.teardown();
+  }
+
+  /** teardown takes the document out of the viewer at once, then destroys
+   * it and any loading task. */
+  private async teardown() {
     // Nothing waits for the pages of a document that is going away.
     this.settlePages();
-    if (this.loadingTask) {
-      await this.loadingTask.destroy().catch(() => {});
-      this.loadingTask = null;
-    }
     if (this.doc) {
       this.viewer.setDocument(null as unknown as pdfjs.PDFDocumentProxy);
       this.linkService.setDocument(null);
       this.doc = null;
     }
     this.linkCache.clear();
+    const task = this.loadingTask;
+    this.loadingTask = null;
+    if (task) await task.destroy().catch(() => {});
   }
 
   /** The links of the open document, for a translation over it: read once
