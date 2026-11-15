@@ -5,7 +5,7 @@ import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
 import { LibraryService, TranslatorService, type LibraryPaper, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
-import { languageNames, paperById, paperURL, settings, tasks } from "./state";
+import { languageNames, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 import { texNode, texPlain } from "./texmeta";
@@ -402,9 +402,18 @@ export class Reader {
       if (tr.bilingual) items.push(["folder", "显示对照版 PDF", () => void run(() => LibraryService.reveal(p.id, tr.bilingual!))]);
       items.push(["refresh", "重新翻译", () => void this.translate(true)]);
     }
-    items.push(["star", p.starred ? "取消星标" : "加星标", () => void run(() => LibraryService.setStarred(p.id, !p.starred))]);
+    items.push(["star", p.starred ? "取消星标" : "加星标", () => void this.setStarred(p, !p.starred)]);
     items.push(["trash", "从文献库删除", () => void run(() => LibraryService.delete(p.id))]);
     popupMenu(e.currentTarget as HTMLElement, items);
+  }
+
+  /** setStarred stars or unstars the paper and shows the change at once,
+   * in the library and in this menu, without waiting for paper:changed. */
+  private async setStarred(p: LibraryPaper, starred: boolean) {
+    const updated = await run(() => LibraryService.setStarred(p.id, starred));
+    if (!updated) return;
+    upsertPaper(updated);
+    if (this.paper?.id === updated.id) this.paper = updated;
   }
 
   private exportMenu(e: MouseEvent) {
