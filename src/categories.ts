@@ -47,12 +47,6 @@ export function emptyText(): string | null {
   return "这个分类还没有论文。把论文拖到分类上，或在论文的右键菜单中选择“分类…”。";
 }
 
-/** replacePaper puts a changed paper in the list where it was. */
-function replacePaper(p: LibraryPaper) {
-  if (!papers.value.some((x) => x.id === p.id)) return upsertPaper(p);
-  papers.set(papers.value.map((x) => (x.id === p.id ? p : x)));
-}
-
 function setCategories(list: string[]) {
   categories.set(list);
   const c = libraryView.value.category;
@@ -101,7 +95,7 @@ export class CategoryList {
       this.row("library", "全部", papers.value.length, v.category === null && !v.starred, () => setView({ category: null, starred: false })),
       this.row("star", "星标", starred, v.starred, () => setView({ starred: !v.starred }), {
         title: "只看星标论文，可以和分类一起筛选",
-        drop: (id) => void run(async () => replacePaper(await LibraryService.setStarred(id, true))),
+        drop: (id) => void run(async () => upsertPaper(await LibraryService.setStarred(id, true))),
       }),
       categories.value.map((c, i) =>
         this.row("tag", c, count.get(c) ?? 0, v.category === c, () => setView({ category: v.category === c ? null : c }), {
@@ -199,7 +193,7 @@ async function reorder(list: string[]) {
 async function addToCategory(id: string, c: string) {
   const p = await run(() => LibraryService.addTag(id, c));
   if (!p) return;
-  replacePaper(p);
+  upsertPaper(p);
   toast(`已加入“${c}”`, "success", 1800);
 }
 
@@ -300,7 +294,7 @@ export function editTags(p: LibraryPaper) {
     if (input.value.trim()) add();
     const out = await run(() => LibraryService.setTags(p.id, names.filter((c) => checked.has(c))));
     if (!out) return;
-    replacePaper(out);
+    upsertPaper(out);
     close();
   };
   render();
@@ -327,7 +321,7 @@ export function paperMenuItems(p: LibraryPaper): [string, string, () => void][] 
       `移出“${c}”`,
       () =>
         void run(async () =>
-          replacePaper(
+          upsertPaper(
             await LibraryService.setTags(
               p.id,
               (p.tags ?? []).filter((t) => t !== c),

@@ -27,9 +27,75 @@ export function paperById(id: string | null): LibraryPaper | undefined {
   return papers.value.find((p) => p.id === id);
 }
 
+/** A time as [milliseconds since 1970, nanoseconds past the millisecond]. */
+type Instant = [number, number];
+
+const timeRE = /^(.*T\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/;
+
+/** instant reads a time the Go side sent, keeping its nanoseconds: papers
+ * imported together are apart by less than a millisecond. */
+function instant(s: string | undefined): Instant {
+  const m = s ? timeRE.exec(s) : null;
+  if (!m) return [s ? Date.parse(s) || 0 : 0, 0];
+  const frac = (m[2] ?? "").padEnd(9, "0").slice(0, 9);
+  return [Date.parse(m[1]! + m[3]!) + Number(frac.slice(0, 3)), Number(frac.slice(3))];
+}
+
+function compareInstants(a: Instant, b: Instant): number {
+  return a[0] - b[0] || a[1] - b[1];
+}
+
+/** recent is when a paper was last opened, or added if later. */
+function recent(p: LibraryPaper): Instant {
+  const added = instant(p.addedAt);
+  const opened = instant(p.openedAt);
+  return compareInstants(opened, added) > 0 ? opened : added;
+}
+
+/** comparePapers orders papers as the library lists them (library.List in
+ * internal/library/library.go): most recently opened or added first, and
+ * of papers as recent, by ID. Change both together. */
+export function comparePapers(a: LibraryPaper, b: LibraryPaper): number {
+  return compareInstants(recent(b), recent(a)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/** sortPapers returns the papers in the library's order. */
+export function sortPapers(list: readonly LibraryPaper[]): LibraryPaper[] {
+  return list.slice().sort(comparePapers);
+}
+
+/**
+ * upsertPaper puts a paper the Go side sent in the list. A changed paper
+ * keeps its place unless it was opened since, which moves it where the
+ * library lists it; so starring, translating or making its PDF leave the
+ * list as it is after a restart.
+ */
 export function upsertPaper(p: LibraryPaper) {
-  const list = papers.value.filter((x) => x.id !== p.id);
-  papers.set([p, ...list]);
+  papers.set(withPaper(papers.value, p));
+}
+
+/** withPaper is the list with p added, or in place of its old version. */
+export function withPaper(list: readonly LibraryPaper[], p: LibraryPaper): LibraryPaper[] {
+  const i = list.findIndex((x) => x.id === p.id);
+  if (i < 0) return sortPapers([...list, p]);
+  const out = list.slice();
+  const moved = compareInstants(recent(list[i]!), recent(p)) !== 0;
+  out[i] = p;
+  return moved ? sortPapers(out) : out;
+}
+
+/**
+ * markOpened notes that a paper was opened now, as LibraryService.opened
+ * does on disk, and moves it to the top as the library will list it. The
+ * paper changes in place, so the reader's copy stays the list's.
+ */
+export function markOpened(id: string, at = new Date()) {
+  const p = paperById(id);
+  if (!p) return;
+  p.openedAt = at.toISOString();
+  const before = papers.value;
+  const after = sortPapers(before);
+  if (after.some((x, i) => x !== before[i])) papers.set(after);
 }
 
 export function upsertTask(t: Task) {

@@ -5,7 +5,7 @@ import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
 import { LibraryService, TranslatorService, type LibraryPaper, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
-import { languageNames, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
+import { languageNames, markOpened, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 import { texNode, texPlain } from "./texmeta";
@@ -66,6 +66,7 @@ export class Reader {
           this.saveTimer = setTimeout(() => {
             this.paper && (this.paper.lastPage = page);
             void LibraryService.opened(id, page);
+            markOpened(id);
           }, 1500);
         }
       };
@@ -148,6 +149,7 @@ export class Reader {
       await this.left.close();
       await this.right.close();
       void LibraryService.opened(p.id, 0);
+      markOpened(p.id);
     }
     // Finished translations without their PDF, e.g. from before PDFs were
     // made on their own, get it in the background.
