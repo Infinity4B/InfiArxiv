@@ -183,6 +183,7 @@ export interface Request {
   threadId: string;
   selection: Selection;
   question: string;
+  label?: string;
   providerId?: string;
   model?: string;
   retry?: boolean;
@@ -330,6 +331,7 @@ export interface TranslationSettings {
 export interface Turn {
   role: string;
   content: string;
+  label?: string;
   error?: string;
   at: string;
   usage?: Totals;

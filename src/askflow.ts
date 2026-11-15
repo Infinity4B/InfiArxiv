@@ -1,16 +1,91 @@
-// The assistant panel's bookkeeping that needs no page: retrying a failed
-// answer, and the answer being generated.
+// The assistant panel's bookkeeping that needs no page: the quick actions,
+// retrying a failed answer, and the answer being generated.
 import type { Thread, Turn } from "./mygo";
+import { languageNames } from "./state";
+
+/** Question is what is asked: question goes to the model, and label, if
+ * any, is what the conversation shows for it. */
+export interface Question {
+  question: string;
+  label?: string;
+}
+
+export interface QuickAction {
+  /** label names the action on its button. */
+  label: string;
+  icon: string;
+  /** ask is what the action asks, translating into the language tagged
+   * target, the translation's target language. */
+  ask(target: string): Question;
+}
+
+/** afterChinese names the language tagged tag after Chinese text and
+ * before full-width punctuation or the end: a space between, unless the
+ * name is written in CJK characters. */
+function afterChinese(tag: string): string {
+  const name = languageNames[tag] ?? tag;
+  return /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(name) ? name : ` ${name}`;
+}
+
+export const quickActions: QuickAction[] = [
+  {
+    label: "解释",
+    icon: "sparkles",
+    ask: () => ({ question: "请解释这段内容的含义，以及它在论文论证中的作用。", label: "解释这段" }),
+  },
+  {
+    label: "翻译",
+    icon: "languages",
+    ask: (target) => {
+      const lang = afterChinese(target);
+      return { question: `请把这段内容准确地翻译成${lang}，并对关键术语给出简要说明。`, label: `翻译成${lang}` };
+    },
+  },
+  {
+    label: "公式",
+    icon: "book",
+    ask: () => ({ question: "请逐一解释这段中出现的公式、变量和符号在本文中的具体含义。", label: "解释这段的公式和符号" }),
+  },
+  { label: "总结", icon: "list", ask: () => ({ question: "用几句话概括这段内容的要点。", label: "总结这段" }) },
+];
+
+/** shownText is what the conversation shows for turn: a quick action's
+ * label in place of its question. */
+export function shownText(turn: Turn): string {
+  return turn.label || turn.content;
+}
 
 /**
- * failedQuestion returns the question whose answer, the last turn, failed
- * or was stopped: what a retry asks again. It is null when there is none.
+ * failedQuestion returns the question turn whose answer, the last turn,
+ * failed or was stopped: what a retry asks again. It is null when there is
+ * none.
  */
-export function failedQuestion(turns: Turn[]): string | null {
+export function failedQuestion(turns: Turn[]): Turn | null {
   const a = turns.at(-1);
   const q = turns.at(-2);
   if (!a || !q || a.role !== "assistant" || !a.error || q.role !== "user") return null;
-  return q.content;
+  return q;
+}
+
+/** lineWidth is about how many Latin letters a line of the narrowest
+ * panel holds; CJK characters take two. */
+const lineWidth = 40;
+const wide = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
+
+/**
+ * excerpt is the start of a long selection, which its card shows folded:
+ * about lines lines of the narrowest panel, a line break taking a line. It
+ * is null when text is no longer.
+ */
+export function excerpt(text: string, lines = 6): string | null {
+  const chars = Array.from(text);
+  let used = 0;
+  for (let i = 0; i < chars.length; i++) {
+    const c = chars[i]!;
+    used += c === "\n" ? lineWidth : wide.test(c) ? 2 : 1;
+    if (used > lines * lineWidth) return chars.slice(0, i).join("").trimEnd() + "…";
+  }
+  return null;
 }
 
 /** upsertThread puts t first in threads, in place of its older copy. */

@@ -23,6 +23,10 @@ type Turn struct {
 	Role string `json:"role"` // "user" or "assistant"
 	// Content is what the user typed or the model answered.
 	Content string `json:"content"`
+	// Label is what the conversation shows for a question a quick action
+	// asked, in place of Content, the whole question the model gets.
+	// Questions typed have none.
+	Label string `json:"label,omitempty"`
 	// Error is set when the answer failed or was stopped.
 	Error string    `json:"error,omitempty"`
 	At    time.Time `json:"at"`
@@ -60,6 +64,9 @@ type Request struct {
 	ThreadID string    `json:"threadId"` // "" starts a new thread
 	Sel      Selection `json:"selection"`
 	Question string    `json:"question"`
+	// Label is the short text the conversation shows for Question, if any:
+	// see Turn.Label.
+	Label string `json:"label,omitempty"`
 	// ProviderID and Model choose the model; empty uses the thread's, or
 	// else the settings'.
 	ProviderID string `json:"providerId,omitempty"`
@@ -473,7 +480,7 @@ func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxToken
 	} else {
 		msgs = append(msgs, llm.Message{Role: "user", Content: question})
 	}
-	t.Turns = append(t.Turns, Turn{Role: "user", Content: question, At: time.Now()})
+	t.Turns = append(t.Turns, Turn{Role: "user", Content: question, Label: strings.TrimSpace(req.Label), At: time.Now()})
 
 	answer, tot, err := stream(ctx, ep, llm.Request{
 		Model: model, System: t.System, Messages: msgs, MaxTokens: maxTokens,

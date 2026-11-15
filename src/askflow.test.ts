@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { Generation, failedQuestion, upsertThread, type Outcome } from "./askflow";
+import { Generation, excerpt, failedQuestion, quickActions, shownText, upsertThread, type Outcome } from "./askflow";
 import type { Thread, Turn } from "./mygo";
 
 const at = "2026-11-15T00:00:00Z";
-const user = (content: string): Turn => ({ role: "user", content, at });
+const user = (content: string, label?: string): Turn => ({ role: "user", content, label, at });
 const answer = (content: string, error?: string): Turn => ({ role: "assistant", content, error, at });
 const thread = (id: string, turns: Turn[] = []): Thread => ({
   id,
@@ -17,16 +17,70 @@ const thread = (id: string, turns: Turn[] = []): Thread => ({
 
 describe("failedQuestion", () => {
   it("finds the question of a failed last answer", () => {
-    expect(failedQuestion([user("a"), answer("A"), user("b"), answer("", "timeout")])).toBe("b");
+    expect(failedQuestion([user("a"), answer("A"), user("b"), answer("", "timeout")])?.content).toBe("b");
   });
   it("counts a stopped answer as failed", () => {
-    expect(failedQuestion([user("a"), answer("half", "已停止")])).toBe("a");
+    expect(failedQuestion([user("a"), answer("half", "已停止")])?.content).toBe("a");
+  });
+  it("gives a quick action's whole question with its label", () => {
+    const q = failedQuestion([user("请解释这段内容……", "解释这段"), answer("", "timeout")]);
+    expect(q).toMatchObject({ content: "请解释这段内容……", label: "解释这段" });
   });
   it("is null when the last answer is fine or missing", () => {
     expect(failedQuestion([user("a"), answer("A")])).toBeNull();
     expect(failedQuestion([user("a"), answer("", "x"), user("b")])).toBeNull();
     expect(failedQuestion([answer("", "x")])).toBeNull();
     expect(failedQuestion([])).toBeNull();
+  });
+});
+
+describe("quick actions", () => {
+  const action = (label: string) => quickActions.find((a) => a.label === label)!;
+
+  it("show a short label and send the whole question", () => {
+    for (const a of quickActions) {
+      const q = a.ask("zh-Hans");
+      expect(q.label).toBeTruthy();
+      expect(q.question.length).toBeGreaterThan(q.label!.length);
+    }
+    expect(action("解释").ask("zh-Hans")).toEqual({ question: "请解释这段内容的含义，以及它在论文论证中的作用。", label: "解释这段" });
+  });
+
+  it("translate into the translation's target language", () => {
+    expect(action("翻译").ask("zh-Hans")).toEqual({ question: "请把这段内容准确地翻译成简体中文，并对关键术语给出简要说明。", label: "翻译成简体中文" });
+    expect(action("翻译").ask("ja")).toEqual({ question: "请把这段内容准确地翻译成日本語，并对关键术语给出简要说明。", label: "翻译成日本語" });
+    expect(action("翻译").ask("en")).toEqual({ question: "请把这段内容准确地翻译成 English，并对关键术语给出简要说明。", label: "翻译成 English" });
+    // A language without a name is named by its tag.
+    expect(action("翻译").ask("nl").label).toBe("翻译成 nl");
+  });
+});
+
+describe("shownText", () => {
+  it("shows a quick action's label in place of its question", () => {
+    expect(shownText(user("请解释这段内容……", "解释这段"))).toBe("解释这段");
+  });
+  it("shows typed questions, and those of old threads, as they are", () => {
+    expect(shownText(user("这段在讲什么？"))).toBe("这段在讲什么？");
+    expect(shownText(user("这段在讲什么？", ""))).toBe("这段在讲什么？");
+  });
+});
+
+describe("excerpt", () => {
+  it("leaves a short selection whole", () => {
+    expect(excerpt("Algorithm 1 sorts the keys.")).toBeNull();
+    expect(excerpt("a".repeat(240))).toBeNull();
+  });
+  it("cuts a long one, counting CJK characters as two letters", () => {
+    expect(excerpt("a".repeat(241))).toBe("a".repeat(240) + "…");
+    expect(excerpt("字".repeat(121))).toBe("字".repeat(120) + "…");
+    expect(excerpt("word ".repeat(60))).toBe(("word ".repeat(48)).trimEnd() + "…");
+  });
+  it("counts a line break as a line", () => {
+    const lines = Array.from({ length: 8 }, (_, i) => `line ${i}`).join("\n");
+    expect(excerpt(lines)).toBe("line 0\nline 1\nline 2\nline 3\nline 4\nline 5…");
+  });
+  it("does not split a character made of two code units", () => {
+    expect(excerpt("𝑥".repeat(241))).toBe("𝑥".repeat(240) + "…");
   });
 });
 
