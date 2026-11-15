@@ -5,6 +5,7 @@ import { quickActions } from "./askflow";
 import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
 import { LibraryService, TranslatorService, type LibraryPaper, type Task, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
+import { renamePaper } from "./prompt";
 import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pdfview";
 import { isActive, languageNames, markOpened, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
@@ -555,10 +556,24 @@ export class Reader {
     }
     if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
     items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
-    if (tr) items.push(["refresh", "重新翻译", () => void this.translate(true)]);
-    items.push(["star", p.starred ? "取消星标" : "加星标", () => void this.setStarred(p, !p.starred)]);
-    items.push(["trash", "从文献库删除", () => void run(() => LibraryService.delete(p.id))]);
+    if (tr) items.push(null, ["refresh", "重新翻译", () => void this.translate(true)]);
+    items.push(
+      null,
+      ["edit", "重命名…", () => void this.rename(p)],
+      ["star", p.starred ? "取消星标" : "加星标", () => void this.setStarred(p, !p.starred)],
+      null,
+      ["trash", "从文献库删除", () => void run(() => LibraryService.delete(p.id)), undefined, true],
+    );
     popupMenu(e.currentTarget as HTMLElement, items);
+  }
+
+  /** rename asks for the paper's new title and shows it at once. */
+  private async rename(p: LibraryPaper) {
+    const updated = await renamePaper(p);
+    if (updated && this.paper?.id === updated.id) {
+      this.paper = updated;
+      this.renderToolbar();
+    }
   }
 
   /** setStarred stars or unstars the paper and shows the change at once,
@@ -839,9 +854,10 @@ function selectionContext(info: SelectionInfo) {
   return { text: info.text, page: info.page, view, before: info.before, after: info.after };
 }
 
-/** A menu item: icon, label, action, and, if it is disabled, why; null
- * separates groups. */
-export type MenuItem = [icon: string, label: string, action: () => void, disabled?: string] | null;
+/** A menu item: icon, label, action, and, if it is disabled, why, and
+ * whether it destroys something, as deleting, drawn in the danger colour;
+ * null separates groups. */
+export type MenuItem = [icon: string, label: string, action: () => void, disabled?: string, danger?: boolean] | null;
 
 /** popupMenu opens a menu under an element, or at a point in the window. */
 export function popupMenu(at: HTMLElement | { x: number; y: number }, items: MenuItem[]) {
@@ -853,7 +869,7 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
     { role: "menu" },
     items.map((item) => {
       if (!item) return h("div.menu-sep", { role: "separator" });
-      const [ic, label, fn, disabled] = item;
+      const [ic, label, fn, disabled, danger] = item;
       // Disabled items stay in the menu, their reason in the tooltip, but
       // the arrow keys pass over them.
       const onclick = () => {
@@ -867,7 +883,7 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
       };
       const b = h(
         "button",
-        { role: "menuitem", tabindex: -1, "aria-disabled": disabled ? "true" : undefined, title: disabled, onclick },
+        { role: "menuitem", class: danger ? "danger" : "", tabindex: -1, "aria-disabled": disabled ? "true" : undefined, title: disabled, onclick },
         icon(ic, 14),
         label,
       );

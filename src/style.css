@@ -141,6 +141,9 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .lib-item { padding: 8px 10px; border-radius: 6px; margin-bottom: 1px; }
 .lib-item:hover { background: light-dark(rgba(0,0,0,0.04), rgba(255,255,255,0.04)); }
 .lib-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+/* The list takes the keyboard (main.ts); the ring shows only for it. */
+.lib-item:focus { outline: none; }
+.lib-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .lib-title {
   font-weight: 500; line-height: 1.35;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -188,6 +191,14 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .cat-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
 .cat-item.active svg { color: var(--accent); }
 .cat-item.drop { border-color: var(--accent); background: var(--accent-soft); }
+/* A category dragged among the others: a line where it will go. */
+.cat-item { position: relative; }
+.cat-item.drop-before::before, .cat-item.drop-after::after {
+  content: ""; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 1px;
+  background: var(--accent); pointer-events: none;
+}
+.cat-item.drop-before::before { top: -2px; }
+.cat-item.drop-after::after { bottom: -2px; }
 .cat-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cat-count { flex: none; color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .cat-new { color: var(--muted); }
@@ -337,6 +348,7 @@ button.orphans-link:hover { color: var(--text); }
 .menu button { border: 0; background: transparent; justify-content: flex-start; height: 30px; gap: 8px; }
 .menu button:focus { outline: none; background: var(--panel-2); }
 .menu button[aria-disabled="true"] { opacity: 0.45; }
+.menu button.danger, .menu button.danger svg { color: var(--danger); }
 .menu button[aria-disabled="true"]:hover { background: transparent; }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--border); flex: none; }
 
