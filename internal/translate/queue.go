@@ -476,6 +476,10 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	logf("开始翻译：%s，%s → %s，每批 %d 字符，%d 个请求并行", model, t.Source, t.Target, s.BatchChars, s.Concurrency)
 
 	var last engine.Progress
+	// Progress goes out at most every progressEvery; the first, which
+	// makes the task running, at once. It stops when the run ends, before
+	// the task's last state is set and sent, so no progress comes after.
+	progress := newThrottle(progressEvery, func() { q.changed(t, false) })
 	tl := &engine.Translator{
 		Logf:     logf,
 		Endpoint: ep,
@@ -492,16 +496,22 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		OnProgress: func(pr engine.Progress) {
 			q.mu.Lock()
 			last = pr
+			started := t.Status != StatusRunning
 			t.Status = StatusRunning
 			t.Message = fmt.Sprintf("正在翻译 %d / %d 段 · 已发出 %d 个请求", pr.Done, pr.Total, pr.Requests)
 			t.Percent = 100 * pr.DoneChars / max(pr.TotalChars, 1)
 			t.Usage = usage(pr.Usage)
 			q.mu.Unlock()
-			q.changed(t, false)
+			if started {
+				progress.Now()
+			} else {
+				progress.Do()
+			}
 		},
 		OnBatch: save,
 	}
 	runErr := tl.Run(ctx, layout, res)
+	progress.Stop()
 	res.Complete = runErr == nil
 	save()
 
