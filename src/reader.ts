@@ -2,11 +2,11 @@
 // with a toolbar for selected text.
 import { AssistantPanel, quickActions } from "./ask";
 import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
-import { LibraryService, TranslatorService, type LibraryPaper, type Translation } from "./mygo";
+import { LibraryService, TranslatorService, type LibraryPaper, type Task, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
-import { languageNames, markOpened, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
-import { clear, errorMessage, h, icon, iconButton, modal, run, shortAuthors, toast, usageText } from "./ui";
+import { isActive, languageNames, markOpened, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
+import { clear, errorMessage, h, icon, iconButton, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 import { texNode, texPlain } from "./texmeta";
 
@@ -52,6 +52,9 @@ export class Reader {
   private session = 0;
   /** The reader is out of the window, its paper kept to return to. */
   private away = false;
+  /** The toolbar's pill of the paper's active task, which its progress
+   * updates in place; null when the toolbar has none. */
+  private pill: { id: string; update: (t: Task) => void } | null = null;
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
@@ -129,7 +132,7 @@ export class Reader {
     document.addEventListener("keydown", (e) => e.key === "Alt" && peek(true));
     document.addEventListener("keyup", (e) => e.key === "Alt" && peek(false));
     window.addEventListener("blur", () => peek(false));
-    tasks.on(() => this.renderToolbar());
+    tasks.on(() => this.tasksChanged());
     makingPDF.on(() => this.renderToolbar());
   }
 
@@ -348,13 +351,41 @@ export class Reader {
   }
 
   private activeTask() {
-    return tasks.value.find(
-      (t) => t.paperId === this.paper?.id && ["queued", "preparing", "running"].includes(t.status),
-    );
+    return tasks.value.find((t) => t.paperId === this.paper?.id && isActive(t));
+  }
+
+  /** tasksChanged draws the toolbar again when the paper's task starts or
+   * ends; its progress only updates the pill. */
+  private tasksChanged() {
+    const task = this.activeTask();
+    if (task && task.id === this.pill?.id) return this.pill.update(task);
+    if (!task && !this.pill) return;
+    this.renderToolbar();
+  }
+
+  /** taskPill shows a task's progress, with a button to cancel it. */
+  private taskPill(task: Task): HTMLElement {
+    const bar = h("div.task-pill-bar");
+    const text = h("span.task-pill-text");
+    const usage = h("span.task-pill-usage");
+    const el = h("div.task-pill", bar, h("span.spinner"), text, usage, iconButton("x", "取消翻译", () => void run(() => TranslatorService.cancel(task.id))));
+    const update = (t: Task) => {
+      setText(el, "title", [t.message, usageText(t.usage)].filter(Boolean).join("\n"));
+      const width = `${Math.max(t.percent, 0)}%`;
+      if (bar.style.width !== width) bar.style.width = width;
+      setText(text, "textContent", t.message || "翻译中");
+      const u = usageText(t.usage, true);
+      setText(usage, "textContent", u);
+      if (usage.hidden !== !u) usage.hidden = !u;
+    };
+    update(task);
+    this.pill = { id: task.id, update };
+    return el;
   }
 
   private renderToolbar() {
     const p = this.paper;
+    this.pill = null;
     if (!p) return clear(this.toolbar);
     const tr = this.translation(p);
     const task = this.activeTask();
@@ -364,15 +395,7 @@ export class Reader {
 
     let translateArea: HTMLElement;
     if (task) {
-      translateArea = h(
-        "div.task-pill",
-        { title: [task.message, usageText(task.usage)].filter(Boolean).join("\n") },
-        h("div.task-pill-bar", { style: { width: `${Math.max(task.percent, 0)}%` } }),
-        h("span.spinner"),
-        h("span.task-pill-text", task.message || "翻译中"),
-        usageText(task.usage, true) ? h("span.task-pill-usage", usageText(task.usage, true)) : null,
-        iconButton("x", "取消翻译", () => void run(() => TranslatorService.cancel(task.id))),
-      );
+      translateArea = this.taskPill(task);
     } else if (!tr) {
       translateArea = h("button.primary", { onclick: () => void this.translate() }, icon("languages", 15), `翻译为${languageNames[target] ?? target}`);
     } else if (tr.partial) {

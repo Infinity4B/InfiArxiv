@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { LibraryPaper } from "./mygo";
-import { comparePapers, markOpened, papers, sortPapers, upsertPaper, withPaper } from "./state";
+import type { LibraryPaper, Task } from "./mygo";
+import { busyPapers, comparePapers, markOpened, papers, sortPapers, taskShape, upsertPaper, withPaper } from "./state";
 
 const paper = (id: string, addedAt: string, more: Partial<LibraryPaper> = {}): LibraryPaper => ({
   id,
@@ -114,5 +114,51 @@ describe("upsertPaper and markOpened", () => {
     off();
     expect(sets).toBe(0);
     expect(papers.value[0]!.openedAt).toBe("2026-11-15T10:00:00.000Z");
+  });
+});
+
+const task = (id: string, more: Partial<Task> = {}): Task => ({
+  id,
+  paperId: `p-${id}`,
+  title: id,
+  source: "en",
+  target: "zh-Hans",
+  status: "running",
+  message: "正在翻译 1 / 10 段",
+  percent: 10,
+  model: "A · m",
+  createdAt: "2026-11-15T10:00:00Z",
+  updatedAt: "2026-11-15T10:00:00Z",
+  ...more,
+});
+
+describe("taskShape", () => {
+  const list = [task("a"), task("b", { status: "completed", percent: 100 })];
+
+  it("stays the same while only progress changes", () => {
+    const later = [
+      task("a", {
+        message: "正在翻译 7 / 10 段",
+        percent: 70,
+        updatedAt: "2026-11-15T10:01:00Z",
+        usage: { requests: 3, inputTokens: 100, outputTokens: 50 },
+      }),
+      list[1]!,
+    ];
+    expect(taskShape(later)).toBe(taskShape(list));
+  });
+
+  it("changes with a status, a new task or another order", () => {
+    expect(taskShape([task("a", { status: "completed" }), list[1]!])).not.toBe(taskShape(list));
+    expect(taskShape([task("c"), ...list])).not.toBe(taskShape(list));
+    expect(taskShape([list[1]!, list[0]!])).not.toBe(taskShape(list));
+  });
+});
+
+describe("busyPapers", () => {
+  it("is the papers with an active task", () => {
+    const list = [task("a"), task("b", { status: "queued" }), task("c", { status: "failed" }), task("d", { paperId: "p-a" })];
+    expect(busyPapers(list)).toBe("p-a\np-b");
+    expect(busyPapers([task("b", { status: "preparing" }), task("a", { percent: 90 })])).toBe(busyPapers(list));
   });
 });

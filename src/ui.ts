@@ -51,6 +51,12 @@ export function clear(el: Element, ...children: Child[]) {
   append(el, children);
 }
 
+/** setText sets an element's text or title, leaving it untouched when it
+ * is the same: what updates in place does not churn the page. */
+export function setText(el: { textContent: string | null; title: string }, key: "textContent" | "title", value: string) {
+  if (el[key] !== value) el[key] = value;
+}
+
 export function $(selector: string, root: ParentNode = document): HTMLElement {
   return root.querySelector(selector) as HTMLElement;
 }

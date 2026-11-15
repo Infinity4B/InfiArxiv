@@ -98,6 +98,27 @@ export function markOpened(id: string, at = new Date()) {
   if (after.some((x, i) => x !== before[i])) papers.set(after);
 }
 
+/** isActive reports whether a task is queued or under way. */
+export function isActive(t: Task): boolean {
+  return t.status === "queued" || t.status === "preparing" || t.status === "running";
+}
+
+/**
+ * taskShape is what of the tasks decides how they are drawn: which there
+ * are, in what order, and where each is. It stays the same while only
+ * their progress changes (message, percent, usage and time), so a view can
+ * update those in place instead of drawing again.
+ */
+export function taskShape(list: readonly Task[]): string {
+  return JSON.stringify(list.map((t) => [t.id, t.status, t.paperId, t.title, t.target, t.model]));
+}
+
+/** busyPapers is the papers with an active task, as a key: what of the
+ * tasks the library list shows. */
+export function busyPapers(list: readonly Task[]): string {
+  return [...new Set(list.filter(isActive).map((t) => t.paperId))].sort().join("\n");
+}
+
 export function upsertTask(t: Task) {
   const list = tasks.value.slice();
   const i = list.findIndex((x) => x.id === t.id);
