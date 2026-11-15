@@ -480,7 +480,7 @@ function translationPane(pane: HTMLElement): PaneForm {
     pane,
     h(
       "p.pane-intro",
-      "阅读器识别论文段落后，把多个段落合并成一个请求发给模型，译文直接覆盖在原文对应位置，边翻译边显示（按住 ⌥ 键临时查看原文）。翻译完成后会自动生成译文 PDF，保存在文库文件夹中，也可以另存为译文 PDF 或对照版 PDF。",
+      "阅读器识别论文段落后，把多个段落合并成一个请求发给模型，译文直接覆盖在原文对应位置，边翻译边显示（按住 ⌥ 键临时查看原文）。翻译完成后会自动生成译文 PDF，保存在文库文件夹中，也可以在阅读器工具栏的「导出 PDF」中导出译文 PDF 或对照版 PDF。",
     ),
     field("服务", prov),
     field("模型", model.el, "建议选择快速、便宜的非推理模型，如 deepseek-chat、qwen-plus、gpt-4.1-mini、claude-haiku 系列。"),
