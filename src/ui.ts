@@ -152,23 +152,45 @@ export function isIME(e: Pick<KeyboardEvent, "isComposing" | "keyCode">): boolea
   return e.isComposing || e.keyCode === 229;
 }
 
-/** modal opens a dialog and returns a function that closes it. */
-export function modal(title: string, body: Node, opts: { width?: number; onClose?: () => void } = {}) {
+/**
+ * modal opens a dialog and returns a function that closes it. Esc, a click
+ * on the overlay or the close button close it, after beforeClose, if given,
+ * agrees; the function returned closes it regardless. Esc closes only the
+ * topmost dialog.
+ */
+export function modal(
+  title: string,
+  body: Node,
+  opts: { width?: number; onClose?: () => void; beforeClose?: () => boolean | Promise<boolean> } = {},
+) {
   const close = () => {
     overlay.remove();
     document.removeEventListener("keydown", onKey);
     opts.onClose?.();
   };
+  let asking = false;
+  const requestClose = async () => {
+    if (!opts.beforeClose) return close();
+    if (asking) return;
+    asking = true;
+    try {
+      if ((await opts.beforeClose()) && overlay.isConnected) close();
+    } finally {
+      asking = false;
+    }
+  };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !isIME(e)) close();
+    if (e.key !== "Escape" || isIME(e)) return;
+    const overlays = document.querySelectorAll(".overlay");
+    if (overlays[overlays.length - 1] === overlay) void requestClose();
   };
   const overlay = h(
     "div.overlay",
-    { onmousedown: (e: MouseEvent) => e.target === overlay && close() },
+    { onmousedown: (e: MouseEvent) => e.target === overlay && void requestClose() },
     h(
       "div.modal",
       { style: { width: `${opts.width ?? 640}px` } },
-      h("div.modal-head", h("h2", title), iconButton("x", "关闭", close)),
+      h("div.modal-head", h("h2", title), iconButton("x", "关闭", () => void requestClose())),
       h("div.modal-body", body),
     ),
   );
@@ -195,6 +217,37 @@ export function confirmDialog(title: string, message: Node | string, okLabel: st
       { width: 400, onClose: () => finish(false) },
     );
     ok.focus();
+  });
+}
+
+export type Choice<T extends string> = { label: string; value: T; kind?: "primary" | "danger" };
+
+/**
+ * choose asks a question with a few answers and resolves with the one
+ * picked, or with cancel when the dialog is dismissed. The button for focus
+ * takes the keyboard focus, so Enter picks it.
+ */
+export function choose<T extends string>(
+  title: string,
+  message: string,
+  choices: Choice<T>[],
+  cancel: T,
+  focus: T = cancel,
+): Promise<T> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v: T) => {
+      if (done) return;
+      done = true;
+      close();
+      resolve(v);
+    };
+    const buttons = choices.map((c) => h("button", { class: c.kind ?? "", onclick: () => finish(c.value) }, c.label));
+    const close = modal(title, h("div.confirm", h("div.confirm-text", message), h("div.actions", buttons)), {
+      width: 400,
+      onClose: () => finish(cancel),
+    });
+    buttons[choices.findIndex((c) => c.value === focus)]?.focus();
   });
 }
 
