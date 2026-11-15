@@ -54,6 +54,12 @@ assistant.onShow = () => {
   assistantWanted = true;
   toggleAssistant(true);
 };
+// A conversation's selection card goes back to its page in the reader.
+assistant.onJump = (paperId, page) => reader.showPage(paperId, page);
+// The discover page, where the panel starts hidden, leads to the
+// conversations of deleted papers.
+assistant.onOrphans = (n) => discover.setOrphans(n);
+discover.onOrphans = () => assistant.showOrphans();
 const sidebarToggle = iconButton("sidebar", "侧边栏", () => document.body.classList.toggle("no-sidebar"));
 const titlebar = h(
   "header.titlebar",

@@ -686,6 +686,16 @@ export class Reader {
     this.mount([]);
   }
 
+  /** showPage scrolls the reader to the top of page n of paper id, if
+   * that is the paper shown; in split view the translation follows. */
+  showPage(id: string, n: number) {
+    if (this.away || this.paper?.id !== id) return;
+    const v = this.primary;
+    // The view moved drives the other (see the scroll listener).
+    this.driver = v;
+    v.page = n;
+  }
+
   /** The open paper, kept while the reader is hidden. */
   get paperId(): string | null {
     return this.paper?.id ?? null;
