@@ -185,6 +185,7 @@ export interface Request {
   question: string;
   providerId?: string;
   model?: string;
+  retry?: boolean;
 }
 
 export interface SearchResult {
@@ -612,7 +613,9 @@ export const TranslatorService = {
 export const AssistantService = {
   /**
    * Ask streams the answer to a question through deltas and returns the
-   * thread with the new turns.
+   * thread with the new turns. An answer that failed but was saved comes back
+   * in the thread, with its error, so the page can offer to retry it; an
+   * error means nothing was saved.
    */
   ask(req: Request, deltas: Channel<string>): Promise<Thread> {
     return call("AssistantService.Ask", req, deltas);

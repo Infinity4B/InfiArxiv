@@ -982,7 +982,9 @@ func askOptions(a store.AskSettings) assistant.Options {
 }
 
 // Ask streams the answer to a question through deltas and returns the
-// thread with the new turns.
+// thread with the new turns. An answer that failed but was saved comes back
+// in the thread, with its error, so the page can offer to retry it; an
+// error means nothing was saved.
 func (AssistantService) Ask(ctx context.Context, req assistant.Request, deltas *mygo.Channel[string]) (assistant.Thread, error) {
 	c, err := app.get()
 	if err != nil {
@@ -1006,7 +1008,11 @@ func (AssistantService) Ask(ctx context.Context, req assistant.Request, deltas *
 		return assistant.Thread{}, err
 	}
 	price := c.settings.Price(m.ProviderID, m.Model)
-	return c.assistant.Ask(ctx, ep, m, a.MaxTokens, a.ThinkingMode, price, askOptions(a), req, deltas.Send)
+	t, err := c.assistant.Ask(ctx, ep, m, a.MaxTokens, a.ThinkingMode, price, askOptions(a), req, deltas.Send)
+	if _, saved := errors.AsType[*assistant.SavedError](err); saved {
+		return t, nil
+	}
+	return t, err
 }
 
 // Threads lists a paper's question threads, newest first.

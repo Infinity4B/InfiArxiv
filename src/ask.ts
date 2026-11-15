@@ -1,12 +1,13 @@
 // The assistant panel: questions about selected passages, with their
 // threads.
 import { Channel } from "mygo-runtime";
+import { Generation, failedQuestion, upsertThread } from "./askflow";
 import { renderMarkdown } from "./markdown";
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread } from "./mygo";
 import { settings } from "./state";
 import { texNode } from "./texmeta";
-import { clear, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, toast, usageText } from "./ui";
+import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, toast, usageText } from "./ui";
 
 export interface QuickAction {
   label: string;
@@ -36,7 +37,13 @@ export class AssistantPanel {
   private current: Thread | null = null;
   private draft: Draft | null = null;
   private showList = false;
-  private channel: Channel<string> | null = null;
+  /** The answer being generated; see Generation for what stops it. */
+  private gen = new Generation();
+  /** The text of that answer so far, and the element showing it while its
+   * thread is open. */
+  private live: { thread: Thread; text: string; el: HTMLElement | null } | null = null;
+  /** Why the last first question failed before its thread was saved. */
+  private draftError: string | null = null;
   private closeModelMenu: (() => void) | null = null;
   /** Conversations of papers no longer in the library, listed while no
    * paper is open. */
@@ -63,7 +70,7 @@ export class AssistantPanel {
       },
       oninput: () => this.autosize(),
     });
-    this.sendBtn = h("button.send-btn", { title: "发送", onclick: () => (this.channel ? this.stop() : void this.send()) }, icon("send"));
+    this.sendBtn = h("button.send-btn", { title: "发送", onclick: () => (this.gen.active ? this.stop() : void this.send()) }, icon("send"));
     this.el = h(
       "aside.ask-panel",
       h(
@@ -76,7 +83,7 @@ export class AssistantPanel {
             this.render();
             if (!this.paperId && this.showList) void this.loadOrphans();
           }),
-          iconButton("plus", "新对话", () => this.newThread()),
+          iconButton("plus", "新对话", () => void this.newThread()),
         ),
       ),
       this.body,
@@ -118,7 +125,7 @@ export class AssistantPanel {
       "button.model-pick",
       {
         title: prov ? `${prov.name} · ${c.model}（点击切换模型）` : "选择提问模型",
-        disabled: !!this.channel,
+        disabled: this.gen.active,
         onclick: () => this.toggleModelMenu(btn),
       },
       prov ? h("span.model-pick-name", h("span.model-pick-prov", prov.name), ` · ${c.model}`) : h("span.warn", "选择提问模型"),
@@ -156,12 +163,14 @@ export class AssistantPanel {
   }
 
   async setPaper(id: string | null) {
-    if (this.channel) this.stop();
+    // Another paper's panel need not wait for the answer to be saved.
+    void this.leave();
     this.closeModelMenu?.();
     this.paperId = id;
     this.orphan = null;
     this.current = null;
     this.draft = null;
+    this.draftError = null;
     this.threads = [];
     this.showList = false;
     this.render();
@@ -194,12 +203,13 @@ export class AssistantPanel {
     this.threads = ts;
     this.current = null;
     this.draft = null;
+    this.draftError = null;
     this.showList = true;
     this.render();
   }
 
-  private closeOrphan() {
-    if (this.channel) this.stop();
+  private async closeOrphan() {
+    await this.leave();
     this.paperId = null;
     this.orphan = null;
     this.threads = [];
@@ -209,25 +219,67 @@ export class AssistantPanel {
     void this.loadOrphans();
   }
 
-  newThread() {
-    if (this.channel) return;
+  /**
+   * leave stops the answer being generated, if any, before the panel leaves
+   * its thread, and says so; it settles once the answer is saved in its
+   * thread.
+   */
+  private async leave() {
+    if (!this.gen.active) return;
+    toast("已停止正在生成的回答，已生成的部分保留在原对话中");
+    await this.gen.stop();
+  }
+
+  async newThread() {
+    await this.leave();
     this.current = null;
     this.draft = null;
+    this.draftError = null;
     this.showList = false;
     this.render();
     this.input.focus();
   }
 
   /** askAbout starts a thread on a selection, sending question if given. */
-  askAbout(selection: Selection, question?: string) {
+  async askAbout(selection: Selection, question?: string) {
     this.onShow?.();
-    if (this.channel) this.stop();
+    await this.leave();
     this.current = null;
     this.draft = { selection };
+    this.draftError = null;
     this.showList = false;
     this.render();
     if (question) void this.send(question);
     else this.input.focus();
+  }
+
+  /** openThread shows a thread of the list. */
+  private async openThread(t: Thread) {
+    if (this.gen.thread !== t) await this.leave();
+    this.current = this.threads.find((x) => x.id === t.id) ?? t;
+    this.draft = null;
+    this.showList = false;
+    this.render();
+  }
+
+  /** deleteThread asks, then deletes a thread; it leaves the list only once
+   * it is gone. */
+  private async deleteThread(t: Thread) {
+    const paperId = this.paperId;
+    if (!paperId) return;
+    const q = t.turns[0]?.content ?? "";
+    const ok = await confirmDialog("删除对话", `删除这个对话？删除后无法恢复。\n\n“${q.length > 80 ? q.slice(0, 80) + "…" : q}”`, "删除", true);
+    if (!ok || this.paperId !== paperId) return;
+    // Its answer would save it again once stopped: stop it first.
+    if (this.gen.thread?.id === t.id) await this.leave();
+    const deleted = await run(async () => {
+      await AssistantService.deleteThread(paperId, t.id);
+      return true;
+    });
+    if (!deleted || this.paperId !== paperId) return;
+    this.threads = this.threads.filter((x) => x.id !== t.id);
+    if (this.current?.id === t.id) this.current = null;
+    this.render();
   }
 
   private selectionForRequest(): Selection {
@@ -269,18 +321,31 @@ export class AssistantPanel {
   }
 
   private stop() {
-    this.channel?.close();
+    void this.gen.stop();
   }
 
-  async send(text?: string) {
+  /** retry asks the open thread's failed question again, in place of its
+   * failed answer. */
+  private retry() {
+    const q = this.current && failedQuestion(this.current.turns);
+    if (q) void this.send(q, true);
+  }
+
+  /** send asks text, or the question typed. retry asks it again in place of
+   * the open thread's failed answer to it. */
+  async send(text?: string, retry = false) {
     const question = (text ?? this.input.value).trim();
-    if (!question || this.channel) return;
+    if (!question || this.gen.active) return;
     if (!this.paperId) return toast("先打开一篇论文");
     // A deleted paper's text is gone: its threads can go on, but none start.
     if (this.orphan && !this.current) return toast("这篇论文已不在文献库中，只能继续已有的对话");
-    const req = this.request(question);
-    this.input.value = "";
-    this.autosize();
+    retry &&= !!this.current && failedQuestion(this.current.turns) === question;
+    const req: Request = { ...this.request(question), retry };
+    if (!retry) {
+      this.input.value = "";
+      this.autosize();
+    }
+    this.draftError = null;
 
     // Show the question and an empty answer right away.
     const thread: Thread = this.current ?? {
@@ -293,58 +358,61 @@ export class AssistantPanel {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    thread.turns = [...thread.turns, { role: "user", content: question, at: new Date().toISOString() }];
+    // A retry shows the question once, with the new answer.
+    const kept = retry ? thread.turns.slice(0, -2) : thread.turns;
+    thread.turns = [...kept, { role: "user", content: question, at: new Date().toISOString() }];
     this.current = thread;
     this.draft = null;
+    const live = { thread, text: "", el: null as HTMLElement | null };
+    this.live = live;
     this.render();
-    const answerEl = h("div.msg.assistant.streaming", h("div.md", h("span.cursor")));
-    this.body.querySelector(".msgs")?.appendChild(answerEl);
     this.scrollToEnd();
 
-    let answer = "";
     let pending = false;
     const ch = new Channel<string>((delta) => {
-      answer += delta;
-      if (!pending) {
-        pending = true;
-        requestAnimationFrame(() => {
-          pending = false;
-          const md = answerEl.querySelector(".md")!;
-          md.innerHTML = renderMarkdown(answer);
-          md.appendChild(h("span.cursor"));
-          this.scrollToEnd(true);
-        });
-      }
+      live.text += delta;
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(() => {
+        pending = false;
+        if (!live.el?.isConnected) return;
+        const md = live.el.querySelector(".md")!;
+        md.innerHTML = renderMarkdown(live.text);
+        md.appendChild(h("span.cursor"));
+        this.scrollToEnd(true);
+      });
     });
-    this.channel = ch;
-    this.updateSend();
     const paperId = this.paperId;
-    try {
-      const t = await AssistantService.ask(req, ch);
+    const done = this.gen.run(thread, ch, AssistantService.ask(req, ch), (o) => {
+      if (this.live === live) this.live = null;
+      this.updateSend();
       if (this.paperId !== paperId) return;
-      this.current = t;
-      this.threads = [t, ...this.threads.filter((x) => x.id !== t.id)];
-    } catch (err) {
-      if (this.paperId !== paperId) return;
-      thread.turns = [...thread.turns, { role: "assistant", content: answer, error: errorMessage(err), at: new Date().toISOString() }];
-      // A failed first question did not create a thread: let it be retried.
-      if (!thread.id) {
+      if (o.thread) {
+        // A failed answer is saved with its error, which the thread shows.
+        this.threads = upsertThread(this.threads, o.thread);
+        if (this.current === thread) this.current = o.thread;
+      } else if (thread.id) {
+        // Not saved: show the failure where the answer would be, to retry.
+        thread.turns = [...thread.turns, { role: "assistant", content: live.text, error: errorMessage(o.error), at: new Date().toISOString() }];
+      } else if (this.current === thread) {
+        // No thread was made: back to the question, to fix and send again.
         this.current = null;
         this.draft = { selection: req.selection };
-        this.input.value = question;
-        toast(errorMessage(err), "error", 7000);
+        this.draftError = errorMessage(o.error);
+        if (!this.input.value.trim()) this.input.value = question;
+        this.autosize();
       }
-    } finally {
-      this.channel = null;
-      this.updateSend();
-      if (this.paperId === paperId) this.render();
-    }
+      this.render();
+    });
+    this.updateSend();
+    await done;
   }
 
   private updateSend() {
-    clear(this.sendBtn, icon(this.channel ? "stop" : "send"));
-    this.sendBtn.title = this.channel ? "停止" : "发送";
-    this.sendBtn.classList.toggle("stop", !!this.channel);
+    const busy = this.gen.active;
+    clear(this.sendBtn, icon(busy ? "stop" : "send"));
+    this.sendBtn.title = busy ? "停止" : "发送";
+    this.sendBtn.classList.toggle("stop", busy);
     this.renderMeta();
   }
 
@@ -362,7 +430,7 @@ export class AssistantPanel {
         h(
           "div.orphan-bar",
           h("span", "“", texNode(o.title || o.paperId), "”已从文献库删除，对话仍然保留。"),
-          h("button.link", { onclick: () => this.closeOrphan() }, "返回"),
+          h("button.link", { onclick: () => void this.closeOrphan() }, "返回"),
         ),
       );
     }
@@ -395,6 +463,7 @@ export class AssistantPanel {
           icon("sparkles", 28),
           h("p", this.draft ? "针对划选内容提问，或选择下方的快捷操作。" : "在 PDF 中划选一段文字，点击浮出的按钮提问。"),
           h("p.muted", "助手会带上论文的标题、摘要、正文以及划选处的前后文和所在章节。"),
+          this.draftError ? h("div.msg-error.draft-error", icon("alert", 14), h("span", this.draftError)) : null,
           this.draft
             ? h(
                 "div.quick-grid",
@@ -408,12 +477,20 @@ export class AssistantPanel {
       return;
     }
     const t = this.current;
+    const canRetry = !this.gen.active && failedQuestion(t.turns) !== null;
+    const live = this.live?.thread === t ? this.live : null;
+    if (live) {
+      const md = h("div.md");
+      md.innerHTML = renderMarkdown(live.text);
+      md.appendChild(h("span.cursor"));
+      live.el = h("div.msg.assistant.streaming", md);
+    }
     clear(
       this.body,
       t.selection.text ? selectionCard(t.selection) : null,
       h(
         "div.msgs",
-        t.turns.map((turn) =>
+        t.turns.map((turn, i) =>
           turn.role === "user"
             ? h("div.msg.user", turn.content)
             : h(
@@ -423,7 +500,16 @@ export class AssistantPanel {
                   md.innerHTML = renderMarkdown(turn.content || "");
                   return md;
                 })(),
-                turn.error ? h("div.msg-error", icon("alert", 14), turn.error) : null,
+                turn.error
+                  ? h(
+                      "div.msg-error",
+                      icon("alert", 14),
+                      h("span", turn.error),
+                      canRetry && i === t.turns.length - 1
+                        ? h("button.link.retry", { title: "重新发送这个问题", onclick: () => this.retry() }, icon("refresh", 13), "重试")
+                        : null,
+                    )
+                  : null,
                 turn.model || usageText(turn.usage)
                   ? h("div.msg-usage", [turn.model, usageText(turn.usage)].filter(Boolean).join(" · "))
                   : null,
@@ -438,6 +524,7 @@ export class AssistantPanel {
                   : null,
               ),
         ),
+        live?.el,
       ),
     );
     this.scrollToEnd();
@@ -498,26 +585,15 @@ export class AssistantPanel {
         this.threads.map((t) =>
           h(
             "div.thread-item",
-            {
-              onclick: () => {
-                this.current = t;
-                this.draft = null;
-                this.showList = false;
-                this.render();
-              },
-            },
+            { onclick: () => void this.openThread(t) },
             h("div.thread-q", t.turns[0]?.content ?? ""),
             t.selection.text ? h("div.thread-sel", `“${t.selection.text.slice(0, 80)}”`) : null,
             h(
               "div.thread-meta",
               h("span", `第 ${t.selection.page} 页 · ${relTime(t.updatedAt)}`),
-              iconButton("trash", "删除对话", async (e) => {
+              iconButton("trash", "删除对话", (e) => {
                 e.stopPropagation();
-                if (!this.paperId) return;
-                await run(() => AssistantService.deleteThread(this.paperId!, t.id));
-                this.threads = this.threads.filter((x) => x.id !== t.id);
-                if (this.current?.id === t.id) this.current = null;
-                this.render();
+                void this.deleteThread(t);
               }),
             ),
           ),

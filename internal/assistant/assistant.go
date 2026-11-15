@@ -64,6 +64,30 @@ type Request struct {
 	// else the settings'.
 	ProviderID string `json:"providerId,omitempty"`
 	Model      string `json:"model,omitempty"`
+	// Retry asks Question again in place of the thread's failed or stopped
+	// last answer to it, instead of after it.
+	Retry bool `json:"retry,omitempty"`
+}
+
+// SavedError is the error of an answer that failed but was kept, with
+// its error, in the thread Ask returns.
+type SavedError struct{ Err error }
+
+func (e *SavedError) Error() string { return e.Err.Error() }
+func (e *SavedError) Unwrap() error { return e.Err }
+
+// withoutFailedAnswer drops the failed or stopped last answer of turns
+// and the question it answered, when that question is question.
+func withoutFailedAnswer(turns []Turn, question string) []Turn {
+	n := len(turns)
+	if n < 2 {
+		return turns
+	}
+	a, q := turns[n-1], turns[n-2]
+	if a.Role != "assistant" || a.Error == "" || q.Role != "user" || strings.TrimSpace(q.Content) != question {
+		return turns
+	}
+	return turns[:n-2]
 }
 
 // Assistant answers questions and keeps the threads of each paper, in a
@@ -395,7 +419,9 @@ func (a *Assistant) material(paperID string, sel Selection) (Material, error) {
 // Ask streams an answer to req from ep's model m through onDelta and
 // returns the thread with the new turns, the answer priced by price. The
 // thread keeps m for its next questions. thinkingMode is one of
-// llm.ThinkingModes. A stopped or failed answer is kept with its error.
+// llm.ThinkingModes. A stopped or failed answer is kept with its error: a
+// stopped one returns no error, and a failed one a *SavedError once it is
+// saved.
 func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxTokens int, thinkingMode string, price llm.Price, o Options, req Request, onDelta func(string) error) (Thread, error) {
 	question := strings.TrimSpace(req.Question)
 	if question == "" {
@@ -410,6 +436,9 @@ func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxToken
 		var err error
 		if t, err = a.Thread(req.PaperID, req.ThreadID); err != nil {
 			return Thread{}, err
+		}
+		if req.Retry {
+			t.Turns = withoutFailedAnswer(t.Turns, question)
 		}
 	} else {
 		mat, err := a.material(req.PaperID, req.Sel)
@@ -463,12 +492,15 @@ func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxToken
 	}
 	t.Turns = append(t.Turns, turn)
 	t.UpdatedAt = time.Now()
-	if serr := a.save(t); serr != nil && err == nil {
-		err = serr
-	}
+	serr := a.save(t)
 	t.Prompt, t.System = "", ""
-	if err != nil && ctx.Err() == nil {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return t, serr
+	case err != nil && serr == nil:
+		return t, &SavedError{err}
+	case err != nil:
 		return t, err
 	}
-	return t, nil
+	return t, serr
 }
