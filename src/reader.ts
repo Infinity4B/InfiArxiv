@@ -75,8 +75,10 @@ export class Reader {
           const save = () => {
             clearTimeout(this.saveTimer);
             this.flushSave = () => {};
+            // A paper deleted meanwhile has nothing to keep.
+            if (!paperById(id)) return;
             for (const p of [paperById(id), this.paper]) if (p?.id === id) p.lastPage = page;
-            void LibraryService.opened(id, page);
+            void LibraryService.opened(id, page).catch(() => {});
             markOpened(id);
           };
           this.flushSave = save;

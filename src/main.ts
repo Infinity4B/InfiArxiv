@@ -297,9 +297,9 @@ events.paperChanged.on((p) => {
 });
 events.paperRemoved.on((id) => {
   forget(id);
+  papers.set(papers.value.filter((p) => p.id !== id));
   // The reader may keep the paper while hidden.
   if (reader.paperId === id) void reader.close();
-  papers.set(papers.value.filter((p) => p.id !== id));
   if (openPaperId.value === id) openPaperId.set(null);
   // Conversations kept when their paper was deleted are listed at once.
   else assistant.refreshOrphans();
