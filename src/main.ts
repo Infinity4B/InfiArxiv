@@ -145,7 +145,8 @@ libraryList.addEventListener("focusin", (e) => {
 
 libraryList.addEventListener("keydown", (e) => {
   const row = (e.target as HTMLElement).closest<HTMLElement>(".lib-item");
-  if (!row || e.target !== row) return;
+  // A menu open over the list, as from a right click, takes the arrows.
+  if (!row || e.target !== row || document.querySelector(".menu")) return;
   const rows = libraryRows();
   const act = listAction(e, rows.indexOf(row), rows.length);
   if (act === undefined) return;
