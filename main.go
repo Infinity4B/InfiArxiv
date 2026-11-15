@@ -174,6 +174,7 @@ func main() {
 			StateKey:        "main",
 			URL:             "/",
 		})
+		keepOnApp(win)
 		startDebugServer(win)
 	})
 	if err := mygo.App.Run(); err != nil {

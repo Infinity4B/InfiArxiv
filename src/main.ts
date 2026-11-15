@@ -3,6 +3,7 @@ import { AssistantPanel } from "./ask";
 import { ensureAll, forget } from "./autopdf";
 import { CategoryList, dragPaper, emptyText, inView, libraryView, paperMenuItems } from "./categories";
 import { Discover } from "./discover";
+import { openLinksExternally } from "./extlinks";
 import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { Reader, popupMenu } from "./reader";
 import { openSettings } from "./settings";
@@ -14,6 +15,8 @@ import "./style.css";
 const assistant = new AssistantPanel();
 const reader = new Reader(assistant, () => void openSettings("translation"));
 const discover = new Discover();
+// Links to web pages, as in the assistant's answers, open in the browser.
+openLinksExternally();
 
 // ------------------------------------------------------------------ shell
 
