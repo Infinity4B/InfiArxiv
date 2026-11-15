@@ -4,6 +4,7 @@ import { ensureAll, forget } from "./autopdf";
 import { CategoryList, dragPaper, emptyText, inView, libraryView, paperMenuItems } from "./categories";
 import { Discover } from "./discover";
 import { openLinksExternally } from "./extlinks";
+import { openLayer } from "./keys";
 import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { Reader, popupMenu } from "./reader";
 import { openSettings } from "./settings";
@@ -185,16 +186,12 @@ function renderTasksBadge() {
   else tasksBtn.appendChild(h("span.badge-dot", String(n)));
 }
 
-let tasksPopover: HTMLElement | null = null;
+/** Closes the tasks popover while it is open. */
+let closeTasks: (() => void) | null = null;
 
 function showTasks(anchor: HTMLElement) {
-  if (tasksPopover) {
-    tasksPopover.remove();
-    tasksPopover = null;
-    return;
-  }
+  if (closeTasks) return closeTasks();
   const pop = h("div.tasks-popover");
-  tasksPopover = pop;
   // The rows are drawn again when tasks come, go or change status; as a
   // task goes on, its row updates in place.
   let shape = "";
@@ -227,15 +224,19 @@ function showTasks(anchor: HTMLElement) {
   const r = anchor.getBoundingClientRect();
   pop.style.top = `${r.bottom + 6}px`;
   pop.style.right = `${window.innerWidth - r.right}px`;
+  const close = () => {
+    pop.remove();
+    off();
+    document.removeEventListener("mousedown", onDown, true);
+    offLayer();
+    closeTasks = null;
+  };
   const onDown = (e: MouseEvent) => {
-    if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) {
-      pop.remove();
-      tasksPopover = null;
-      off();
-      document.removeEventListener("mousedown", onDown, true);
-    }
+    if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
   };
   document.addEventListener("mousedown", onDown, true);
+  const offLayer = openLayer(pop, close, anchor);
+  closeTasks = close;
 }
 
 /** taskRow draws a task, with update to show its progress in place; a
@@ -263,7 +264,7 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
   const el = h(
     "div.task-row",
     { class: t.status },
-    h("div.task-title", { onclick: () => paperById(t.paperId) && openPaperId.set(t.paperId) }, texNode(t.title)),
+    h("div.task-title", { onclick: () => paperById(t.paperId) && (closeTasks?.(), openPaperId.set(t.paperId)) }, texNode(t.title)),
     msg,
     usage,
     bar,
