@@ -7,8 +7,8 @@ import { openLinksExternally } from "./extlinks";
 import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { Reader, popupMenu } from "./reader";
 import { openSettings } from "./settings";
-import { languageNames, openPaperId, paperById, papers, settings, tasks, upsertPaper, upsertTask } from "./state";
-import { clear, h, icon, iconButton, relTime, run, shortAuthors, toast, usageText } from "./ui";
+import { busyPapers, isActive, languageNames, openPaperId, paperById, papers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
+import { clear, h, icon, iconButton, relTime, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { texNode, titleMatches } from "./texmeta";
 import "./style.css";
 
@@ -95,6 +95,10 @@ function toggleAssistant(show?: boolean) {
 
 // ---------------------------------------------------------------- library
 
+/** The papers being translated when the list was drawn (busyPapers): the
+ * list is drawn again when they change, not as a translation goes on. */
+let libraryBusy = "";
+
 function renderLibrary() {
   const q = filter.value.trim().toLowerCase();
   const list = papers.value.filter(
@@ -103,7 +107,8 @@ function renderLibrary() {
       (!q || titleMatches(p.title, q) || p.authors.join(" ").toLowerCase().includes(q) || (p.arxivId ?? "").includes(q)),
   );
   const current = openPaperId.value;
-  const active = new Set(tasks.value.filter((t) => ["queued", "preparing", "running"].includes(t.status)).map((t) => t.paperId));
+  libraryBusy = busyPapers(tasks.value);
+  const active = new Set(tasks.value.filter(isActive).map((t) => t.paperId));
   clear(
     libraryList,
     list.length === 0 ? h("div.lib-empty", papers.value.length ? (emptyText() ?? "没有匹配的论文") : "文献库为空。在“发现论文”中搜索，或把 PDF 拖进窗口。") : null,
@@ -173,9 +178,11 @@ const statusText: Record<string, string> = {
 };
 
 function renderTasksBadge() {
-  const n = tasks.value.filter((t) => ["queued", "preparing", "running"].includes(t.status)).length;
-  tasksBtn.querySelector(".badge-dot")?.remove();
-  if (n) tasksBtn.appendChild(h("span.badge-dot", String(n)));
+  const n = tasks.value.filter(isActive).length;
+  const badge = tasksBtn.querySelector<HTMLElement>(".badge-dot");
+  if (!n) badge?.remove();
+  else if (badge) setText(badge, "textContent", String(n));
+  else tasksBtn.appendChild(h("span.badge-dot", String(n)));
 }
 
 let tasksPopover: HTMLElement | null = null;
@@ -188,7 +195,18 @@ function showTasks(anchor: HTMLElement) {
   }
   const pop = h("div.tasks-popover");
   tasksPopover = pop;
+  // The rows are drawn again when tasks come, go or change status; as a
+  // task goes on, its row updates in place.
+  let shape = "";
+  const rows = new Map<string, (t: Task) => void>();
   const render = () => {
+    const now = taskShape(tasks.value);
+    if (now === shape) {
+      for (const t of tasks.value) rows.get(t.id)?.(t);
+      return;
+    }
+    shape = now;
+    rows.clear();
     clear(
       pop,
       h("div.tasks-head", h("strong", "翻译任务"), h("button.link", { onclick: () => void run(async () => {
@@ -196,7 +214,11 @@ function showTasks(anchor: HTMLElement) {
         tasks.set(await TranslatorService.tasks());
       }) }, "清除已结束")),
       tasks.value.length === 0 ? h("p.muted.pad", "暂无任务。打开论文后点击“翻译”。") : null,
-      tasks.value.map((t) => taskRow(t)),
+      tasks.value.map((t) => {
+        const row = taskRow(t);
+        rows.set(t.id, row.update);
+        return row.el;
+      }),
     );
   };
   const off = tasks.on(render);
@@ -216,18 +238,38 @@ function showTasks(anchor: HTMLElement) {
   document.addEventListener("mousedown", onDown, true);
 }
 
-function taskRow(t: Task) {
-  const active = ["queued", "preparing", "running"].includes(t.status);
-  return h(
+/** taskRow draws a task, with update to show its progress in place; a
+ * change of status draws the row again (see taskShape). */
+function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
+  const active = isActive(t);
+  const msg = h("div.task-msg");
+  const usage = h("div.task-usage");
+  const fill = h("div.fill");
+  const bar = active ? h("div.bar", fill) : null;
+  const foot = h("span.muted.small");
+  const update = (t: Task) => {
+    setText(msg, "textContent", `${statusText[t.status] ?? t.status} · ${t.message}`);
+    const u = usageText(t.usage);
+    setText(usage, "textContent", u);
+    if (usage.hidden !== !u) usage.hidden = !u;
+    if (bar) {
+      bar.classList.toggle("indeterminate", t.percent < 0);
+      const width = `${t.percent < 0 ? 100 : t.percent}%`;
+      if (fill.style.width !== width) fill.style.width = width;
+    }
+    setText(foot, "textContent", `${languageNames[t.target] ?? t.target}${t.model ? " · " + t.model : ""} · ${relTime(t.updatedAt)}`);
+  };
+  update(t);
+  const el = h(
     "div.task-row",
     { class: t.status },
     h("div.task-title", { onclick: () => paperById(t.paperId) && openPaperId.set(t.paperId) }, texNode(t.title)),
-    h("div.task-msg", `${statusText[t.status] ?? t.status} · ${t.message}`),
-    usageText(t.usage) ? h("div.task-usage", usageText(t.usage)) : null,
-    active ? h("div.bar", { class: t.percent < 0 ? "indeterminate" : "" }, h("div.fill", { style: { width: `${t.percent < 0 ? 100 : t.percent}%` } })) : null,
+    msg,
+    usage,
+    bar,
     h(
       "div.task-foot",
-      h("span.muted.small", `${languageNames[t.target] ?? t.target}${t.model ? " · " + t.model : ""} · ${relTime(t.updatedAt)}`),
+      foot,
       h(
         "div",
         active ? h("button.link", { onclick: () => void run(() => TranslatorService.cancel(t.id)) }, "取消") : null,
@@ -240,6 +282,7 @@ function taskRow(t: Task) {
       ),
     ),
   );
+  return { el, update };
 }
 
 // ------------------------------------------------------------- navigation
@@ -268,9 +311,9 @@ async function showView(id: string | null) {
 openPaperId.on((id) => void showView(id));
 papers.on(() => renderLibrary());
 libraryView.on(() => renderLibrary());
-tasks.on(() => {
+tasks.on((list) => {
   renderTasksBadge();
-  renderLibrary();
+  if (busyPapers(list) !== libraryBusy) renderLibrary();
 });
 
 events.taskChanged.on((t) => {
