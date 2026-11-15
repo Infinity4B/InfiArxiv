@@ -5,6 +5,7 @@ import { SettingsService, type Settings } from "./mygo";
 import { openSettings } from "./settings";
 import { settings } from "./state";
 import { clear, h, icon, isIME, run } from "./ui";
+import { openLayer } from "./keys";
 
 export interface ModelChoice {
   providerId: string;
@@ -128,16 +129,10 @@ export function openModelMenu(
   const close = () => {
     menu.remove();
     document.removeEventListener("mousedown", onDown, true);
-    document.removeEventListener("keydown", onKey, true);
+    offLayer();
   };
   const onDown = (e: MouseEvent) => {
     if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
-  };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !isIME(e)) {
-      e.stopPropagation();
-      close();
-    }
   };
   renderList();
   document.body.appendChild(menu);
@@ -146,7 +141,7 @@ export function openModelMenu(
   menu.style.bottom = `${window.innerHeight - r.top + 6}px`;
   menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
   document.addEventListener("mousedown", onDown, true);
-  document.addEventListener("keydown", onKey, true);
+  const offLayer = openLayer(menu, close, anchor);
   search.focus();
   return close;
 }

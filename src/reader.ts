@@ -8,6 +8,7 @@ import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
 import { isActive, languageNames, markOpened, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
+import { openLayer, peekKey } from "./keys";
 import { texNode, texPlain } from "./texmeta";
 
 /** "hover" shows the original, and a paragraph's translation while the
@@ -27,6 +28,8 @@ export class Reader {
   private doc: TranslationDoc | null = null;
   private docKey = "";
   private popover: HTMLElement;
+  /** Takes the selection popover off the Esc layers while it shows. */
+  private popoverLayer: (() => void) | null = null;
   private paper: LibraryPaper | null = null;
   private mode: Mode = "original";
   private loaded = { left: "", right: "" };
@@ -117,9 +120,9 @@ export class Reader {
     }
     this.ovLeft.track(this.left.el);
     document.addEventListener("mousedown", (e) => {
-      if (!this.popover.contains(e.target as Node)) this.popover.hidden = true;
+      if (!this.popover.contains(e.target as Node)) this.hidePopover();
     });
-    this.stage.addEventListener("scroll", () => (this.popover.hidden = true), true);
+    this.stage.addEventListener("scroll", () => this.hidePopover(), true);
     document.addEventListener("keydown", (e) => {
       if (!this.paper || !this.el.isConnected) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -127,11 +130,18 @@ export class Reader {
       else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / 1.15));
       else if (mod && e.key === "0") (e.preventDefault(), this.fit());
     });
-    // Holding ⌥ shows the original under the translation.
+    // Holding ⌥ shows the original under the translation, except while
+    // typing, where ⌥ composes characters. Losing the window or the key
+    // up in another element still ends it.
     const peek = (on: boolean) => document.body.classList.toggle("peek-original", on);
-    document.addEventListener("keydown", (e) => e.key === "Alt" && peek(true));
-    document.addEventListener("keyup", (e) => e.key === "Alt" && peek(false));
+    const onPeekKey = (e: KeyboardEvent) => {
+      const on = peekKey(e);
+      if (on !== undefined) peek(on);
+    };
+    document.addEventListener("keydown", onPeekKey);
+    document.addEventListener("keyup", onPeekKey);
     window.addEventListener("blur", () => peek(false));
+    document.addEventListener("visibilitychange", () => document.hidden && peek(false));
     tasks.on(() => this.tasksChanged());
     makingPDF.on(() => this.renderToolbar());
   }
@@ -575,7 +585,7 @@ export class Reader {
   private contextMenu(e: MouseEvent, view: PdfView, hadSelection: boolean) {
     if (!this.paper || !view.document) return;
     e.preventDefault();
-    this.popover.hidden = true;
+    this.hidePopover();
     const info = hadSelection ? view.selection() : null;
     // The word WebKit selected for its own menu is not the user's.
     if (!info && view.selection()) window.getSelection()?.removeAllRanges();
@@ -593,21 +603,28 @@ export class Reader {
     popupMenu({ x: e.clientX, y: e.clientY }, items);
   }
 
+  private hidePopover() {
+    this.popover.hidden = true;
+    this.popoverLayer?.();
+    this.popoverLayer = null;
+  }
+
   private showPopover(view: PdfView, info: SelectionInfo) {
     const sel = selectionContext(info);
     clear(
       this.popover,
       quickActions.map((a) =>
-        h("button", { onclick: () => ((this.popover.hidden = true), this.assistant.askAbout(sel, a.question)) }, icon(a.icon, 14), a.label),
+        h("button", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel, a.question)) }, icon(a.icon, 14), a.label),
       ),
       h("span.sep"),
-      h("button.primary-lite", { onclick: () => ((this.popover.hidden = true), this.assistant.askAbout(sel)) }, icon("message", 14), "提问…"),
+      h("button.primary-lite", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel)) }, icon("message", 14), "提问…"),
       iconButton("copy", "复制", () => {
         void navigator.clipboard.writeText(info.text);
-        this.popover.hidden = true;
+        this.hidePopover();
       }),
     );
     this.popover.hidden = false;
+    this.popoverLayer ??= openLayer(this.popover, () => this.hidePopover());
     const host = this.el.getBoundingClientRect();
     const pw = this.popover.offsetWidth;
     let x = info.rect.left + info.rect.width / 2 - pw / 2 - host.left;
@@ -630,7 +647,7 @@ export class Reader {
   hide() {
     if (this.away) return;
     this.away = true;
-    this.popover.hidden = true;
+    this.hidePopover();
     this.mount([]);
   }
 
@@ -683,10 +700,14 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
   const close = () => {
     menu.remove();
     document.removeEventListener("mousedown", onDown, true);
+    offLayer();
   };
   const onDown = (e: MouseEvent) => {
     if (!menu.contains(e.target as Node)) close();
   };
+  // Esc closes the menu and gives focus back to what opened it.
+  const opener = at instanceof HTMLElement ? at : (document.activeElement as HTMLElement | null);
+  const offLayer = openLayer(menu, close, opener);
   document.body.appendChild(menu);
   const w = menu.offsetWidth;
   let x = at instanceof HTMLElement ? at.getBoundingClientRect().right - w : at.x;
