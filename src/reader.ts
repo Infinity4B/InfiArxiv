@@ -37,6 +37,8 @@ export class Reader {
   private scaleLabel = h("span.scale-label", "100%");
   private openSettings: () => void;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Saves the page the reader waits to save, at once. */
+  private flushSave = () => {};
   /** In split view, the view the user scrolls; the other follows it. */
   private driver: PdfView | null = null;
   private syncFrame = 0;
@@ -45,6 +47,11 @@ export class Reader {
   /** The open paper's paragraphs were found by an older version of the
    * detection: its translation shows, but a new one would be better. */
   private outdated = false;
+  /** Counts the papers opened and closed: work begun for one paper checks
+   * it before it shows or saves anything, in case another came since. */
+  private session = 0;
+  /** The reader is out of the window, its paper kept to return to. */
+  private away = false;
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
@@ -60,14 +67,20 @@ export class Reader {
           this.assistant.currentPage = page;
         }
         // Remember where the reader is, to reopen the paper there.
-        if (view === this.left && this.paper) {
+        // The page is the paper's whose document the view shows: a load
+        // superseded by another never reaches the view (see PdfView.load).
+        if (view === this.left && this.paper && view.document) {
           const id = this.paper.id;
           clearTimeout(this.saveTimer);
-          this.saveTimer = setTimeout(() => {
-            this.paper && (this.paper.lastPage = page);
+          const save = () => {
+            clearTimeout(this.saveTimer);
+            this.flushSave = () => {};
+            for (const p of [paperById(id), this.paper]) if (p?.id === id) p.lastPage = page;
             void LibraryService.opened(id, page);
             markOpened(id);
-          }, 1500);
+          };
+          this.flushSave = save;
+          this.saveTimer = setTimeout(save, 1500);
         }
       };
       view.onScale = (s) => {
@@ -141,15 +154,17 @@ export class Reader {
 
   async open(p: LibraryPaper) {
     const switching = this.paper?.id !== p.id;
-    this.paper = p;
+    this.away = false;
     if (switching) {
-      this.loaded = { left: "", right: "" };
-      this.mode = "original";
-      this.setDoc(null);
-      await this.left.close();
-      await this.right.close();
+      this.reset();
+      this.paper = p;
+      const session = this.session;
+      await Promise.all([this.left.close(), this.right.close()]);
+      if (session !== this.session) return;
       void LibraryService.opened(p.id, 0);
       markOpened(p.id);
+    } else {
+      this.paper = p;
     }
     // Finished translations without their PDF, e.g. from before PDFs were
     // made on their own, get it in the background.
@@ -206,6 +221,7 @@ export class Reader {
   /** ensureDoc loads the translation of the open paper. */
   private async ensureDoc(tr: Translation | undefined) {
     const p = this.paper;
+    const session = this.session;
     if (!p || !tr) {
       if (this.doc) this.setDoc(null);
       this.docKey = "";
@@ -216,9 +232,10 @@ export class Reader {
     this.docKey = key;
     try {
       const doc = await TranslationDoc.load(p.id, tr!.language);
-      if (this.docKey === key) this.setDoc(doc);
+      if (this.docKey === key && session === this.session) this.setDoc(doc);
       else doc.dispose();
     } catch (err) {
+      if (session !== this.session) return;
       this.docKey = "";
       toast(errorMessage(err), "error", 6000);
     }
@@ -227,6 +244,8 @@ export class Reader {
   private async layout() {
     const p = this.paper;
     if (!p) return;
+    const session = this.session;
+    const current = () => session === this.session;
     const tr = this.translation();
     if (this.mode !== "original" && !tr) this.mode = "original";
     // The left view shows the original, under the translation in
@@ -239,6 +258,7 @@ export class Reader {
     this.driver = null;
 
     await this.ensureDoc(tr);
+    if (!current()) return;
     this.ovLeft.setHover(this.mode === "hover");
     this.ovLeft.setVisible(!!tr && (this.mode === "translated" || this.mode === "hover"));
     this.ovRight.setVisible(!!tr && this.mode === "split");
@@ -246,12 +266,14 @@ export class Reader {
     if (this.loaded.left !== p.file) {
       this.loaded.left = p.file;
       await this.load(this.left, p, p.file, "original");
+      if (!current()) return;
     }
     if (showRight && this.loaded.right !== p.file) {
       this.loaded.right = p.file;
       await this.load(this.right, p, p.file, "");
+      if (!current()) return;
     }
-    if (this.mode === "split") requestAnimationFrame(() => void this.syncView(this.left));
+    if (this.mode === "split" && !this.away) requestAnimationFrame(() => void this.syncView(this.left));
     const v = this.primary;
     this.pageLabel.textContent = v.pages ? `${v.page} / ${v.pages}` : "–";
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
@@ -263,6 +285,8 @@ export class Reader {
    * scroll, would not draw the pages then in view. A view put back returns
    * to where it was when it was taken out. */
   private mount(views: PdfView[]) {
+    // Away, every view waits out of the stage, to return to its place.
+    if (this.away) views = [];
     for (const v of [this.left, this.right]) {
       if (views.includes(v) || v.el.parentNode !== this.stage) continue;
       this.parked.set(v, { doc: v.document, state: v.viewState });
@@ -276,22 +300,29 @@ export class Reader {
         const parked = this.parked.get(v);
         this.parked.delete(v);
         if (parked?.doc && parked.doc === v.document) void v.restore(parked.state);
+        // A document opened while the view was out starts at its first
+        // place: the page it opened at, the width fitted.
+        else if (v.document) void v.ready.then(() => v.restore({ scale: v.scale, fit: v.fitsWidth, page: v.page, top: 0, x: 0.5 }));
       }
       prev = v.el;
     }
   }
 
   private async load(view: PdfView, p: LibraryPaper, file: string, textKind: string) {
+    const session = this.session;
     try {
-      await view.load(paperURL(p.id, file), view === this.left ? p.lastPage ?? 1 : 1);
+      // Null: another paper's load came after this one.
+      if (!(await view.load(paperURL(p.id, file), view === this.left ? p.lastPage ?? 1 : 1))) return;
     } catch (err) {
-      toast(`打开 PDF 失败：${errorMessage(err)}`, "error", 6000);
+      if (session === this.session) toast(`打开 PDF 失败：${errorMessage(err)}`, "error", 6000);
       return;
     }
+    if (session !== this.session) return;
     // Keep the page texts for the assistant's context.
     if (textKind && !(await LibraryService.hasText(p.id, textKind).catch(() => true))) {
+      const doc = view.document;
       const pages = await view.extractText().catch(() => []);
-      if (pages.length && this.paper?.id === p.id) await LibraryService.saveText(p.id, textKind, pages).catch(() => {});
+      if (pages.length && session === this.session && view.document === doc) await LibraryService.saveText(p.id, textKind, pages).catch(() => {});
     }
   }
 
@@ -489,13 +520,14 @@ export class Reader {
     if (await TranslatorService.hasLayout(p.id).catch(() => false)) return true;
     if (this.extracting) return false;
     this.extracting = true;
+    const session = this.session;
     try {
       if (this.loaded.left !== p.file || !this.left.document) {
         this.loaded.left = p.file;
         await this.load(this.left, p, p.file, "original");
       }
       const doc = this.left.document;
-      if (!doc) return false;
+      if (!doc || session !== this.session) return false;
       const layout = await extractLayout(doc);
       if (layout.version !== LAYOUT_VERSION) return false;
       return (await run(() => TranslatorService.saveLayout(p.id, layout))) !== undefined;
@@ -568,13 +600,38 @@ export class Reader {
     if (p) void this.refresh(p);
   }
 
-  async close() {
+  /** hide takes the reader out of the window, keeping its paper and each
+   * view's place, which open, for the same paper, shows again. */
+  hide() {
+    if (this.away) return;
+    this.away = true;
+    this.popover.hidden = true;
+    this.mount([]);
+  }
+
+  /** The open paper, kept while the reader is hidden. */
+  get paperId(): string | null {
+    return this.paper?.id ?? null;
+  }
+
+  /** reset forgets the open paper: whatever is still on its way for it is
+   * dropped as it arrives. */
+  private reset() {
+    // The paper going keeps the page it was left at.
+    this.flushSave();
+    this.session++;
     this.paper = null;
+    this.loaded = { left: "", right: "" };
+    this.mode = "original";
+    this.outdated = false;
     this.setDoc(null);
     this.docKey = "";
-    await this.left.close();
-    await this.right.close();
-    this.loaded = { left: "", right: "" };
+    this.parked.clear();
+  }
+
+  async close() {
+    this.reset();
+    await Promise.all([this.left.close(), this.right.close()]);
   }
 }
 

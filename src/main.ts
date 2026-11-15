@@ -248,7 +248,10 @@ async function showView(id: string | null) {
   discoverNav.classList.toggle("active", !id);
   const p = paperById(id);
   if (!id || !p) {
-    await reader.close();
+    // The reader keeps its paper while away, to show it again at once
+    // where it was; a paper deleted from the library goes with it.
+    reader.hide();
+    if (reader.paperId && !paperById(reader.paperId)) void reader.close();
     clear(main, discover.el);
     await assistant.setPaper(null);
     toggleAssistant(false);
@@ -294,6 +297,8 @@ events.paperChanged.on((p) => {
 });
 events.paperRemoved.on((id) => {
   forget(id);
+  // The reader may keep the paper while hidden.
+  if (reader.paperId === id) void reader.close();
   papers.set(papers.value.filter((p) => p.id !== id));
   if (openPaperId.value === id) openPaperId.set(null);
   // Conversations kept when their paper was deleted are listed at once.
