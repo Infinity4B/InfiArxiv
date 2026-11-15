@@ -76,6 +76,8 @@ export class Reader {
   /** The toolbar's pill of the paper's active task, which its progress
    * updates in place; null when the toolbar has none. */
   private pill: { id: string; update: (t: Task) => void } | null = null;
+  /** How far the toolbar is folded to fit its width (see fitToolbar). */
+  private folded = 0;
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
@@ -165,6 +167,8 @@ export class Reader {
     document.addEventListener("keyup", onPeekKey);
     window.addEventListener("blur", () => peek(false));
     document.addEventListener("visibilitychange", () => document.hidden && peek(false));
+    // The toolbar folds as the reader narrows, and unfolds as it widens.
+    new ResizeObserver(() => this.fitToolbar()).observe(this.toolbar);
     tasks.on(() => this.tasksChanged());
     makingPDF.on(() => this.renderToolbar());
   }
@@ -434,9 +438,8 @@ export class Reader {
     const target = settings.value?.translation.targetLanguage ?? "zh-Hans";
     const targetName = languageNames[target] ?? target;
 
-    // The labels of .tb-label, and the items marked .tb-extra, go first as
-    // the toolbar narrows (see .reader-toolbar in style.css); the buttons
-    // keep their icon and tooltip.
+    // A narrow toolbar hides the labels (.tb-label) and the usage
+    // (.tb-extra), see fitToolbar; the buttons keep their icon and tooltip.
     let translateArea: HTMLElement | null;
     if (task) {
       translateArea = this.taskPill(task);
@@ -490,6 +493,30 @@ export class Reader {
       translateArea,
       iconButton("more", "更多", (e) => this.moreMenu(e)),
     );
+    this.fitToolbar();
+  }
+
+  /** fitToolbar folds the toolbar as little as it can while all of it
+   * fits and the title, if cut short, keeps some room: each level of .fit1
+   * to .fit5 (style.css) gives up more, the buttons' labels first, then the
+   * usage, the modes' labels and the zoom controls, which the "更多" menu
+   * then offers. It runs as the toolbar is drawn or resized, not as a task
+   * goes on: the progress pill only shrinks. */
+  private fitToolbar() {
+    const tb = this.toolbar;
+    if (!tb.isConnected || !tb.clientWidth || !this.paper) return;
+    const title = tb.querySelector<HTMLElement>(".title-text");
+    const cramped = () =>
+      tb.scrollWidth > tb.clientWidth ||
+      (!!title && title.scrollWidth > title.clientWidth && title.clientWidth < TITLE_ROOM[this.folded]!);
+    this.setFit(0);
+    while (this.folded < FIT_LEVELS && cramped()) this.setFit(this.folded + 1);
+  }
+
+  private setFit(level: number) {
+    if (level === this.folded) return;
+    this.folded = level;
+    for (let i = 1; i <= FIT_LEVELS; i++) this.toolbar.classList.toggle(`fit${i}`, i <= level);
   }
 
   /** renderNotice shows, unless dismissed for the paper, that its
@@ -781,6 +808,11 @@ async function copySelection(info: SelectionInfo) {
     toast(`复制失败：${errorMessage(err)}`, "error", 6000);
   }
 }
+
+/** The levels the reader's toolbar folds by (fitToolbar). */
+const FIT_LEVELS = 5;
+/** The room a title cut short keeps at each level before the next. */
+const TITLE_ROOM = [200, 160, 140, 120, 96];
 
 /** The window's title when no paper is open. */
 const APP_TITLE = "InfiArxiv";
