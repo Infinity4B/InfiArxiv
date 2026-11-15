@@ -3,7 +3,7 @@ import { CategoryPicker } from "./categories";
 import { ArxivService, LibraryService, events, type Category, type Paper } from "./mygo";
 import { openPaperId, paperById, upsertPaper } from "./state";
 import { texNode } from "./texmeta";
-import { clear, errorMessage, h, icon, toast } from "./ui";
+import { clear, errorMessage, h, icon, isIME, toast } from "./ui";
 
 export class Discover {
   readonly el: HTMLElement;
@@ -24,7 +24,7 @@ export class Discover {
     this.input = h("input.search-input", {
       type: "search",
       placeholder: "搜索 arXiv：关键词、作者、arXiv ID 或链接（如 2401.01234）",
-      onkeydown: (e: KeyboardEvent) => e.key === "Enter" && !e.isComposing && this.search(this.input.value),
+      onkeydown: (e: KeyboardEvent) => e.key === "Enter" && !isIME(e) && this.search(this.input.value),
     });
     this.sort = h(
       "select.sort",

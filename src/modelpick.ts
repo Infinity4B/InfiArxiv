@@ -4,7 +4,7 @@
 import { SettingsService, type Settings } from "./mygo";
 import { openSettings } from "./settings";
 import { settings } from "./state";
-import { clear, h, icon, run } from "./ui";
+import { clear, h, icon, isIME, run } from "./ui";
 
 export interface ModelChoice {
   providerId: string;
@@ -48,7 +48,7 @@ export function openModelMenu(
     placeholder: "搜索或输入模型名称…",
     oninput: () => renderList(),
     onkeydown: (e: KeyboardEvent) => {
-      if (e.key === "Enter" && !e.isComposing) {
+      if (e.key === "Enter" && !isIME(e)) {
         e.preventDefault();
         list.querySelector<HTMLButtonElement>("button.model-opt")?.click();
       }
@@ -134,7 +134,7 @@ export function openModelMenu(
     if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+    if (e.key === "Escape" && !isIME(e)) {
       e.stopPropagation();
       close();
     }

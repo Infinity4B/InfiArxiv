@@ -142,6 +142,16 @@ export async function run<T>(fn: () => Promise<T>): Promise<T | undefined> {
   }
 }
 
+/**
+ * isIME reports whether a key event belongs to an input method, such as Enter
+ * picking a candidate or Esc dismissing them, so it must not submit or close.
+ * WebKit (Safari, WKWebView) fires compositionend before the keydown of that
+ * key, so isComposing is already false there; keyCode 229 still marks it.
+ */
+export function isIME(e: Pick<KeyboardEvent, "isComposing" | "keyCode">): boolean {
+  return e.isComposing || e.keyCode === 229;
+}
+
 /** modal opens a dialog and returns a function that closes it. */
 export function modal(title: string, body: Node, opts: { width?: number; onClose?: () => void } = {}) {
   const close = () => {
@@ -150,7 +160,7 @@ export function modal(title: string, body: Node, opts: { width?: number; onClose
     opts.onClose?.();
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") close();
+    if (e.key === "Escape" && !isIME(e)) close();
   };
   const overlay = h(
     "div.overlay",
