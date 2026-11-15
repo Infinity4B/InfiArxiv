@@ -177,6 +177,27 @@ export function modal(title: string, body: Node, opts: { width?: number; onClose
   return close;
 }
 
+/** confirmDialog asks the user to confirm an action, named okLabel; it
+ * resolves true when they do. danger marks an action that cannot be undone. */
+export function confirmDialog(title: string, message: Node | string, okLabel: string, danger = false): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+      close();
+    };
+    const ok = h("button.primary", { class: danger ? "danger" : "", onclick: () => finish(true) }, okLabel);
+    const close = modal(
+      title,
+      h("div.confirm", h("div.confirm-text", message), h("div.actions", h("button", { onclick: () => finish(false) }, "取消"), ok)),
+      { width: 400, onClose: () => finish(false) },
+    );
+    ok.focus();
+  });
+}
+
 export function relTime(iso: string | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);
