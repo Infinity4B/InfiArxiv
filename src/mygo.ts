@@ -61,6 +61,28 @@ export interface ExportFonts {
 
 export type Format = string;
 
+/** ImportFailure is a PDF that could not be imported. */
+export interface ImportFailure {
+  name: string;
+  error: string;
+}
+
+/**
+ * ImportResult is how importing a set of files went, file by file, so the
+ * page can tell which papers came in even when others did not.
+ */
+export interface ImportResult {
+  /** Imported are the papers added, in the order of their files. */
+  imported: LibraryPaper[];
+  /** Failed are the PDFs that could not be added, with why. */
+  failed: ImportFailure[];
+  /**
+   * Skipped are the names of the files left out for not being PDFs,
+   * such as other files or folders dropped with them.
+   */
+  skipped: string[];
+}
+
 /** Language is a translation target. */
 export interface Language {
   tag: string;
@@ -453,14 +475,14 @@ export const LibraryService = {
     return call("LibraryService.HasText", id, kind);
   },
   /** Import asks for local PDFs and copies them into the library. */
-  import(): Promise<LibraryPaper[]> {
+  import(): Promise<ImportResult> {
     return call("LibraryService.Import");
   },
   /**
    * ImportPaths copies the PDFs at paths, such as dropped files, into the
-   * library.
+   * library; the other files are skipped and named in the result.
    */
-  importPaths(paths: string[]): Promise<LibraryPaper[]> {
+  importPaths(paths: string[]): Promise<ImportResult> {
     return call("LibraryService.ImportPaths", paths);
   },
   /** List returns the papers, most recent first. */

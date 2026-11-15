@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -318,11 +319,29 @@ func (s *LibraryService) AddArxiv(ctx context.Context, meta arxiv.Paper) (librar
 	return p, nil
 }
 
+// ImportResult is how importing a set of files went, file by file, so the
+// page can tell which papers came in even when others did not.
+type ImportResult struct {
+	// Imported are the papers added, in the order of their files.
+	Imported []library.Paper `json:"imported"`
+	// Failed are the PDFs that could not be added, with why.
+	Failed []ImportFailure `json:"failed"`
+	// Skipped are the names of the files left out for not being PDFs,
+	// such as other files or folders dropped with them.
+	Skipped []string `json:"skipped"`
+}
+
+// ImportFailure is a PDF that could not be imported.
+type ImportFailure struct {
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
 // Import asks for local PDFs and copies them into the library.
-func (*LibraryService) Import(ctx context.Context) ([]library.Paper, error) {
+func (*LibraryService) Import(ctx context.Context) (ImportResult, error) {
 	c, err := app.get()
 	if err != nil {
-		return nil, err
+		return ImportResult{}, err
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:   mygo.CallerWindow(ctx),
@@ -331,40 +350,65 @@ func (*LibraryService) Import(ctx context.Context) ([]library.Paper, error) {
 		Multiple: true,
 	})
 	if err != nil {
-		return nil, err
+		return ImportResult{}, err
 	}
-	return importPaths(c, paths)
+	return importPaths(c, paths), nil
 }
 
 // ImportPaths copies the PDFs at paths, such as dropped files, into the
-// library.
-func (*LibraryService) ImportPaths(paths []string) ([]library.Paper, error) {
+// library; the other files are skipped and named in the result.
+func (*LibraryService) ImportPaths(paths []string) (ImportResult, error) {
 	c, err := app.get()
 	if err != nil {
-		return nil, err
+		return ImportResult{}, err
 	}
-	return importPaths(c, paths)
+	return importPaths(c, paths), nil
 }
 
-func importPaths(c *core, paths []string) ([]library.Paper, error) {
-	out := []library.Paper{}
-	var errs []string
-	for _, path := range paths {
-		if !strings.EqualFold(filepath.Ext(path), ".pdf") {
-			continue
-		}
+func importPaths(c *core, paths []string) ImportResult {
+	return importFiles(paths, func(path string) (library.Paper, error) {
 		p, err := c.lib.Import(path)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s：%v", filepath.Base(path), err))
+		if err == nil {
+			_ = PaperChanged.Broadcast(p)
+		}
+		return p, err
+	})
+}
+
+// importFiles adds each PDF of paths with add, noting what became of every
+// file.
+func importFiles(paths []string, add func(path string) (library.Paper, error)) ImportResult {
+	res := ImportResult{Imported: []library.Paper{}, Failed: []ImportFailure{}, Skipped: []string{}}
+	for _, path := range paths {
+		name := filepath.Base(path)
+		if !strings.EqualFold(filepath.Ext(path), ".pdf") {
+			res.Skipped = append(res.Skipped, name)
 			continue
 		}
-		_ = PaperChanged.Broadcast(p)
-		out = append(out, p)
+		p, err := add(path)
+		if err != nil {
+			res.Failed = append(res.Failed, ImportFailure{Name: name, Error: importError(err)})
+			continue
+		}
+		res.Imported = append(res.Imported, p)
 	}
-	if len(errs) > 0 {
-		return out, errors.New(strings.Join(errs, "；"))
+	return res
+}
+
+// importError words why a file could not be imported, without its path,
+// which the file's name already stands for.
+func importError(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "文件不存在"
+	case errors.Is(err, fs.ErrPermission):
+		return "没有读取权限"
 	}
-	return out, nil
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return err.Error()
 }
 
 // Delete asks, then removes a paper and its folder; its conversations
