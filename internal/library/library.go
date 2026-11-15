@@ -209,7 +209,9 @@ func clone(p *Paper) Paper {
 	return c
 }
 
-// List returns the papers, most recently opened or added first.
+// List returns the papers, most recently opened or added first, and of
+// papers as recent, by ID. The app's sidebar keeps the same order
+// (sortPapers in src/state.ts): change both together.
 func (l *Library) List() []Paper {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -223,7 +225,12 @@ func (l *Library) List() []Paper {
 		}
 		return p.AddedAt
 	}
-	sort.Slice(out, func(i, j int) bool { return recent(out[i]).After(recent(out[j])) })
+	sort.Slice(out, func(i, j int) bool {
+		if c := recent(out[i]).Compare(recent(out[j])); c != 0 {
+			return c > 0
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 

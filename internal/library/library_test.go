@@ -3,6 +3,7 @@ package library
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -35,5 +36,33 @@ func TestOpenForgetsMissingPDFs(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(l.Root(), p.ID, "paper.pdf")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestListOrder(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "library"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := func(d int) time.Time { return time.Date(2026, 11, d, 10, 0, 0, 0, time.UTC) }
+	l.papers = map[string]*Paper{
+		// Opened after the others were added: first.
+		"old": {ID: "old", AddedAt: day(1), OpenedAt: day(9)},
+		"new": {ID: "new", AddedAt: day(5)},
+		// Added as late as each other and never opened: by ID.
+		"b": {ID: "b", AddedAt: day(3)},
+		"a": {ID: "a", AddedAt: day(3)},
+		// Starred and translated, yet only the times count.
+		"starred": {ID: "starred", AddedAt: day(2), ModifiedAt: day(10), Starred: true},
+	}
+	var got []string
+	for range 20 {
+		got = got[:0]
+		for _, p := range l.List() {
+			got = append(got, p.ID)
+		}
+		if want := []string{"old", "new", "a", "b", "starred"}; !slices.Equal(got, want) {
+			t.Fatalf("List() = %v, want %v", got, want)
+		}
 	}
 }
