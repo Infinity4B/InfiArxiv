@@ -6,11 +6,12 @@ import { Discover } from "./discover";
 import { openLinksExternally } from "./extlinks";
 import { importReport, isFileDrag, isOutside } from "./importing";
 import { openLayer } from "./keys";
-import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
+import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { Reader, popupMenu } from "./reader";
 import { openSettings } from "./settings";
 import { busyPapers, isActive, languageNames, openPaperId, paperById, papers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
-import { clear, h, icon, iconButton, relTime, run, setText, shortAuthors, toast, usageText } from "./ui";
+import { clear, h, icon, iconButton, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
+import { quitSyncText } from "./toastflow";
 import { texNode, titleMatches } from "./texmeta";
 import "./style.css";
 
@@ -410,11 +411,17 @@ events.paperRemoved.on((id) => {
 // Each paper a sync changes comes as paperChanged or paperRemoved; once it
 // ends, the list is read again whole, so nothing is missed.
 let syncing = false;
-let quitToast = false;
+let quitToast: Toast | null = null;
 events.syncStatus.on((s) => {
-  if (s.quitting && s.running && !quitToast) {
-    quitToast = true;
-    toast("正在同步文库，完成后退出…", "info", 90000);
+  // Syncing before quitting shows how far it got, until the app quits;
+  // stopping it quits at once, keeping what was synced.
+  if (s.quitting && s.running) {
+    if (quitToast) quitToast.update(quitSyncText(s));
+    else
+      quitToast = toast(quitSyncText(s), "info", Infinity, {
+        label: "直接退出",
+        run: () => void run(() => SyncService.cancel()),
+      });
   }
   const finished = syncing && !s.running;
   syncing = s.running;

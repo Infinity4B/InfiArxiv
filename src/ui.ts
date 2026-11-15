@@ -1,6 +1,7 @@
 // Small DOM helpers shared by the views.
 
 import type { Totals } from "./mygo";
+import { Countdown, countText, type ToastKind, ToastStack, toastLife } from "./toastflow";
 
 type Child = Node | string | number | false | null | undefined | Child[];
 type Attrs = Record<string, unknown> & {
@@ -116,30 +117,172 @@ export function iconButton(name: string, title: string, onclick: (e: MouseEvent)
   return h("button.icon-btn", { title, "aria-label": title, onclick, class: cls }, icon(name));
 }
 
+/** ToastAction is a button on a toast; it runs, then the toast goes. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+/** Toast is what toast returns: calling it dismisses the toast sooner, and
+ * update changes its message, as for progress. */
+export interface Toast {
+  (): void;
+  update(message: string): void;
+}
+
+interface Shown {
+  el: HTMLElement;
+  text: HTMLElement;
+  count: HTMLElement;
+  clock: Countdown;
+  timer?: ReturnType<typeof setTimeout>;
+  hovered: boolean;
+  focused: boolean;
+  /** returnFocus had focus before it came into the toast. */
+  returnFocus?: HTMLElement;
+}
+
+const toastStack = new ToastStack();
+const shownToasts = new Map<number, Shown>();
 let toastHost: HTMLElement | null = null;
+const liveRegions: Partial<Record<"polite" | "assertive", HTMLElement>> = {};
+
+/** announce has a screen reader read message: errors at once, the rest
+ * when it is idle. */
+function announce(kind: ToastKind, message: string) {
+  const mode = kind === "error" ? "assertive" : "polite";
+  const region = (liveRegions[mode] ??= document.body.appendChild(
+    h("div.sr-only", { "aria-live": mode, "aria-atomic": "true" }),
+  ));
+  // Emptied first, so a message repeated is read again.
+  region.textContent = "";
+  setTimeout(() => (region.textContent = message), 50);
+}
+
+/** scheduleToast counts the toast down from what is left, unless the
+ * pointer or focus is on it. */
+function scheduleToast(id: number, s: Shown) {
+  clearTimeout(s.timer);
+  if (s.hovered || s.focused) {
+    s.clock.pause(performance.now());
+    return;
+  }
+  const left = s.clock.start(performance.now());
+  if (Number.isFinite(left)) s.timer = setTimeout(() => leaveToast(id), left);
+}
+
+/** leaveToast takes the toast away, however many it stands for. */
+function leaveToast(id: number) {
+  const s = shownToasts.get(id);
+  if (!s) return;
+  shownToasts.delete(id);
+  toastStack.remove(id);
+  clearTimeout(s.timer);
+  if (s.el.contains(document.activeElement) && s.returnFocus?.isConnected) s.returnFocus.focus();
+  s.el.classList.add("leaving");
+  setTimeout(() => s.el.remove(), 300);
+}
 
 /** toast shows a message at the bottom of the window for ms milliseconds,
- * with a button for action, if given, that runs it and dismisses the toast;
- * the function it returns dismisses it sooner. */
-export function toast(
-  message: string,
-  kind: "info" | "error" | "success" = "info",
-  ms = 3200,
-  action?: { label: string; run: () => void },
-): () => void {
+ * Infinity for until closed; errors stay until closed whatever ms says.
+ * Each has a close button, waits while the pointer or focus is on it, and
+ * an error's text can be copied. action, if given, is a button that runs
+ * it and dismisses the toast. A message already showing is counted (×N)
+ * instead of shown twice, and at most MAX_TOASTS show. The function it
+ * returns dismisses it sooner. */
+export function toast(message: string, kind: ToastKind = "info", ms = 3200, action?: ToastAction): Toast {
   toastHost ??= document.body.appendChild(h("div.toasts"));
-  const el = h("div.toast", { class: kind }, message);
-  if (action) {
-    el.classList.add("with-action");
-    el.appendChild(h("button.toast-action", { onclick: () => (action.run(), clearTimeout(timer), dismiss()) }, action.label));
+  const host = toastHost;
+  const life = toastLife(kind, ms);
+  const { entry, folded, evicted } = toastStack.add(kind, message, !action);
+  for (const e of evicted) leaveToast(e.id);
+  const id = entry.id;
+  let s = shownToasts.get(id);
+  if (folded && s) {
+    // Counted where it is: moving it would lose the pointer or focus on it.
+    s.count.textContent = countText(entry.count);
+    // The repeat gets the longer of what is left and its own time.
+    s.clock.reset(Math.max(s.clock.remaining(performance.now()), life), performance.now());
+  } else {
+    const text = h("span.toast-text", message);
+    const count = h("span.toast-count", "");
+    const el = h(
+      "div.toast",
+      {
+        class: kind,
+        onmouseenter: () => ((cur.hovered = true), scheduleToast(id, cur)),
+        onmouseleave: () => ((cur.hovered = false), scheduleToast(id, cur)),
+        onfocusin: (e: FocusEvent) => {
+          if (!cur.focused && e.relatedTarget instanceof HTMLElement && !el.contains(e.relatedTarget)) {
+            cur.returnFocus = e.relatedTarget;
+          }
+          cur.focused = true;
+          scheduleToast(id, cur);
+        },
+        onfocusout: (e: FocusEvent) => {
+          if (e.relatedTarget instanceof Node && el.contains(e.relatedTarget)) return;
+          cur.focused = false;
+          scheduleToast(id, cur);
+        },
+        onkeydown: (e: KeyboardEvent) => {
+          if (e.key !== "Escape" || isIME(e)) return;
+          // Esc in a toast closes it, and nothing under it.
+          e.preventDefault();
+          e.stopPropagation();
+          leaveToast(id);
+        },
+      },
+      text,
+      count,
+      action &&
+        h(
+          "button.toast-action",
+          {
+            onclick: () => {
+              action.run();
+              leaveToast(id);
+            },
+          },
+          action.label,
+        ),
+      kind === "error" &&
+        iconButton("copy", "复制", (e) => {
+          const btn = e.currentTarget as HTMLButtonElement;
+          void navigator.clipboard.writeText(text.textContent ?? "").then(
+            () => {
+              btn.replaceChildren(icon("check"));
+              btn.title = "已复制";
+              setTimeout(() => (btn.replaceChildren(icon("copy")), (btn.title = "复制")), 1500);
+            },
+            () => (btn.title = "复制失败"),
+          );
+        }, "toast-btn"),
+      iconButton("x", "关闭", () => leaveToast(id), "toast-btn"),
+    );
+    const cur: Shown = { el, text, count, clock: new Countdown(life), hovered: false, focused: false };
+    s = cur;
+    shownToasts.set(id, cur);
+    host.appendChild(el);
   }
-  toastHost.appendChild(el);
-  const dismiss = () => {
-    el.classList.add("leaving");
-    setTimeout(() => el.remove(), 300);
+  scheduleToast(id, s);
+  announce(kind, message);
+  let done = false;
+  const dismiss = (() => {
+    if (done) return;
+    done = true;
+    if (toastStack.release(id)) return leaveToast(id);
+    const cur = shownToasts.get(id);
+    const left = toastStack.entries.find((e) => e.id === id);
+    if (cur && left) cur.count.textContent = countText(left.count);
+  }) as Toast;
+  dismiss.update = (m: string) => {
+    const cur = shownToasts.get(id);
+    const e = toastStack.entries.find((x) => x.id === id);
+    if (!cur || !e || done) return;
+    e.message = m;
+    setText(cur.text, "textContent", m);
   };
-  const timer = setTimeout(dismiss, ms);
-  return () => (clearTimeout(timer), dismiss());
+  return dismiss;
 }
 
 export function errorMessage(err: unknown): string {
