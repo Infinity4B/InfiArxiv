@@ -1,10 +1,10 @@
 // The assistant panel: questions about selected passages, with their
 // threads.
 import { Channel } from "mygo-runtime";
-import { Generation, excerpt, failedQuestion, quickActions, shownText, upsertThread, type Question, type QuickAction } from "./askflow";
+import { Generation, excerpt, failedQuestion, placeholder, quickActions, shownText, upsertThread, type Question, type QuickAction } from "./askflow";
 import { renderMarkdown } from "./markdown";
 import { openModelMenu, type ModelChoice } from "./modelpick";
-import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread } from "./mygo";
+import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread, type Turn } from "./mygo";
 import { settings } from "./state";
 import { texNode } from "./texmeta";
 import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, toast, usageText } from "./ui";
@@ -44,13 +44,18 @@ export class AssistantPanel {
   private unfolded: string | null = null;
   /** Called to show the panel when a question about a selection begins. */
   onShow: (() => void) | null = null;
+  /** Called to show page of paper paperId in the reader, from a
+   * conversation's selection card. */
+  onJump: ((paperId: string, page: number) => void) | null = null;
+  /** Called with how many deleted papers have conversations, as that
+   * becomes known. */
+  onOrphans: ((count: number) => void) | null = null;
 
   constructor() {
     this.body = h("div.ask-body");
     this.quote = h("div.ask-quote");
     this.input = h("textarea.ask-input", {
       rows: 2,
-      placeholder: "就划选的内容提问，或直接问关于这篇论文的问题… (Enter 发送，Shift+Enter 换行)",
       onkeydown: (e: KeyboardEvent) => {
         if (e.key === "Enter" && !e.shiftKey && !isIME(e)) {
           e.preventDefault();
@@ -179,7 +184,22 @@ export class AssistantPanel {
   private async loadOrphans() {
     const list = await AssistantService.orphans().catch(() => []);
     if (this.paperId && !this.orphan) return;
+    this.setOrphans(list);
+  }
+
+  private setOrphans(list: Conversation[]) {
     this.orphans = list;
+    this.onOrphans?.(list.length);
+    this.render();
+  }
+
+  /** showOrphans shows the panel, listing the conversations of deleted
+   * papers; it does nothing while a paper of the library is open. */
+  showOrphans() {
+    if (this.paperId && !this.orphan) return;
+    this.onShow?.();
+    if (this.orphan) return void this.closeOrphan();
+    this.showList = true;
     this.render();
   }
 
@@ -439,6 +459,12 @@ export class AssistantPanel {
   private renderBody() {
     this.renderQuote();
     this.renderMeta();
+    this.input.placeholder = placeholder({
+      paper: !!this.paperId,
+      deleted: !!this.orphan,
+      thread: !!this.current,
+      selection: !!this.draft?.selection.text,
+    });
     if (!this.paperId) {
       if (this.showList) return this.renderOrphans();
       clear(
@@ -510,24 +536,30 @@ export class AssistantPanel {
                         : null,
                     )
                   : null,
-                turn.model || usageText(turn.usage)
-                  ? h("div.msg-usage", [turn.model, usageText(turn.usage)].filter(Boolean).join(" · "))
-                  : null,
-                turn.content
-                  ? h(
-                      "div.msg-tools",
-                      iconButton("copy", "复制", () => {
-                        void navigator.clipboard.writeText(turn.content);
-                        toast("已复制");
-                      }),
-                    )
-                  : null,
+                this.answerFoot(turn),
               ),
         ),
         live?.el,
       ),
     );
     this.scrollToEnd();
+  }
+
+  /** answerFoot is the line under an answer: its model and usage, with
+   * its copy button at the end of the same line. */
+  private answerFoot(turn: Turn) {
+    const usage = [turn.model, usageText(turn.usage)].filter(Boolean).join(" · ");
+    if (!usage && !turn.content) return null;
+    return h(
+      "div.msg-foot",
+      h("span.msg-usage", usage),
+      turn.content
+        ? iconButton("copy", "复制", () => {
+            void navigator.clipboard.writeText(turn.content);
+            toast("已复制");
+          })
+        : null,
+    );
   }
 
   private renderQuote() {
@@ -566,8 +598,7 @@ export class AssistantPanel {
               iconButton("trash", "删除这些对话", async (e) => {
                 e.stopPropagation();
                 if (!(await run(() => AssistantService.deleteConversations(c.paperId)))) return;
-                this.orphans = this.orphans.filter((x) => x.paperId !== c.paperId);
-                this.render();
+                this.setOrphans(this.orphans.filter((x) => x.paperId !== c.paperId));
               }),
             ),
           ),
@@ -605,7 +636,15 @@ export class AssistantPanel {
   /** selectionCard shows the selection a thread is about: the start of a
    * long one, which unfolds to show all of it. */
   private selectionCard(sel: Selection) {
-    const meta = h("div.sel-meta", `第 ${sel.page} 页 · ${sel.view === "translated" ? "译文" : "原文"}`);
+    const place = `第 ${sel.page} 页 · ${sel.view === "translated" ? "译文" : "原文"}`;
+    // A deleted paper is not in the reader to go back to.
+    const paperId = this.paperId;
+    const onJump = this.onJump;
+    const jump = paperId && onJump && !this.orphan ? () => onJump(paperId, sel.page) : null;
+    const meta = h(
+      "div.sel-meta",
+      jump ? h("button.link.sel-page", { type: "button", title: `在阅读器中跳到第 ${sel.page} 页`, onclick: jump }, place) : place,
+    );
     const start = excerpt(sel.text);
     if (start === null) return h("div.sel-card", meta, h("div.sel-text", sel.text));
     const text = h("div.sel-text#ask-sel-text");

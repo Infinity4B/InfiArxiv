@@ -19,6 +19,10 @@ export class Discover {
   private seq = 0;
   private progress = new Map<string, HTMLElement>();
   private picker = new CategoryPicker();
+  /** Leads to the conversations of deleted papers, while there are any. */
+  private orphans: HTMLButtonElement;
+  /** Called to show the conversations of deleted papers. */
+  onOrphans: (() => void) | null = null;
 
   constructor() {
     this.input = h("input.search-input", {
@@ -36,11 +40,12 @@ export class Discover {
     this.chips = h("div.chips");
     this.results = h("div.results");
     this.status = h("div.results-status");
+    this.orphans = h("button.link.orphans-link", { type: "button", hidden: true, onclick: () => this.onOrphans?.() });
     this.el = h(
       "section.discover",
       h(
         "div.discover-inner",
-        h("h1", "发现论文"),
+        h("div.discover-head", h("h1", "发现论文"), this.orphans),
         h("div.search-row", h("div.search-box", icon("search"), this.input), this.sort, this.picker.el, h("button.primary", { onclick: () => this.search(this.input.value) }, "搜索")),
         this.chips,
         this.results,
@@ -54,6 +59,12 @@ export class Discover {
     });
     this.results.parentElement?.parentElement?.addEventListener("scroll", () => this.maybeMore());
     this.renderWelcome();
+  }
+
+  /** setOrphans says how many deleted papers have conversations. */
+  setOrphans(n: number) {
+    this.orphans.hidden = n === 0;
+    clear(this.orphans, icon("message", 14), `已删除论文的对话（${n} 篇）`);
   }
 
   focus() {

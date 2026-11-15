@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Generation, excerpt, failedQuestion, quickActions, shownText, upsertThread, type Outcome } from "./askflow";
+import { Generation, excerpt, failedQuestion, placeholder, quickActions, shownText, textWidth, upsertThread, type InputState, type Outcome } from "./askflow";
 import type { Thread, Turn } from "./mygo";
 
 const at = "2026-11-15T00:00:00Z";
@@ -155,5 +155,37 @@ describe("Generation", () => {
     });
     await expect(g.stop()).resolves.toBe(true);
     await expect(done).rejects.toThrow("boom");
+  });
+});
+
+describe("placeholder", () => {
+  const base: InputState = { paper: true, deleted: false, thread: false, selection: false };
+  const what = (s: Partial<InputState>) => placeholder({ ...base, ...s }).split("\n")[0];
+
+  it("says what a question asks about", () => {
+    expect(what({ paper: false })).toBe("打开一篇论文后提问");
+    expect(what({})).toBe("问关于这篇论文的问题…");
+    expect(what({ selection: true })).toBe("就划选的内容提问…");
+    expect(what({ thread: true, selection: true })).toBe("继续追问…");
+    expect(what({ deleted: true })).toBe("只能继续已有的对话");
+    expect(what({ deleted: true, thread: true })).toBe("继续追问…");
+  });
+
+  it("names the keys on a line of their own", () => {
+    expect(placeholder(base).split("\n")).toEqual(["问关于这篇论文的问题…", "Enter 发送，⇧Enter 换行"]);
+  });
+
+  it("fits each line in the input of the narrowest panel", () => {
+    // The input of a 300px panel holds about 30 Latin letters a line.
+    const states: Partial<InputState>[] = [{ paper: false }, {}, { selection: true }, { thread: true }, { deleted: true }];
+    for (const s of states) for (const line of placeholder({ ...base, ...s }).split("\n")) expect(textWidth(line)).toBeLessThanOrEqual(26);
+  });
+});
+
+describe("textWidth", () => {
+  it("counts CJK characters and full-width punctuation as two", () => {
+    expect(textWidth("ab")).toBe(2);
+    expect(textWidth("论文")).toBe(4);
+    expect(textWidth("a，b")).toBe(4);
   });
 });

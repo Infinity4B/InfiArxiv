@@ -72,6 +72,18 @@ export function failedQuestion(turns: Turn[]): Turn | null {
 const lineWidth = 40;
 const wide = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303f\uff00-\uffef]/u;
 
+/** width is about how much of a line of the panel c takes, in Latin
+ * letters. */
+function width(c: string): number {
+  return wide.test(c) ? 2 : 1;
+}
+
+/** textWidth is about how much of a line of the panel s takes, in Latin
+ * letters. */
+export function textWidth(s: string): number {
+  return Array.from(s).reduce((n, c) => n + width(c), 0);
+}
+
 /**
  * excerpt is the start of a long selection, which its card shows folded:
  * about lines lines of the narrowest panel, a line break taking a line. It
@@ -82,10 +94,40 @@ export function excerpt(text: string, lines = 6): string | null {
   let used = 0;
   for (let i = 0; i < chars.length; i++) {
     const c = chars[i]!;
-    used += c === "\n" ? lineWidth : wide.test(c) ? 2 : 1;
+    used += c === "\n" ? lineWidth : width(c);
     if (used > lines * lineWidth) return chars.slice(0, i).join("").trimEnd() + "…";
   }
   return null;
+}
+
+/** What the panel shows, for the input's placeholder. */
+export interface InputState {
+  /** A paper's conversations are open, of the library or a deleted one. */
+  paper: boolean;
+  /** The paper was deleted: its conversations go on, but none start. */
+  deleted: boolean;
+  /** A conversation is open. */
+  thread: boolean;
+  /** A question about a selection is being written. */
+  selection: boolean;
+}
+
+/**
+ * placeholder is what the empty input says: what a question there asks
+ * about, then on a line of its own the keys that send it. Each line fits
+ * the narrowest panel.
+ */
+export function placeholder(s: InputState): string {
+  const what = !s.paper
+    ? "打开一篇论文后提问"
+    : s.thread
+      ? "继续追问…"
+      : s.deleted
+        ? "只能继续已有的对话"
+        : s.selection
+          ? "就划选的内容提问…"
+          : "问关于这篇论文的问题…";
+  return `${what}\nEnter 发送，⇧Enter 换行`;
 }
 
 /** upsertThread puts t first in threads, in place of its older copy. */

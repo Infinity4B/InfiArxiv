@@ -176,7 +176,10 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 /* ------------------------------------------------------------- discover */
 .discover { flex: 1; overflow-y: auto; }
 .discover-inner { max-width: 880px; margin: 0 auto; padding: 36px 32px 60px; }
-.discover h1 { font-size: 24px; margin-bottom: 18px; letter-spacing: -0.01em; }
+.discover-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.discover h1 { font-size: 24px; letter-spacing: -0.01em; }
+button.orphans-link { gap: 4px; font-size: 12.5px; color: var(--muted); }
+button.orphans-link:hover { color: var(--text); }
 .search-row { display: flex; gap: 8px; }
 .search-box {
   flex: 1; display: flex; align-items: center; gap: 8px; padding: 0 12px;
@@ -285,6 +288,8 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
   padding: 8px 10px; margin-bottom: 14px;
 }
 .sel-meta { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+/* The page goes back to the selection in the reader. */
+.sel-meta button.sel-page { padding: 0; }
 /* A long selection shows its start, and unfolds to show all of it in the
    conversation's own scrolling. */
 .sel-text { font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -301,10 +306,12 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .msg-error > span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .msg-error .retry { flex-shrink: 0; margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: 12px; }
 .draft-error { text-align: left; max-width: 100%; }
-.msg-usage { font-size: 11.5px; color: var(--muted); margin-top: 6px; font-variant-numeric: tabular-nums; }
-.msg-tools { display: flex; opacity: 0; transition: opacity 0.15s; }
-.msg.assistant:hover .msg-tools { opacity: 1; }
-.msg-tools .icon-btn { width: 24px; height: 24px; }
+/* The model and usage, with the copy button at the end of their line; the
+   button shows on hover or focus, and takes no line of its own. */
+.msg-foot { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-height: 18px; }
+.msg-usage { flex: 1; min-width: 0; font-size: 11.5px; line-height: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.msg-foot .icon-btn { flex: none; width: 22px; height: 22px; margin: -2px 0; opacity: 0; transition: opacity 0.15s; }
+.msg.assistant:hover .msg-foot .icon-btn, .msg-foot .icon-btn:focus-visible { opacity: 1; }
 .cursor { display: inline-block; width: 7px; height: 14px; background: var(--accent); vertical-align: text-bottom; animation: blink 1s steps(2) infinite; margin-left: 2px; }
 @keyframes blink { 50% { opacity: 0; } }
 
