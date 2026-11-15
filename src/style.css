@@ -188,8 +188,19 @@ button.orphans-link:hover { color: var(--text); }
 .search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .search-input { flex: 1; border: 0 !important; box-shadow: none !important; height: 38px; padding: 0; background: transparent; color: var(--text); }
 .search-row .sort, .search-row button { height: 40px; }
+.search-row .search-box .hint-toggle {
+  flex: none; width: 20px; height: 20px; padding: 0; justify-content: center; border-radius: 50%;
+  font-size: 12px; font-weight: 600; color: var(--muted); background: transparent;
+}
+.search-row .search-box .hint-toggle.active { color: var(--accent); border-color: var(--accent); }
+.search-hint { margin-top: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.search-hint dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; align-items: baseline; }
+.search-hint dt button.link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.search-hint dd { margin: 0; color: var(--muted); font-size: 12px; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 14px 0 22px; }
-.results { display: flex; flex-direction: column; gap: 12px; }
+.results { display: flex; flex-direction: column; gap: 12px; transition: opacity 0.15s; }
+/* The previous search's results, while the new one runs. */
+.results.stale { opacity: 0.45; pointer-events: none; }
 .results-status { padding: 18px 0; text-align: center; color: var(--muted); display: flex; justify-content: center; gap: 8px; align-items: center; }
 .welcome { text-align: center; padding: 70px 20px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .welcome h3 { color: var(--text); font-size: 16px; }
@@ -466,6 +477,9 @@ button.orphans-link:hover { color: var(--text); }
 }
 .toast.error { background: var(--danger); color: #fff; }
 .toast.success { background: light-dark(#166534, #22c55e); color: #fff; }
+.toast.with-action { display: flex; align-items: center; gap: 12px; }
+.toast-action { height: 24px; padding: 0 10px; border-color: currentColor; background: transparent; color: inherit; font-weight: 500; }
+.toast-action:hover:not(:disabled) { background: rgb(255 255 255 / 0.15); }
 .toast.leaving { opacity: 0; transform: translateY(6px); }
 
 /* -------------------------------------------------------------- resizer */
