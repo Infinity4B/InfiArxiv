@@ -20,6 +20,9 @@ type Mode = "original" | "translated" | "split" | "hover";
 export class Reader {
   readonly el: HTMLElement;
   private toolbar: HTMLElement;
+  /** The bar under the toolbar telling the translation is of an older
+   * paragraph detection; it can be dismissed for each paper. */
+  private notice: HTMLElement;
   private stage: HTMLElement;
   private left = new PdfView();
   private right = new PdfView();
@@ -44,6 +47,15 @@ export class Reader {
   private parked = new Map<PdfView, { doc: PdfView["document"]; state: ViewState }>();
   private pageLabel = h("span.page-label", "–");
   private scaleLabel = h("span.scale-label", "100%");
+  /** The zoom controls, which a narrow toolbar leaves to the "更多" menu. */
+  private zoomGroup = h(
+    "div.zoom",
+    iconButton("minus", "缩小 (⌘-)", () => this.zoom(1 / 1.15)),
+    this.scaleLabel,
+    iconButton("plus", "放大 (⌘+)", () => this.zoom(1.15)),
+    iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
+    this.pageLabel,
+  );
   private openSettings: () => void;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** Saves the page the reader waits to save, at once. */
@@ -64,13 +76,16 @@ export class Reader {
   /** The toolbar's pill of the paper's active task, which its progress
    * updates in place; null when the toolbar has none. */
   private pill: { id: string; update: (t: Task) => void } | null = null;
+  /** How far the toolbar is folded to fit its width (see fitToolbar). */
+  private folded = 0;
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
     this.toolbar = h("div.reader-toolbar");
+    this.notice = h("div.reader-notice", { hidden: true });
     this.stage = h("div.reader-stage");
     this.popover = h("div.sel-popover", { hidden: true });
-    this.el = h("section.reader", this.toolbar, this.stage, this.popover);
+    this.el = h("section.reader", this.toolbar, this.notice, this.stage, this.popover);
 
     for (const [view, overlay] of [[this.left, this.ovLeft], [this.right, this.ovRight]] as const) {
       view.onPage = (page, total) => {
@@ -152,6 +167,8 @@ export class Reader {
     document.addEventListener("keyup", onPeekKey);
     window.addEventListener("blur", () => peek(false));
     document.addEventListener("visibilitychange", () => document.hidden && peek(false));
+    // The toolbar folds as the reader narrows, and unfolds as it widens.
+    new ResizeObserver(() => this.fitToolbar()).observe(this.toolbar);
     tasks.on(() => this.tasksChanged());
     makingPDF.on(() => this.renderToolbar());
   }
@@ -406,33 +423,53 @@ export class Reader {
   private renderToolbar() {
     const p = this.paper;
     this.pill = null;
+    this.renderNotice();
+    if (!this.away) document.title = p ? texPlain(p.title) || APP_TITLE : APP_TITLE;
     if (!p) return clear(this.toolbar);
     const tr = this.translation(p);
     const task = this.activeTask();
-    const seg = (m: Mode, label: string, ic: string, enabled = true, title = "") =>
-      h("button.seg", { class: this.mode === m ? "active" : "", disabled: !enabled, title, onclick: () => this.setMode(m) }, icon(ic, 14), label);
+    const seg = (m: Mode, label: string, ic: string, enabled = true, hint = "") =>
+      h(
+        "button.seg",
+        { class: this.mode === m ? "active" : "", disabled: !enabled, title: hint ? `${label}：${hint}` : label, "aria-label": label, onclick: () => this.setMode(m) },
+        icon(ic, 14),
+        h("span.tb-label", label),
+      );
     const target = settings.value?.translation.targetLanguage ?? "zh-Hans";
+    const targetName = languageNames[target] ?? target;
 
-    let translateArea: HTMLElement;
+    // A narrow toolbar hides the labels (.tb-label) and the usage
+    // (.tb-extra), see fitToolbar; the buttons keep their icon and tooltip.
+    let translateArea: HTMLElement | null;
     if (task) {
       translateArea = this.taskPill(task);
     } else if (!tr) {
-      translateArea = h("button.primary", { onclick: () => void this.translate() }, icon("languages", 15), `翻译为${languageNames[target] ?? target}`);
-    } else if (tr.partial) {
-      translateArea = this.outdated
-        ? this.outdatedArea()
-        : h("button", { onclick: () => void this.translate(false, true) }, icon("refresh", 14), "继续翻译");
-    } else {
       translateArea = h(
-        "div.row-tight",
-        this.outdated ? this.outdatedArea() : null,
-        usageText(tr.usage, true) ? h("span.muted.small.usage-chip", { title: `翻译用量：${usageText(tr.usage)}` }, usageText(tr.usage, true)) : null,
-        tr.review ? h("span.muted.small", { title: tr.message }, "⚠ 部分段落未翻译") : null,
-        tr.review ? h("button", { title: `${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), "补译") : null,
-        makingPDF.value.has(p.id) && missing(tr)
-          ? h("span.muted.small.row-tight", { title: "译文 PDF 会保存在文库文件夹中这篇论文的目录里" }, h("span.spinner"), "正在生成译文 PDF")
+        "button.primary",
+        { title: `翻译为${targetName}`, onclick: () => void this.translate() },
+        icon("languages", 15),
+        h("span.tb-label", `翻译为${targetName}`),
+        h("span.tb-short", "翻译"),
+      );
+    } else if (tr.partial) {
+      // A translation of older paragraphs cannot go on: the notice offers to
+      // translate again, as the "更多" menu does once it is dismissed.
+      translateArea = this.outdated
+        ? null
+        : h("button", { title: "继续翻译", onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "继续翻译"));
+    } else {
+      const usage = usageText(tr.usage, true);
+      translateArea = h(
+        "div.row-tight.tb-actions",
+        usage ? h("span.muted.small.usage-chip.tb-extra", { title: `翻译用量：${usageText(tr.usage)}` }, usage) : null,
+        tr.review ? h("span.muted.small.review-note", { title: tr.message }, "⚠", h("span.tb-label", " 部分段落未翻译")) : null,
+        tr.review
+          ? h("button", { title: `补译：${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "补译"))
           : null,
-        h("button", { title: "把译文 PDF 或对照版 PDF 另存到其他位置", onclick: (e: MouseEvent) => this.exportMenu(e) }, icon("download", 14), "另存为…"),
+        makingPDF.value.has(p.id) && missing(tr)
+          ? h("span.muted.small.row-tight.making-pdf", { title: "正在生成译文 PDF，生成后保存在文库文件夹中这篇论文的目录里" }, h("span.spinner"), h("span.tb-label", "正在生成译文 PDF"))
+          : null,
+        h("button", { title: "导出译文 PDF 或对照版 PDF", "aria-label": "导出 PDF", onclick: (e: MouseEvent) => this.exportMenu(e) }, icon("download", 14), h("span.tb-label", "导出 PDF")),
       );
     }
 
@@ -451,35 +488,74 @@ export class Reader {
         seg("split", "并排", "columns", !!tr),
         seg("hover", "悬浮", "pointer", !!tr, "鼠标停在段落上时显示译文，按下鼠标可划选原文"),
       ),
-      h(
-        "div.zoom",
-        iconButton("minus", "缩小 (⌘-)", () => this.zoom(1 / 1.15)),
-        this.scaleLabel,
-        iconButton("plus", "放大 (⌘+)", () => this.zoom(1.15)),
-        iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
-        this.pageLabel,
-      ),
+      this.zoomGroup,
       h("div.spacer"),
       translateArea,
       iconButton("more", "更多", (e) => this.moreMenu(e)),
     );
+    this.fitToolbar();
+  }
+
+  /** fitToolbar folds the toolbar as little as it can while all of it
+   * fits and the title, if cut short, keeps some room: each level of .fit1
+   * to .fit5 (style.css) gives up more, the buttons' labels first, then the
+   * usage, the modes' labels and the zoom controls, which the "更多" menu
+   * then offers. It runs as the toolbar is drawn or resized, not as a task
+   * goes on: the progress pill only shrinks. */
+  private fitToolbar() {
+    const tb = this.toolbar;
+    if (!tb.isConnected || !tb.clientWidth || !this.paper) return;
+    const title = tb.querySelector<HTMLElement>(".title-text");
+    const cramped = () =>
+      tb.scrollWidth > tb.clientWidth ||
+      (!!title && title.scrollWidth > title.clientWidth && title.clientWidth < TITLE_ROOM[this.folded]!);
+    this.setFit(0);
+    while (this.folded < FIT_LEVELS && cramped()) this.setFit(this.folded + 1);
+  }
+
+  private setFit(level: number) {
+    if (level === this.folded) return;
+    this.folded = level;
+    for (let i = 1; i <= FIT_LEVELS; i++) this.toolbar.classList.toggle(`fit${i}`, i <= level);
+  }
+
+  /** renderNotice shows, unless dismissed for the paper, that its
+   * translation was made from paragraphs an older detection found. */
+  private renderNotice() {
+    const p = this.paper;
+    const show = !!p && this.outdated && !layoutNoticeDismissed(p.id);
+    if (!show) {
+      if (!this.notice.hidden) (this.notice.hidden = true, clear(this.notice));
+      return;
+    }
+    const why = "段落识别已经改进（表格、跨页段落、粗体和段首引导句等），这份译文是按旧的段落划分翻译的，重新翻译后才能用上这些改进。";
+    clear(
+      this.notice,
+      icon("alert", 14),
+      h("span.reader-notice-text", { title: why }, h("b", "译文基于旧版段落识别。"), h("span.reader-notice-why", why)),
+      h("button", { onclick: () => void this.translate(true) }, icon("refresh", 14), "重新翻译"),
+      iconButton("x", "不再提示（仅这篇论文；“更多”菜单中仍可重新翻译）", () => {
+        dismissLayoutNotice(p.id);
+        this.renderNotice();
+      }),
+    );
+    this.notice.hidden = false;
   }
 
   private moreMenu(e: MouseEvent) {
     const p = this.paper!;
     const tr = this.translation(p);
-    const items: [string, string, () => void][] = [];
+    const items: MenuItem[] = [];
+    // A narrow toolbar leaves its zoom controls here.
+    if (getComputedStyle(this.zoomGroup).display === "none") {
+      items.push(["minus", `缩小 (⌘-)`, () => this.zoom(1 / 1.15)]);
+      items.push(["plus", `放大 (⌘+)`, () => this.zoom(1.15)]);
+      items.push(["fit", "适合宽度 (⌘0)", () => this.fit()]);
+      items.push(null);
+    }
     if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
     items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
-    if (tr) {
-      if (!tr.partial) {
-        items.push(["download", "译文 PDF 另存为…", () => void this.saveAs(false)]);
-        items.push(["download", "对照版 PDF 另存为…", () => void this.saveAs(true)]);
-      }
-      if (tr.file) items.push(["folder", "显示译文 PDF", () => void run(() => LibraryService.reveal(p.id, tr.file!))]);
-      if (tr.bilingual) items.push(["folder", "显示对照版 PDF", () => void run(() => LibraryService.reveal(p.id, tr.bilingual!))]);
-      items.push(["refresh", "重新翻译", () => void this.translate(true)]);
-    }
+    if (tr) items.push(["refresh", "重新翻译", () => void this.translate(true)]);
     items.push(["star", p.starred ? "取消星标" : "加星标", () => void this.setStarred(p, !p.starred)]);
     items.push(["trash", "从文献库删除", () => void run(() => LibraryService.delete(p.id))]);
     popupMenu(e.currentTarget as HTMLElement, items);
@@ -494,11 +570,20 @@ export class Reader {
     if (this.paper?.id === updated.id) this.paper = updated;
   }
 
+  /** exportMenu is the one place for the paper's PDFs: export the
+   * translated or bilingual PDF, or show the one kept with the paper. */
   private exportMenu(e: MouseEvent) {
-    popupMenu(e.currentTarget as HTMLElement, [
-      ["file", "译文 PDF（保留版式）…", () => void this.saveAs(false)],
-      ["book", "对照版 PDF（原文页、译文页交替）…", () => void this.saveAs(true)],
-    ]);
+    const p = this.paper;
+    const tr = this.translation();
+    if (!p || !tr) return;
+    const items: MenuItem[] = [
+      ["file", "导出译文 PDF（保留版式）…", () => void this.saveAs(false)],
+      ["book", "导出对照版 PDF（原文页、译文页交替）…", () => void this.saveAs(true)],
+    ];
+    if (tr.file || tr.bilingual) items.push(null);
+    if (tr.file) items.push(["folder", "在访达中显示译文 PDF", () => void run(() => LibraryService.reveal(p.id, tr.file!))]);
+    if (tr.bilingual) items.push(["folder", "在访达中显示对照版 PDF", () => void run(() => LibraryService.reveal(p.id, tr.bilingual!))]);
+    popupMenu(e.currentTarget as HTMLElement, items);
   }
 
   /** saveAs copies the translated or bilingual PDF kept with the paper to
@@ -519,7 +604,7 @@ export class Reader {
       await LibraryService.saveAs(p.id, file, `${p.arxivId ? p.arxivId + " " : ""}${texPlain(p.title)}（${suffix}）`);
     } catch (err) {
       note();
-      toast(`另存为失败：${errorMessage(err)}`, "error", 8000);
+      toast(`导出失败：${errorMessage(err)}`, "error", 8000);
     } finally {
       this.saving = false;
     }
@@ -547,17 +632,6 @@ export class Reader {
     }
     const t = await run(() => TranslatorService.start(p.id));
     if (t) toast("已加入翻译队列");
-  }
-
-  /** outdatedArea tells that the translation was made from paragraphs an
-   * older version found, and offers to translate the paper again. */
-  private outdatedArea(): HTMLElement {
-    const why = "段落识别已经改进（表格、跨页段落、粗体和段首引导句等），这份译文是按旧的段落划分翻译的。重新翻译后才能用上这些改进。";
-    return h(
-      "div.row-tight.outdated",
-      h("span.small.outdated-note", { title: why }, "⚠ 译文基于旧版段落识别"),
-      h("button", { title: why, onclick: () => void this.translate(true) }, icon("refresh", 14), "重新翻译"),
-    );
   }
 
   /** ensureLayout finds the paper's paragraphs, which are translated. */
@@ -683,6 +757,7 @@ export class Reader {
     if (this.away) return;
     this.away = true;
     this.hidePopover();
+    document.title = APP_TITLE;
     this.mount([]);
   }
 
@@ -718,6 +793,7 @@ export class Reader {
 
   async close() {
     this.reset();
+    this.renderToolbar();
     await Promise.all([this.left.close(), this.right.close()]);
   }
 }
@@ -731,6 +807,30 @@ async function copySelection(info: SelectionInfo) {
   } catch (err) {
     toast(`复制失败：${errorMessage(err)}`, "error", 6000);
   }
+}
+
+/** The levels the reader's toolbar folds by (fitToolbar). */
+const FIT_LEVELS = 5;
+/** The room a title cut short keeps at each level before the next. */
+const TITLE_ROOM = [200, 160, 140, 120, 96];
+
+/** The window's title when no paper is open. */
+const APP_TITLE = "InfiArxiv";
+
+/** The outdated-layout notice is dismissed for a paper until the paragraph
+ * detection changes again: the key keeps the version it was dismissed at. */
+const noticeKey = (id: string) => `layoutNoticeDismissed:${id}`;
+function layoutNoticeDismissed(id: string): boolean {
+  try {
+    return localStorage.getItem(noticeKey(id)) === String(LAYOUT_VERSION);
+  } catch {
+    return false;
+  }
+}
+function dismissLayoutNotice(id: string) {
+  try {
+    localStorage.setItem(noticeKey(id), String(LAYOUT_VERSION));
+  } catch {}
 }
 
 /** selectionContext is what the assistant is asked about a selection. */

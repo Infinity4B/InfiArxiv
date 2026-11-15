@@ -111,7 +111,10 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 
 /* --------------------------------------------------------------- layout */
 .body { flex: 1; display: flex; min-height: 0; }
-.main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+/* The reader keeps room for its toolbar (see .reader-toolbar): with the
+   window at its narrowest and both side panels open, the assistant panel
+   gives up width instead, down to its own minimum. */
+.main { flex: 1; min-width: 340px; display: flex; flex-direction: column; background: var(--bg); }
 
 .sidebar {
   width: 264px; flex: none; display: flex; flex-direction: column;
@@ -238,12 +241,41 @@ button.orphans-link:hover { color: var(--text); }
 .card-actions { display: flex; gap: 8px; margin-top: 12px; }
 
 /* --------------------------------------------------------------- reader */
-.reader { flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; }
+.reader { container: reader / inline-size; flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; }
+/* As the reader narrows, fitToolbar (reader.ts) folds the toolbar by
+   levels, .fit1 to .fit5, as far as it must for all of it to fit with
+   room for the title: the labels of the buttons by the translation
+   (their icons and tooltips stay), the usage, the labels of the view modes,
+   and the zoom controls, which the "更多" menu then offers. */
 .reader-toolbar {
   height: 50px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 16px;
   border-bottom: 1px solid var(--border); background: var(--panel);
 }
-.reader-title { min-width: 0; flex: 0 1 340px; }
+.reader-toolbar > * { flex: none; }
+.reader-title { min-width: 0; flex: 0 1 auto; max-width: 340px; }
+.reader-toolbar > .spacer { flex: 1 1 0; min-width: 0; }
+.tb-short { display: none; }
+.task-pill {
+  flex: 0 1 auto; min-width: 64px; position: relative; overflow: hidden; display: flex; align-items: center; gap: 8px; height: 30px;
+  padding: 0 4px 0 12px; border-radius: 15px; background: var(--accent-soft); color: var(--accent); max-width: 360px;
+}
+.task-pill-bar { position: absolute; inset: 0 auto 0 0; background: light-dark(rgba(198,40,40,0.12), rgba(240,90,90,0.18)); transition: width 0.4s; }
+.task-pill > * { position: relative; }
+.task-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.task-pill .icon-btn { width: 24px; height: 24px; color: inherit; }
+.task-pill-usage { flex: none; font-size: 11.5px; opacity: 0.75; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.review-note { white-space: nowrap; cursor: default; }
+.making-pdf { white-space: nowrap; cursor: default; }
+.reader-notice {
+  flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 16px;
+  border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--warn) 9%, var(--panel));
+  font-size: 12px; line-height: 1.45;
+}
+.reader-notice > svg { flex: none; color: var(--warn); }
+.reader-notice-text { flex: 1; min-width: 0; color: var(--muted); }
+.reader-notice-text b { color: var(--text); font-weight: 600; }
+.reader-notice button { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
+.reader-notice .icon-btn { width: 26px; padding: 0; }
 .title-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .segmented { display: flex; background: var(--panel-2); border-radius: 7px; padding: 2px; flex: none; }
@@ -253,17 +285,27 @@ button.orphans-link:hover { color: var(--text); }
 .zoom { display: flex; align-items: center; gap: 0; flex: none; }
 .scale-label { width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
 .page-label { margin-left: 8px; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; min-width: 56px; }
-.task-pill {
-  position: relative; overflow: hidden; display: flex; align-items: center; gap: 8px; height: 30px;
-  padding: 0 4px 0 12px; border-radius: 15px; background: var(--accent-soft); color: var(--accent); max-width: 360px;
-}
-.task-pill-bar { position: absolute; inset: 0 auto 0 0; background: light-dark(rgba(198,40,40,0.12), rgba(240,90,90,0.18)); transition: width 0.4s; }
-.task-pill > * { position: relative; }
-.task-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.task-pill .icon-btn { width: 24px; height: 24px; color: inherit; }
-.task-pill-usage { flex: none; font-size: 11.5px; opacity: 0.75; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.outdated-note { color: var(--warn); white-space: nowrap; cursor: default; }
 .usage-chip { white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
+/* After the rules they override. */
+.fit1 .tb-actions .tb-label { display: none; }
+.fit1 .tb-actions button { padding: 0 8px; }
+.fit1 .task-pill { max-width: 260px; }
+.fit2 .tb-extra, .fit2 .task-pill-usage { display: none; }
+.reader-toolbar.fit3 { gap: 8px; }
+.fit3 .segmented .tb-label { display: none; }
+.fit3 .seg { padding: 0 7px; }
+.fit3 .task-pill { max-width: 200px; }
+.reader-toolbar.fit4 > .zoom { display: none; }
+.reader-toolbar.fit4 > button.primary .tb-label { display: none; }
+.reader-toolbar.fit4 > button.primary .tb-short { display: inline; }
+.fit4 .task-pill { max-width: 160px; }
+.reader-toolbar.fit5 { gap: 6px; padding: 0 6px 0 12px; }
+.fit5 .title-sub, .fit5 .review-note { display: none; }
+.fit5 .tb-actions { gap: 4px; }
+/* The notice keeps only its first sentence in a narrow reader. */
+@container reader (max-width: 600px) {
+  .reader-notice-why { display: none; }
+}
 
 .reader-stage { flex: 1; display: flex; min-height: 0; background: var(--stage); }
 .reader-stage.split .pdf-container + .pdf-container { border-left: 1px solid var(--border-strong); }
@@ -300,7 +342,7 @@ button.orphans-link:hover { color: var(--text); }
 
 /* ------------------------------------------------------------ assistant */
 .ask-panel {
-  width: 400px; flex: none; display: flex; flex-direction: column; min-height: 0;
+  width: 400px; flex: 0 1 auto; min-width: 300px; display: flex; flex-direction: column; min-height: 0;
   border-left: 1px solid var(--border); background: var(--panel);
 }
 .no-assistant .ask-panel { display: none; }

@@ -566,7 +566,7 @@ func (*LibraryService) SaveAs(ctx context.Context, id, file, name string) (bool,
 	}
 	dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      mygo.CallerWindow(ctx),
-		Title:       "另存为",
+		Title:       "导出 PDF",
 		DefaultPath: name,
 		ButtonLabel: "存储",
 		Filters:     []mygo.FileFilter{{Name: "PDF", Extensions: []string{"pdf"}}},
