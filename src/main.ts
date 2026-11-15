@@ -4,6 +4,7 @@ import { ensureAll, forget } from "./autopdf";
 import { CategoryList, dragPaper, emptyText, inView, libraryView, paperMenuItems } from "./categories";
 import { Discover } from "./discover";
 import { openLinksExternally } from "./extlinks";
+import { importReport, isFileDrag, isOutside } from "./importing";
 import { openLayer } from "./keys";
 import { LibraryService, SettingsService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { Reader, popupMenu } from "./reader";
@@ -118,7 +119,7 @@ function renderLibrary() {
   const active = new Set(tasks.value.filter(isActive).map((t) => t.paperId));
   clear(
     libraryList,
-    list.length === 0 ? h("div.lib-empty", papers.value.length ? (emptyText() ?? "没有匹配的论文") : "文献库为空。在“发现论文”中搜索，或把 PDF 拖进窗口。") : null,
+    list.length === 0 ? (papers.value.length ? h("div.lib-empty", emptyText() ?? "没有匹配的论文") : emptyLibrary()) : null,
     list.map((p) =>
       h(
         "div.lib-item",
@@ -147,6 +148,23 @@ function renderLibrary() {
   );
 }
 
+/** emptyLibrary is the empty library, with the ways to fill it. */
+function emptyLibrary(): HTMLElement {
+  return h(
+    "div.lib-empty.lib-welcome",
+    h("p", "文献库还是空的。"),
+    h("button.primary", { onclick: () => void importPDFs() }, icon("upload"), "导入 PDF…"),
+    h("button", { onclick: () => searchArxiv() }, icon("compass"), "搜索 arXiv"),
+    h("p.small", "也可以把 PDF 拖进窗口。"),
+  );
+}
+
+/** searchArxiv goes to the discover page, ready to search. */
+function searchArxiv() {
+  if (openPaperId.value === null) discover.focus();
+  else openPaperId.set(null);
+}
+
 function libraryMenu(anchor: HTMLElement, p: LibraryPaper) {
   popupMenu(anchor, [
     ["book", "打开", () => openPaperId.set(p.id)],
@@ -158,17 +176,48 @@ function libraryMenu(anchor: HTMLElement, p: LibraryPaper) {
   ]);
 }
 
+/** importPDFs imports the PDFs at paths, or those the user picks, and
+ * tells in one toast what came in, what failed and what was skipped. */
 async function importPDFs(paths?: string[]) {
-  const added = await run(() => (paths ? LibraryService.importPaths(paths) : LibraryService.import()));
-  if (!added?.length) return;
-  for (const p of added) upsertPaper(p);
-  toast(`已导入 ${added.length} 篇`, "success");
-  openPaperId.set(added[0]!.id);
+  const res = await run(() => (paths ? LibraryService.importPaths(paths) : LibraryService.import()));
+  if (!res) return;
+  for (const p of res.imported) upsertPaper(p);
+  const report = importReport(res);
+  if (report) toast(report.message, report.kind, report.ms);
+  if (res.imported.length) openPaperId.set(res.imported[0]!.id);
 }
 
+// Files dragged over the window show where they go; the Go side skips
+// those that are not PDFs and names them.
+const dropCue = h(
+  "div.drop-cue",
+  h("div.drop-cue-box", icon("upload", 28), h("strong", "松开以导入 PDF"), h("span", "其他类型的文件会被跳过")),
+);
+document.body.appendChild(dropCue);
+let dropCueTimer = 0;
+let pageDrag = false;
+const hideDropCue = () => {
+  clearTimeout(dropCueTimer);
+  document.body.classList.remove("file-dragging");
+};
+window.addEventListener("dragstart", () => (pageDrag = true), true);
+window.addEventListener("dragend", () => (pageDrag = false), true);
+window.addEventListener("dragover", (e) => {
+  if (pageDrag || !isFileDrag(e.dataTransfer?.types)) return;
+  document.body.classList.add("file-dragging");
+  // dragover comes every few dozen milliseconds while files are over the
+  // page; once it stops, as when the drag is cancelled, the cue goes.
+  clearTimeout(dropCueTimer);
+  dropCueTimer = window.setTimeout(hideDropCue, 350);
+});
+window.addEventListener("dragleave", (e) => {
+  if (isOutside(e.clientX, e.clientY, window.innerWidth, window.innerHeight)) hideDropCue();
+});
+window.addEventListener("drop", hideDropCue, true);
+
 onFileDrop(({ paths }) => {
-  const pdfs = paths.filter((p) => p.toLowerCase().endsWith(".pdf"));
-  if (pdfs.length) void importPDFs(pdfs);
+  hideDropCue();
+  if (paths.length) void importPDFs(paths);
 });
 
 // ------------------------------------------------------------------ tasks
