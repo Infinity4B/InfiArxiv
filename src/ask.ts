@@ -6,7 +6,7 @@ import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread } from "./mygo";
 import { settings } from "./state";
 import { texNode } from "./texmeta";
-import { clear, errorMessage, h, icon, iconButton, modal, relTime, run, toast, usageText } from "./ui";
+import { clear, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, toast, usageText } from "./ui";
 
 export interface QuickAction {
   label: string;
@@ -56,7 +56,7 @@ export class AssistantPanel {
       rows: 2,
       placeholder: "就划选的内容提问，或直接问关于这篇论文的问题… (Enter 发送，Shift+Enter 换行)",
       onkeydown: (e: KeyboardEvent) => {
-        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        if (e.key === "Enter" && !e.shiftKey && !isIME(e)) {
           e.preventDefault();
           void this.send();
         }

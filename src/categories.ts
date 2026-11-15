@@ -5,7 +5,7 @@ import { LibraryService, events, type LibraryPaper } from "./mygo";
 import { popupMenu } from "./reader";
 import { Signal, papers, upsertPaper } from "./state";
 import { texNode } from "./texmeta";
-import { clear, h, icon, modal, run, toast } from "./ui";
+import { clear, h, icon, isIME, modal, run, toast } from "./ui";
 
 /** The library's categories, in order. */
 export const categories = new Signal<string[]>([]);
@@ -214,7 +214,7 @@ function promptName(title: string, value: string, okLabel: string): Promise<stri
       else input.focus();
     };
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) submit();
+      if (e.key === "Enter" && !isIME(e)) submit();
     });
     const close = modal(
       title,
@@ -288,7 +288,7 @@ export function editTags(p: LibraryPaper) {
     input.focus();
   };
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing) add();
+    if (e.key === "Enter" && !isIME(e)) add();
   });
   const save = async () => {
     if (input.value.trim()) add();
