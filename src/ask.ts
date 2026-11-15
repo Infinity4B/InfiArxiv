@@ -1,26 +1,13 @@
 // The assistant panel: questions about selected passages, with their
 // threads.
 import { Channel } from "mygo-runtime";
-import { Generation, failedQuestion, upsertThread } from "./askflow";
+import { Generation, excerpt, failedQuestion, quickActions, shownText, upsertThread, type Question, type QuickAction } from "./askflow";
 import { renderMarkdown } from "./markdown";
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread } from "./mygo";
 import { settings } from "./state";
 import { texNode } from "./texmeta";
 import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, toast, usageText } from "./ui";
-
-export interface QuickAction {
-  label: string;
-  icon: string;
-  question: string;
-}
-
-export const quickActions: QuickAction[] = [
-  { label: "解释", icon: "sparkles", question: "请解释这段内容的含义，以及它在论文论证中的作用。" },
-  { label: "翻译", icon: "languages", question: "请把这段内容准确地翻译成中文，并对关键术语给出简要说明。" },
-  { label: "公式", icon: "book", question: "请逐一解释这段中出现的公式、变量和符号在本文中的具体含义。" },
-  { label: "总结", icon: "list", question: "用几句话概括这段内容的要点。" },
-];
 
 interface Draft {
   selection: Selection;
@@ -53,6 +40,8 @@ export class AssistantPanel {
   /** Page the reader shows, for questions without a selection. */
   currentPage = 1;
   currentView: "original" | "translated" = "original";
+  /** The selection whose card shows all of it, by its text. */
+  private unfolded: string | null = null;
   /** Called to show the panel when a question about a selection begins. */
   onShow: (() => void) | null = null;
 
@@ -240,8 +229,9 @@ export class AssistantPanel {
     this.input.focus();
   }
 
-  /** askAbout starts a thread on a selection, sending question if given. */
-  async askAbout(selection: Selection, question?: string) {
+  /** askAbout starts a thread on a selection, asking what action asks if
+   * given. */
+  async askAbout(selection: Selection, action?: QuickAction) {
     this.onShow?.();
     await this.leave();
     this.current = null;
@@ -249,7 +239,7 @@ export class AssistantPanel {
     this.draftError = null;
     this.showList = false;
     this.render();
-    if (question) void this.send(question);
+    if (action) this.quick(action);
     else this.input.focus();
   }
 
@@ -267,7 +257,7 @@ export class AssistantPanel {
   private async deleteThread(t: Thread) {
     const paperId = this.paperId;
     if (!paperId) return;
-    const q = t.turns[0]?.content ?? "";
+    const q = t.turns[0] ? shownText(t.turns[0]) : "";
     const ok = await confirmDialog("删除对话", `删除这个对话？删除后无法恢复。\n\n“${q.length > 80 ? q.slice(0, 80) + "…" : q}”`, "删除", true);
     if (!ok || this.paperId !== paperId) return;
     // Its answer would save it again once stopped: stop it first.
@@ -288,12 +278,13 @@ export class AssistantPanel {
     return { text: "", page: this.currentPage, view: this.currentView, before: "", after: "" };
   }
 
-  private request(question: string): Request {
+  private request(question: string, label?: string): Request {
     return {
       paperId: this.paperId ?? "",
       threadId: this.current?.id ?? "",
       selection: this.selectionForRequest(),
       question,
+      label,
       ...this.choice(),
     };
   }
@@ -324,23 +315,30 @@ export class AssistantPanel {
     void this.gen.stop();
   }
 
+  /** quick asks what a quick action asks about the selection. */
+  private quick(action: QuickAction) {
+    void this.send(action.ask(settings.value?.translation.targetLanguage || "zh-Hans"));
+  }
+
   /** retry asks the open thread's failed question again, in place of its
    * failed answer. */
   private retry() {
     const q = this.current && failedQuestion(this.current.turns);
-    if (q) void this.send(q, true);
+    if (q) void this.send({ question: q.content, label: q.label }, true);
   }
 
-  /** send asks text, or the question typed. retry asks it again in place of
+  /** send asks q, or the question typed. retry asks it again in place of
    * the open thread's failed answer to it. */
-  async send(text?: string, retry = false) {
-    const question = (text ?? this.input.value).trim();
+  async send(q?: Question, retry = false) {
+    const question = (q?.question ?? this.input.value).trim();
+    const label = q?.label?.trim() || undefined;
     if (!question || this.gen.active) return;
     if (!this.paperId) return toast("先打开一篇论文");
     // A deleted paper's text is gone: its threads can go on, but none start.
     if (this.orphan && !this.current) return toast("这篇论文已不在文献库中，只能继续已有的对话");
-    retry &&= !!this.current && failedQuestion(this.current.turns) === question;
-    const req: Request = { ...this.request(question), retry };
+    // A retry matches the question asked, not the label shown for it.
+    retry &&= !!this.current && failedQuestion(this.current.turns)?.content === question;
+    const req: Request = { ...this.request(question, label), retry };
     if (!retry) {
       this.input.value = "";
       this.autosize();
@@ -360,7 +358,7 @@ export class AssistantPanel {
     };
     // A retry shows the question once, with the new answer.
     const kept = retry ? thread.turns.slice(0, -2) : thread.turns;
-    thread.turns = [...kept, { role: "user", content: question, at: new Date().toISOString() }];
+    thread.turns = [...kept, { role: "user", content: question, label, at: new Date().toISOString() }];
     this.current = thread;
     this.draft = null;
     const live = { thread, text: "", el: null as HTMLElement | null };
@@ -399,7 +397,9 @@ export class AssistantPanel {
         this.current = null;
         this.draft = { selection: req.selection };
         this.draftError = errorMessage(o.error);
-        if (!this.input.value.trim()) this.input.value = question;
+        // A quick action's question is not the user's to edit: its button
+        // is there again.
+        if (!label && !this.input.value.trim()) this.input.value = question;
         this.autosize();
       }
       this.render();
@@ -467,7 +467,7 @@ export class AssistantPanel {
           this.draft
             ? h(
                 "div.quick-grid",
-                quickActions.map((a) => h("button.chip", { onclick: () => void this.send(a.question) }, icon(a.icon), a.label)),
+                quickActions.map((a) => h("button.chip", { onclick: () => this.quick(a) }, icon(a.icon), a.label)),
               )
             : this.threads.length
               ? h("button.link", { onclick: () => ((this.showList = true), this.render()) }, `查看 ${this.threads.length} 个历史对话`)
@@ -487,12 +487,12 @@ export class AssistantPanel {
     }
     clear(
       this.body,
-      t.selection.text ? selectionCard(t.selection) : null,
+      t.selection.text ? this.selectionCard(t.selection) : null,
       h(
         "div.msgs",
         t.turns.map((turn, i) =>
           turn.role === "user"
-            ? h("div.msg.user", turn.content)
+            ? h("div.msg.user", { title: turn.label ? turn.content : undefined }, shownText(turn))
             : h(
                 "div.msg.assistant",
                 (() => {
@@ -586,7 +586,7 @@ export class AssistantPanel {
           h(
             "div.thread-item",
             { onclick: () => void this.openThread(t) },
-            h("div.thread-q", t.turns[0]?.content ?? ""),
+            h("div.thread-q", t.turns[0] ? shownText(t.turns[0]) : ""),
             t.selection.text ? h("div.thread-sel", `“${t.selection.text.slice(0, 80)}”`) : null,
             h(
               "div.thread-meta",
@@ -601,12 +601,27 @@ export class AssistantPanel {
       ),
     );
   }
-}
 
-function selectionCard(sel: Selection) {
-  return h(
-    "div.sel-card",
-    h("div.sel-meta", `第 ${sel.page} 页 · ${sel.view === "translated" ? "译文" : "原文"}`),
-    h("div.sel-text", sel.text.length > 400 ? sel.text.slice(0, 400) + "…" : sel.text),
-  );
+  /** selectionCard shows the selection a thread is about: the start of a
+   * long one, which unfolds to show all of it. */
+  private selectionCard(sel: Selection) {
+    const meta = h("div.sel-meta", `第 ${sel.page} 页 · ${sel.view === "translated" ? "译文" : "原文"}`);
+    const start = excerpt(sel.text);
+    if (start === null) return h("div.sel-card", meta, h("div.sel-text", sel.text));
+    const text = h("div.sel-text#ask-sel-text");
+    const toggle: HTMLButtonElement = h("button.link.sel-toggle", {
+      type: "button",
+      "aria-controls": "ask-sel-text",
+      onclick: () => show(toggle.getAttribute("aria-expanded") !== "true"),
+    });
+    // In place, not by rendering again: the conversation stays where it is.
+    const show = (all: boolean) => {
+      this.unfolded = all ? sel.text : null;
+      text.textContent = all ? sel.text : start;
+      toggle.textContent = all ? "收起" : `展开全文（${Array.from(sel.text).length.toLocaleString()} 字）`;
+      toggle.setAttribute("aria-expanded", String(all));
+    };
+    show(this.unfolded === sel.text);
+    return h("div.sel-card", meta, text, toggle);
+  }
 }

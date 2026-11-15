@@ -1,6 +1,7 @@
 // The reader: a paper's original and translation, side by side if wanted,
 // with a toolbar for selected text.
-import { AssistantPanel, quickActions } from "./ask";
+import { AssistantPanel } from "./ask";
+import { quickActions } from "./askflow";
 import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
 import { LibraryService, TranslatorService, type LibraryPaper, type Task, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
@@ -594,7 +595,7 @@ export class Reader {
       const sel = selectionContext(info);
       items.push(["copy", "复制", () => void navigator.clipboard.writeText(info.text)]);
       items.push(null);
-      for (const a of quickActions) items.push([a.icon, a.label, () => this.assistant.askAbout(sel, a.question)]);
+      for (const a of quickActions) items.push([a.icon, a.label, () => this.assistant.askAbout(sel, a)]);
       items.push(["message", "提问…", () => this.assistant.askAbout(sel)]);
       items.push(null);
     }
@@ -614,7 +615,7 @@ export class Reader {
     clear(
       this.popover,
       quickActions.map((a) =>
-        h("button", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel, a.question)) }, icon(a.icon, 14), a.label),
+        h("button", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel, a)) }, icon(a.icon, 14), a.label),
       ),
       h("span.sep"),
       h("button.primary-lite", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel)) }, icon("message", 14), "提问…"),
