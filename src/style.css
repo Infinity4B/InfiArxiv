@@ -386,11 +386,20 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
   background: var(--panel-2); padding: 10px 12px; border-radius: 6px; margin: 0;
 }
 
-.settings { display: flex; min-height: 520px; }
+/* The pane scrolls on its own, so the nav stays put; its save bar sticks to
+   the bottom. 140px leaves room for the modal margin and its header. */
+.settings { display: flex; height: min(640px, calc(100vh - 140px)); }
 .settings-nav { width: 168px; flex: none; padding: 12px 8px; border-right: 1px solid var(--border); background: var(--panel-2); display: flex; flex-direction: column; gap: 2px; border-bottom-left-radius: 12px; }
 .settings-nav button { border: 0; background: transparent; justify-content: flex-start; gap: 8px; height: 32px; }
 .settings-nav button.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
-.settings-pane { flex: 1; padding: 18px 22px 22px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.settings-nav button.dirty::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; }
+.settings-pane { flex: 1; padding: 18px 22px 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; }
+/* No bottom padding but a zero-height last item (plus the gap): the sticky bar then sits flush with the bottom edge. */
+.settings-pane::after { content: ""; flex: none; height: 0; }
+.settings-pane .actions { position: sticky; bottom: 0; z-index: 1; margin-top: 0; padding: 10px 0 12px; background: var(--panel); }
+.settings-pane .unsaved { display: none; font-size: 12px; color: var(--muted); }
+.settings-pane.dirty .unsaved { display: inline; }
+.settings-pane [aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent); }
 .pane-intro { color: var(--muted); line-height: 1.6; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field-label { font-weight: 500; font-size: 12.5px; }

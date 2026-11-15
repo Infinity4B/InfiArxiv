@@ -1,6 +1,7 @@
 // The settings dialog: model services, translation, questions, where the
 // library folder is, and syncing it.
 import { ensureAll } from "./autopdf";
+import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate";
 import {
   LibraryService,
   SettingsService,
@@ -16,7 +17,7 @@ import {
   type TranslationSettings,
 } from "./mygo";
 import { openPaperId, papers, settings } from "./state";
-import { clear, errorMessage, h, icon, modal, relTime, run, toast } from "./ui";
+import { choose, clear, confirmDialog, errorMessage, h, icon, modal, relTime, run, toast } from "./ui";
 
 type Tab = "providers" | "translation" | "ask" | "library" | "sync";
 
@@ -32,6 +33,45 @@ async function reload() {
 function field(label: string, control: Node, hint?: string) {
   return h("label.field", h("span.field-label", label), control, hint ? h("span.field-hint", hint) : null);
 }
+
+type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+
+/** readControls reads a form's controls: checkboxes as booleans, the rest as typed. */
+function readControls(controls: Record<string, Control>): FormValues {
+  const out: FormValues = {};
+  for (const [k, c] of Object.entries(controls)) out[k] = c instanceof HTMLInputElement && c.type === "checkbox" ? c.checked : c.value;
+  return out;
+}
+
+/** invalid points out a value that can't be saved; it returns false, for
+ * the save that stops there. */
+function invalid(input: HTMLElement, label: string, error: string): false {
+  input.setAttribute("aria-invalid", "true");
+  input.focus();
+  toast(`“${label}”${error}`, "error", 6000);
+  return false;
+}
+
+/** integer reads a whole number between min and max from input, or points
+ * out that it isn't one and returns null. */
+function integer(input: HTMLInputElement, label: string, min: number, max: number): number | null {
+  const r = parseInteger(input.value, min, max);
+  if (r.ok) return r.value;
+  invalid(input, label, r.error);
+  return null;
+}
+
+/** unsavedNote is shown next to a pane's save button while it has changes. */
+const unsavedNote = () => h("span.unsaved", "有未保存的修改");
+
+/** A pane's form: whether it has unsaved changes, and saving them, which
+ * resolves false when they couldn't be saved. */
+type PaneForm = { dirty(): boolean; save(): Promise<boolean> };
+
+/** What a pane gets from the dialog: guard asks what to do with unsaved
+ * changes before they would be lost and resolves true to go ahead; changed
+ * updates the unsaved marks. */
+type PaneContext = { guard(): Promise<boolean>; changed(): void };
 
 export async function openSettings(tab: Tab = "providers") {
   const open = document.querySelector<HTMLElement>(".settings-nav");
@@ -50,27 +90,98 @@ export async function openSettings(tab: Tab = "providers") {
     ["library", "文库", "library"],
     ["sync", "同步", "cloud"],
   ];
+  let current: Tab = tab;
+  let form: PaneForm | null = null;
+  let renders = 0;
+  const changed = () => {
+    const dirty = form?.dirty() ?? false;
+    pane.classList.toggle("dirty", dirty);
+    for (const b of nav.children) b.classList.toggle("dirty", dirty && (b as HTMLElement).dataset.tab === current);
+  };
+  let asking: Promise<boolean> | null = null;
+  const ask = async (f: PaneForm): Promise<boolean> => {
+    const label = tabs.find(([t]) => t === current)?.[1] ?? "设置";
+    const c = await choose(
+      "有未保存的修改",
+      `“${label}”中的修改还没有保存。`,
+      [
+        { label: "取消", value: "cancel" },
+        { label: "不保存", value: "discard" },
+        { label: "保存", value: "save", kind: "primary" },
+      ],
+      "cancel",
+      "save",
+    );
+    if (c === "cancel") return false;
+    if (c === "discard") return true;
+    return f.save();
+  };
+  /** guard asks about unsaved changes, once even if asked again meanwhile. */
+  const guard = (): Promise<boolean> => {
+    if (asking) return Promise.resolve(false);
+    if (!form?.dirty()) return Promise.resolve(true);
+    asking = ask(form).finally(() => (asking = null));
+    return asking;
+  };
+  const ctx: PaneContext = { guard, changed };
   const show = (t: Tab) => {
+    current = t;
+    form = null;
+    const token = ++renders;
+    const use = (f: PaneForm | null | undefined) => {
+      if (token !== renders) return;
+      form = f ?? null;
+      changed();
+    };
     for (const b of nav.children) b.classList.toggle("active", (b as HTMLElement).dataset.tab === t);
     pane.dataset.tab = t;
-    if (t === "providers") providersPane(pane);
-    if (t === "translation") translationPane(pane);
-    if (t === "ask") askPane(pane);
+    pane.scrollTop = 0;
+    if (t === "providers") use(providersPane(pane, ctx));
+    if (t === "translation") use(translationPane(pane));
+    if (t === "ask") use(askPane(pane));
     if (t === "library") void libraryPane(pane);
-    if (t === "sync") void syncPane(pane);
+    if (t === "sync") void syncPane(pane, ctx).then(use);
+    changed();
   };
-  for (const [t, label, ic] of tabs) nav.appendChild(h("button", { dataset: { tab: t }, onclick: () => show(t) }, icon(ic, 15), label));
-  modal("设置", h("div.settings", nav, pane), { width: 860 });
+  const select = async (t: Tab) => {
+    if (t === current && pane.dataset.tab === t) return;
+    if (await guard()) show(t);
+  };
+  // Typing into a field it pointed out clears the mark; any edit may change
+  // whether the pane has unsaved changes.
+  pane.addEventListener("input", (e) => {
+    (e.target as Element).removeAttribute?.("aria-invalid");
+    changed();
+  });
+  pane.addEventListener("change", changed);
+  for (const [t, label, ic] of tabs) nav.appendChild(h("button", { dataset: { tab: t }, onclick: () => void select(t) }, icon(ic, 15), label));
+  modal("设置", h("div.settings", nav, pane), { width: 860, beforeClose: guard });
   show(tab);
 }
 
 // ----------------------------------------------------------- providers
 
-function providersPane(pane: HTMLElement) {
+const baseURLHint = (format: string) =>
+  format === "anthropic"
+    ? "填到域名即可，如 https://api.anthropic.com（也接受以 /v1 结尾）。"
+    : "通常以 /v1 结尾，请求会发到 {Base URL}/chat/completions。";
+
+function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
   const s = settings.value!;
   let editing: Provider | null = s.providers[0] ?? null;
+  let tracker: Tracker | null = null;
+  let saveForm = async () => true;
   const list = h("div.provider-list");
   const form = h("div.provider-form");
+
+  /** pick edits p, or a new service for null, once unsaved changes are settled. */
+  const pick = async (p: Provider | null) => {
+    if ((p?.id ?? null) === (editing?.id ?? null)) return;
+    if (!(await ctx.guard())) return;
+    editing = p;
+    renderList();
+    renderForm();
+  };
 
   const renderList = () => {
     const cur = settings.value!;
@@ -79,16 +190,18 @@ function providersPane(pane: HTMLElement) {
       cur.providers.map((p) =>
         h(
           "button.provider-item",
-          { class: editing?.id === p.id ? "active" : "", onclick: () => ((editing = p), renderList(), renderForm()) },
+          { class: editing?.id === p.id ? "active" : "", onclick: () => void pick(p) },
           h("div.pi-name", p.name),
           h("div.pi-sub", `${p.format === "anthropic" ? "Anthropic" : "OpenAI"} 格式 · ${p.hasKey ? "已保存 Key" : "无 Key"}`),
         ),
       ),
-      h("button.provider-add", { onclick: () => ((editing = null), renderList(), renderForm()) }, icon("plus", 14), "添加服务"),
+      h("button.provider-add", { onclick: () => void pick(null) }, icon("plus", 14), "添加服务"),
     );
   };
 
-  const renderForm = () => {
+  /** renderForm shows the form for editing; draft, if given, puts back
+   * changes made before it was redrawn. */
+  const renderForm = (draft?: FormValues) => {
     const p = editing;
     const name = h("input", { value: p?.name ?? "", placeholder: "如：DeepSeek" });
     const format = h(
@@ -97,6 +210,9 @@ function providersPane(pane: HTMLElement) {
       h("option", { value: "anthropic", selected: p?.format === "anthropic" }, "Anthropic（/v1/messages）"),
     );
     const base = h("input", { value: p?.baseURL ?? "", placeholder: "https://api.example.com/v1" });
+    const baseHint = h("span.field-hint", baseURLHint(format.value));
+    const updateHint = () => (baseHint.textContent = baseURLHint(format.value));
+    format.addEventListener("change", updateHint);
     const key = h("input", { type: "password", placeholder: p?.hasKey ? "已保存（留空则不修改）" : "sk-…", autocomplete: "off" });
     const preset = h(
       "select",
@@ -107,6 +223,7 @@ function providersPane(pane: HTMLElement) {
           name.value = pr.name;
           format.value = pr.format;
           base.value = pr.baseURL;
+          updateHint();
         },
       },
       h("option", { value: "" }, "从预设填充…"),
@@ -116,6 +233,9 @@ function providersPane(pane: HTMLElement) {
     const testOut = h("div.test-out");
     const models = h("datalist#provider-models");
     testModel.setAttribute("list", "provider-models");
+    // The preset and the test fields aren't saved.
+    const read = () => readControls({ name, format, base, key });
+    tracker = new Tracker(read);
 
     const save = async () => {
       const saved = await run(() =>
@@ -125,12 +245,34 @@ function providersPane(pane: HTMLElement) {
           false,
         ),
       );
-      if (!saved) return;
+      if (!saved) return false;
       editing = saved;
       await reload();
       toast("已保存", "success");
       renderList();
       renderForm();
+      return true;
+    };
+    saveForm = save;
+
+    const remove = async (p: Provider) => {
+      if (!(await confirmDialog("删除服务", `删除“${p.name}”？钥匙串中的 API Key 和这个服务的模型价格会一并删除，正在使用它的翻译或提问设置需要重新选择服务。`, "删除", true))) return;
+      if ((await run(() => SettingsService.deleteProvider(p.id).then(() => true))) === undefined) return;
+      await reload();
+      editing = settings.value!.providers[0] ?? null;
+      renderList();
+      renderForm();
+    };
+
+    const clearKey = async (p: Provider) => {
+      if (!(await confirmDialog("清除 API Key", `清除“${p.name}”保存在钥匙串中的 API Key？清除后需要重新填写才能使用这个服务。`, "清除", true))) return;
+      const draft = read();
+      if (!(await run(() => SettingsService.saveProvider(p, "", true)))) return;
+      await reload();
+      editing = settings.value!.providers.find((x) => x.id === p.id) ?? null;
+      renderList();
+      // Only the key was saved: other changes stay unsaved.
+      renderForm({ ...draft, key: "" });
     };
 
     clear(
@@ -139,26 +281,15 @@ function providersPane(pane: HTMLElement) {
       p ? null : field("预设", preset),
       field("名称", name),
       field("API 格式", format, "OpenAI 格式适用于大多数服务（DeepSeek、Qwen、Kimi、Gemini、OpenRouter、Ollama…）。"),
-      field("Base URL", base, format.value === "anthropic" ? "填到域名即可，如 https://api.anthropic.com（也接受以 /v1 结尾）。" : "通常以 /v1 结尾，请求会发到 {Base URL}/chat/completions。"),
+      h("label.field", h("span.field-label", "Base URL"), base, baseHint),
       field("API Key", key, "保存在系统钥匙串中，不会写入设置文件。"),
       h(
         "div.actions",
-        p ? h("button.danger", { onclick: async () => {
-          await run(() => SettingsService.deleteProvider(p.id));
-          await reload();
-          editing = settings.value!.providers[0] ?? null;
-          renderList();
-          renderForm();
-        } }, "删除") : null,
-        p?.hasKey ? h("button", { onclick: async () => {
-          await run(() => SettingsService.saveProvider(p, "", true));
-          await reload();
-          editing = settings.value!.providers.find((x) => x.id === p.id) ?? null;
-          renderList();
-          renderForm();
-        } }, "清除 Key") : null,
+        p ? h("button.danger", { onclick: () => void remove(p) }, "删除") : null,
+        p?.hasKey ? h("button", { onclick: () => void clearKey(p) }, "清除 Key") : null,
         h("div.spacer"),
-        h("button.primary", { onclick: save }, "保存"),
+        unsavedNote(),
+        h("button.primary", { onclick: () => void save() }, "保存"),
       ),
       p
         ? h(
@@ -188,11 +319,20 @@ function providersPane(pane: HTMLElement) {
           )
         : null,
     );
+    if (draft) {
+      name.value = String(draft.name ?? name.value);
+      format.value = String(draft.format ?? format.value);
+      base.value = String(draft.base ?? base.value);
+      key.value = String(draft.key ?? "");
+      updateHint();
+    }
+    ctx.changed();
   };
 
   clear(pane, h("div.providers", list, form));
   renderList();
   renderForm();
+  return { dirty: () => tracker?.dirty ?? false, save: () => saveForm() };
 }
 
 function providerSelect(value: string) {
@@ -221,7 +361,9 @@ function modelInput(value: string, provider: () => string, id: string) {
 }
 
 /** priceField edits what the chosen service's model costs, to estimate the
- * cost of translations and answers. Each model keeps its own price. */
+ * cost of translations and answers. Each model keeps its own price. check
+ * reads the price typed, or points out what's wrong and returns null; save
+ * saves what check read. */
 function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
   const num = (placeholder: string) => h("input", { type: "number", min: 0, step: "any", placeholder });
   const input = num("0");
@@ -238,15 +380,24 @@ function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
   prov.addEventListener("change", load);
   model.addEventListener("input", load);
   load();
-  const save = async () => {
+  type Price = { input: number; cachedInput: number; output: number; currency: string };
+  const check = (): Price | null => {
+    const out = { input: 0, cachedInput: 0, output: 0, currency: currency.value };
+    for (const [k, el, label] of [
+      ["input", input, "输入价格"],
+      ["cachedInput", cached, "缓存命中输入价格"],
+      ["output", output, "输出价格"],
+    ] as const) {
+      const r = parsePrice(el.value);
+      if (!r.ok) return invalid(el, label, r.error) || null;
+      out[k] = r.value;
+    }
+    return out;
+  };
+  const save = async (price: Price) => {
     const m = model.value.trim();
     if (!prov.value || !m) return;
-    await SettingsService.savePrice(prov.value, m, {
-      input: Number(input.value) || 0,
-      cachedInput: Number(cached.value) || 0,
-      output: Number(output.value) || 0,
-      currency: currency.value,
-    });
+    await SettingsService.savePrice(prov.value, m, price);
   };
   // A div, not field()'s label, as each input has its own label.
   const el = h(
@@ -258,7 +409,7 @@ function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
       "按服务和模型分别保存，用于估算翻译和回答的费用。留空则只统计 tokens；缓存命中价格留空时按输入价格计算。服务自己报告费用时（如 OpenRouter）以服务报告为准。",
     ),
   );
-  return { el, save };
+  return { el, check, save, controls: { priceInput: input, priceCached: cached, priceOutput: output, priceCurrency: currency } };
 }
 
 // --------------------------------------------------------- translation
@@ -277,7 +428,7 @@ function thinkingSelect(value: string, recommended: string) {
   );
 }
 
-function translationPane(pane: HTMLElement) {
+function translationPane(pane: HTMLElement): PaneForm {
   const t = settings.value!.translation;
   const prov = providerSelect(t.providerId);
   const model = modelInput(t.model, () => prov.value, "tr-models");
@@ -293,27 +444,37 @@ function translationPane(pane: HTMLElement) {
   const refs = h("input", { type: "checkbox", checked: t.references });
   const price = priceField(prov, model.input);
   const custom = h("textarea", { rows: 3, placeholder: "例如：术语表 attention → 注意力；token → 词元。译文使用书面语。" }, t.customPrompt);
+  const tracker = new Tracker(() =>
+    readControls({ prov, model: model.input, thinking, source, target, batch, concurrency, refs, custom, ...price.controls }),
+  );
   const save = async () => {
+    const batchChars = integer(batch, "每个请求的最大字符数", 1000, 30000);
+    if (batchChars === null) return false;
+    const n = integer(concurrency, "同时进行的请求数", 1, 16);
+    if (n === null) return false;
+    const pr = price.check();
+    if (!pr) return false;
     const next: TranslationSettings = {
       providerId: prov.value,
       model: model.input.value.trim(),
       thinkingMode: thinking.value,
       sourceLanguage: source.value,
       targetLanguage: target.value,
-      batchChars: Number(batch.value) || 6000,
-      concurrency: Number(concurrency.value) || 1,
+      batchChars,
+      concurrency: n,
       references: refs.checked,
       customPrompt: custom.value,
     };
     const saved = await run(async () => {
       await SettingsService.saveTranslation(next);
-      await price.save();
+      await price.save(pr);
       return true;
     });
-    if (saved) {
-      await reload();
-      toast("翻译设置已保存", "success");
-    }
+    if (!saved) return false;
+    tracker.reset();
+    await reload();
+    toast("翻译设置已保存", "success");
+    return true;
   };
   clear(
     pane,
@@ -328,18 +489,19 @@ function translationPane(pane: HTMLElement) {
     h("div.grid2", field("源语言", source), field("目标语言", target)),
     h(
       "div.grid2",
-      field("每个请求的最大字符数", batch, "多个段落合并成一个请求，模型能看到上下文，译文更连贯，请求也少得多。默认 6000。"),
-      field("同时进行的请求数", concurrency, "默认 1，一次只发一个请求。服务允许时可调大以加快翻译；遇到限流（429）时调回 1。"),
+      field("每个请求的最大字符数", batch, "多个段落合并成一个请求，模型能看到上下文，译文更连贯，请求也少得多。1000–30000，默认 6000。"),
+      field("同时进行的请求数", concurrency, "1–16，默认 1，一次只发一个请求。服务允许时可调大以加快翻译；遇到限流（429）时调回 1。"),
     ),
     h("label.check", refs, " 翻译参考文献"),
     field("附加要求", custom, "会加入翻译提示词，适合放术语表或风格要求。"),
-    h("div.actions", h("div.spacer"), h("button.primary", { onclick: save }, "保存")),
+    h("div.actions", h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
   );
+  return { dirty: () => tracker.dirty, save };
 }
 
 // ----------------------------------------------------------------- ask
 
-function askPane(pane: HTMLElement) {
+function askPane(pane: HTMLElement): PaneForm {
   const a = settings.value!.ask;
   const prov = providerSelect(a.providerId);
   const model = modelInput(a.model, () => prov.value, "ask-models");
@@ -349,25 +511,35 @@ function askPane(pane: HTMLElement) {
   const maxTokens = h("input", { type: "number", min: 256, max: 64000, step: 256, value: String(a.maxTokens) });
   const price = priceField(prov, model.input);
   const custom = h("textarea", { rows: 4, placeholder: "例如：我是该领域的初学者，请多用类比解释。" }, a.customPrompt);
+  const tracker = new Tracker(() =>
+    readControls({ prov, model: model.input, thinking, lang, ctx, maxTokens, custom, ...price.controls }),
+  );
   const save = async () => {
+    const contextChars = integer(ctx, "论文上下文上限", 4000, 400000);
+    if (contextChars === null) return false;
+    const tokens = integer(maxTokens, "回答最大 tokens", 256, 64000);
+    if (tokens === null) return false;
+    const pr = price.check();
+    if (!pr) return false;
     const next: AskSettings = {
       providerId: prov.value,
       model: model.input.value.trim(),
       thinkingMode: thinking.value,
       answerLanguage: lang.value.trim(),
-      contextChars: Number(ctx.value) || 60000,
-      maxTokens: Number(maxTokens.value) || 8192,
+      contextChars,
+      maxTokens: tokens,
       customPrompt: custom.value,
     };
     const saved = await run(async () => {
       await SettingsService.saveAsk(next);
-      await price.save();
+      await price.save(pr);
       return true;
     });
-    if (saved) {
-      await reload();
-      toast("提问设置已保存", "success");
-    }
+    if (!saved) return false;
+    tracker.reset();
+    await reload();
+    toast("提问设置已保存", "success");
+    return true;
   };
   clear(
     pane,
@@ -383,12 +555,13 @@ function askPane(pane: HTMLElement) {
     field("回答语言", lang),
     h(
       "div.grid2",
-      field("论文上下文上限（字符）", ctx, "论文正文不超过上限时整篇发送，否则发送首页和划选处附近的页面。60000 字符约合 1.5–2 万 tokens。"),
-      field("回答最大 tokens", maxTokens, "包括模型思考用掉的 tokens。思考用完额度、还没写出回答时，会自动加倍重试一次。默认 8192。"),
+      field("论文上下文上限（字符）", ctx, "4000–400000。论文正文不超过上限时整篇发送，否则发送首页和划选处附近的页面。60000 字符约合 1.5–2 万 tokens。"),
+      field("回答最大 tokens", maxTokens, "256–64000，包括模型思考用掉的 tokens。思考用完额度、还没写出回答时，会自动加倍重试一次。默认 8192。"),
     ),
     field("附加提示词", custom),
-    h("div.actions", h("div.spacer"), h("button.primary", { onclick: save }, "保存")),
+    h("div.actions", h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
   );
+  return { dirty: () => tracker.dirty, save };
 }
 
 // ------------------------------------------------------------- library
@@ -480,9 +653,9 @@ function syncStatusView(box: HTMLElement, s: SyncInfo) {
   );
 }
 
-async function syncPane(pane: HTMLElement) {
+async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm | undefined> {
   const st = await run(() => SyncService.status());
-  if (!st || pane.dataset.tab !== "sync") return;
+  if (!st || pane.dataset.tab !== "sync") return undefined;
   const s = settings.value!.sync;
   const enabled = h("input", { type: "checkbox", checked: s.enabled });
   const url = h("input", { value: s.url, placeholder: "https://dav.jianguoyun.com/dav/", spellcheck: "false" });
@@ -493,6 +666,7 @@ async function syncPane(pane: HTMLElement) {
   const onQuit = h("input", { type: "checkbox", checked: s.onQuit });
   const choices = intervals.some(([m]) => m === s.interval) ? intervals : [...intervals, [s.interval, `每 ${s.interval} 分钟`] as [number, string]];
   const interval = h("select", choices.map(([m, label]) => h("option", { value: String(m), selected: m === s.interval }, label)));
+  const tracker = new Tracker(() => readControls({ enabled, url, user, pass, folder, onStart, onQuit, interval }));
   const testOut = h("div.test-out");
   const statusBox = h("div.sync-status");
   const autoOptions = () => {
@@ -529,6 +703,8 @@ async function syncPane(pane: HTMLElement) {
     if (!saved) return false;
     pass.value = "";
     pass.placeholder = saved.hasPassword ? "已保存（留空则不修改）" : "密码或应用密码";
+    tracker.reset();
+    ctx.changed();
     await reload();
     if (!quiet) toast("同步设置已保存", "success");
     return true;
@@ -546,6 +722,20 @@ async function syncPane(pane: HTMLElement) {
       show(await SyncService.status());
     }
   };
+
+  const clearPassword = async () => {
+    if (!(await confirmDialog("清除密码", `清除保存在钥匙串中的 WebDAV 密码？${tracker.dirty ? "同步设置中的其他修改会一并保存。" : ""}`, "清除", true))) return;
+    const saved = await run(() => SyncService.save(form(), "", true));
+    if (!saved) return;
+    pass.value = "";
+    pass.placeholder = "密码或应用密码";
+    clearBtn?.remove();
+    tracker.reset();
+    ctx.changed();
+    await reload();
+    toast("已清除密码", "success");
+  };
+  const clearBtn = s.hasPassword ? h("button", { onclick: () => void clearPassword() }, "清除密码") : null;
 
   clear(
     pane,
@@ -569,13 +759,7 @@ async function syncPane(pane: HTMLElement) {
             clear(testOut, h("span.error", errorMessage(err)));
           }
         } }, "测试连接"),
-        s.hasPassword ? h("button", { onclick: async () => {
-          const saved = await run(() => SyncService.save(form(), "", true));
-          if (!saved) return;
-          await reload();
-          toast("已清除密码", "success");
-          void syncPane(pane);
-        } }, "清除密码") : null,
+        clearBtn,
       ),
       testOut,
     ),
@@ -587,11 +771,12 @@ async function syncPane(pane: HTMLElement) {
       interval,
     ),
     h("span.field-hint", "坚果云等服务限制了每段时间内的请求次数，文库很大时不要把定时同步设得太频繁。未修改的文件不会重复上传或下载。"),
-    h("div.actions", h("div.spacer"), h("button", { onclick: () => void save() }, "保存"), cancelBtn, syncBtn),
+    h("div.actions", h("div.spacer"), unsavedNote(), h("button", { onclick: () => void save() }, "保存"), cancelBtn, syncBtn),
     h("div.field", h("span.field-label", "同步状态"), statusBox),
     h(
       "p.field-hint",
       "两台电脑改了同一篇论文的不同内容时，以较新的为准，译文按语言合并；同一个文件在两边都改过时，保留较新的版本，另一份以“（冲突 …）”为名保存在论文目录里。在一台电脑上删除的论文，同步后在其他电脑上也会删除。",
     ),
   );
+  return { dirty: () => tracker.dirty, save: () => save() };
 }
