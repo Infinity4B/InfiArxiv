@@ -302,11 +302,12 @@ async function showView(id: string | null) {
     // where it was; a paper deleted from the library goes with it.
     reader.hide();
     if (reader.paperId && !paperById(reader.paperId)) void reader.close();
-    clear(main, discover.el);
+    discover.attach(main);
     await assistant.setPaper(null);
     toggleAssistant(false);
     discover.focus();
   } else {
+    discover.hide();
     clear(main, reader.el);
     toggleAssistant(assistantWanted);
     void assistant.setPaper(p.id);

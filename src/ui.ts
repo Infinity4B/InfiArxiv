@@ -118,12 +118,21 @@ export function iconButton(name: string, title: string, onclick: (e: MouseEvent)
 
 let toastHost: HTMLElement | null = null;
 
-/** toast shows a short message at the bottom of the window. */
-/** toast shows a message for ms milliseconds; the function it returns
- * dismisses it sooner. */
-export function toast(message: string, kind: "info" | "error" | "success" = "info", ms = 3200): () => void {
+/** toast shows a message at the bottom of the window for ms milliseconds,
+ * with a button for action, if given, that runs it and dismisses the toast;
+ * the function it returns dismisses it sooner. */
+export function toast(
+  message: string,
+  kind: "info" | "error" | "success" = "info",
+  ms = 3200,
+  action?: { label: string; run: () => void },
+): () => void {
   toastHost ??= document.body.appendChild(h("div.toasts"));
   const el = h("div.toast", { class: kind }, message);
+  if (action) {
+    el.classList.add("with-action");
+    el.appendChild(h("button.toast-action", { onclick: () => (action.run(), clearTimeout(timer), dismiss()) }, action.label));
+  }
   toastHost.appendChild(el);
   const dismiss = () => {
     el.classList.add("leaving");
