@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LayerStack, isEditable, peekKey } from "./keys";
+import { LayerStack, isEditable, menuStep, peekKey } from "./keys";
 
 const esc = { key: "Escape", isComposing: false, keyCode: 27 };
 
@@ -118,5 +118,49 @@ describe("peekKey", () => {
     expect(peekKey({ type: "keydown", key: "a", altKey: false, target: body })).toBe(false);
     expect(peekKey({ type: "keydown", key: "å", altKey: true, target: body })).toBeUndefined();
     expect(peekKey({ type: "keyup", key: "a", altKey: true, target: body })).toBeUndefined();
+  });
+});
+
+describe("menuStep", () => {
+  const all = [true, true, true];
+  it("moves down and up, round the ends", () => {
+    expect(menuStep("ArrowDown", 0, all)).toBe(1);
+    expect(menuStep("ArrowDown", 2, all)).toBe(0);
+    expect(menuStep("ArrowUp", 1, all)).toBe(0);
+    expect(menuStep("ArrowUp", 0, all)).toBe(2);
+  });
+
+  it("starts at the first or last item when none has focus", () => {
+    expect(menuStep("ArrowDown", -1, all)).toBe(0);
+    expect(menuStep("ArrowUp", -1, all)).toBe(2);
+    expect(menuStep("ArrowDown", -1, [false, true, true])).toBe(1);
+    expect(menuStep("ArrowUp", -1, [true, true, false])).toBe(1);
+  });
+
+  it("skips disabled items", () => {
+    const en = [true, false, true, false];
+    expect(menuStep("ArrowDown", 0, en)).toBe(2);
+    expect(menuStep("ArrowDown", 2, en)).toBe(0);
+    expect(menuStep("ArrowUp", 0, en)).toBe(2);
+    expect(menuStep("ArrowUp", 2, en)).toBe(0);
+  });
+
+  it("stays on the only enabled item", () => {
+    expect(menuStep("ArrowDown", 1, [false, true, false])).toBe(1);
+    expect(menuStep("ArrowUp", 1, [false, true, false])).toBe(1);
+  });
+
+  it("goes to the first and last enabled items with Home and End", () => {
+    const en = [false, true, true, false];
+    expect(menuStep("Home", 2, en)).toBe(1);
+    expect(menuStep("End", 1, en)).toBe(2);
+    expect(menuStep("End", -1, en)).toBe(2);
+  });
+
+  it("ignores other keys, and menus with nothing enabled", () => {
+    expect(menuStep("Enter", 0, all)).toBeUndefined();
+    expect(menuStep("ArrowLeft", 0, all)).toBeUndefined();
+    expect(menuStep("ArrowDown", -1, [false, false])).toBeUndefined();
+    expect(menuStep("Home", -1, [])).toBeUndefined();
   });
 });

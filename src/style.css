@@ -259,6 +259,9 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
   display: flex; flex-direction: column;
 }
 .menu button { border: 0; background: transparent; justify-content: flex-start; height: 30px; gap: 8px; }
+.menu button:focus { outline: none; background: var(--panel-2); }
+.menu button[aria-disabled="true"] { opacity: 0.45; }
+.menu button[aria-disabled="true"]:hover { background: transparent; }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--border); flex: none; }
 
 /* ------------------------------------------------------------ assistant */
@@ -352,6 +355,7 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .model-group-head button.link { font-size: 11.5px; font-weight: 400; }
 .model-opt { width: 100%; height: 28px; padding: 0 8px; gap: 6px; border: 0; background: transparent; font-size: 12.5px; justify-content: flex-start; }
 .model-opt.active { color: var(--accent); }
+.model-opt:focus { outline: none; background: var(--panel-2); }
 .model-custom { color: var(--muted); }
 .model-check { width: 14px; flex: none; display: inline-flex; }
 .model-name { overflow: hidden; text-overflow: ellipsis; }

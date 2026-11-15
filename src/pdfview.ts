@@ -4,6 +4,7 @@ import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { EventBus, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import "pdfjs-dist/web/pdf_viewer.css";
+import { unwrapLines } from "./copytext";
 import type { PageLink } from "./links";
 import { LibraryService } from "./mygo";
 import type { Links } from "./overlay";
@@ -117,6 +118,21 @@ export class PdfView {
         e.stopPropagation();
         void LibraryService.openExternal(a.href);
       }
+    }, true);
+    // ⌘C over the page's text copies it as running text, not the PDF's
+    // lines. Capturing, as pdf.js's own handler on the text layer stops
+    // the event; a selection elsewhere, the translation's among them,
+    // copies as it would.
+    this.el.addEventListener("copy", (e) => {
+      const sel = window.getSelection();
+      if (!e.clipboardData || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      const start = elementOf(range.startContainer);
+      const end = elementOf(range.endContainer);
+      if (!start?.closest(".textLayer") || !end || !this.el.contains(end) || end.closest(".tr-layer")) return;
+      e.clipboardData.setData("text/plain", clipboardText(sel.toString(), false));
+      e.preventDefault();
+      e.stopPropagation();
     }, true);
   }
 
@@ -363,6 +379,18 @@ export class PdfView {
     }
     return { text, page, before, after, rect: range.getBoundingClientRect(), translated: !!trLayer };
   }
+}
+
+/** clipboardText is the text to copy for a selection's text: the
+ * original's lines joined into paragraphs, its ligatures spelled out as
+ * pdf.js would. The translation has no line breaks of its own, only
+ * those between its blocks, and keeps them. */
+export function clipboardText(text: string, translated: boolean): string {
+  return translated ? text : unwrapLines(pdfjs.normalizeUnicode(text).replaceAll("\0", ""));
+}
+
+function elementOf(n: Node): Element | null {
+  return n instanceof Element ? n : n.parentElement;
 }
 
 /** layerText reads a range of a text layer, turning line breaks into "\n". */

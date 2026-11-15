@@ -5,7 +5,7 @@ import { SettingsService, type Settings } from "./mygo";
 import { openSettings } from "./settings";
 import { settings } from "./state";
 import { clear, h, icon, isIME, run } from "./ui";
-import { openLayer } from "./keys";
+import { menuKey, openLayer } from "./keys";
 
 export interface ModelChoice {
   providerId: string;
@@ -134,6 +134,15 @@ export function openModelMenu(
   const onDown = (e: MouseEvent) => {
     if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
   };
+  // ↓ and ↑ go from the search box through the models; Home and End stay
+  // the box's while typing. Typing on a model goes back to the box.
+  menu.addEventListener("keydown", (e) => {
+    const inSearch = document.activeElement === search;
+    if (inSearch && (e.key === "Home" || e.key === "End")) return;
+    const opts = [...list.querySelectorAll<HTMLElement>("button.model-opt")];
+    if (menuKey(e, opts, () => true)) e.preventDefault();
+    else if (!inSearch && opts.includes(document.activeElement as HTMLElement) && !e.metaKey && !e.ctrlKey && (e.key.length === 1 ? e.key !== " " : e.key === "Backspace")) search.focus();
+  });
   renderList();
   document.body.appendChild(menu);
   // The composer sits at the bottom of the window: open upwards.
