@@ -427,7 +427,13 @@ func (*LibraryService) SetStarred(id string, starred bool) (library.Paper, error
 	if err != nil {
 		return library.Paper{}, err
 	}
-	return c.lib.Update(id, func(p *library.Paper) { p.Starred = starred })
+	p, err := c.lib.Update(id, func(p *library.Paper) { p.Starred = starred })
+	if err != nil {
+		return p, err
+	}
+	// Every view showing the paper follows, as with the other changes.
+	_ = PaperChanged.Broadcast(p)
+	return p, nil
 }
 
 // Rename changes a paper's title.
