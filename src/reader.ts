@@ -5,11 +5,11 @@ import { quickActions } from "./askflow";
 import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
 import { LibraryService, TranslatorService, type LibraryPaper, type Task, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
-import { PdfView, type SelectionInfo, type ViewState } from "./pdfview";
+import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pdfview";
 import { isActive, languageNames, markOpened, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
-import { openLayer, peekKey } from "./keys";
+import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
 import { texNode, texPlain } from "./texmeta";
 
 /** "hover" shows the original, and a paragraph's translation while the
@@ -31,6 +31,11 @@ export class Reader {
   private popover: HTMLElement;
   /** Takes the selection popover off the Esc layers while it shows. */
   private popoverLayer: (() => void) | null = null;
+  /** The view whose selection the popover is for. */
+  private popoverView: PdfView | null = null;
+  /** The view whose popover a scroll hid, to show again once it stops. */
+  private reshowView: PdfView | null = null;
+  private reshowTimer: ReturnType<typeof setTimeout> | undefined;
   private paper: LibraryPaper | null = null;
   private mode: Mode = "original";
   private loaded = { left: "", right: "" };
@@ -121,9 +126,13 @@ export class Reader {
     }
     this.ovLeft.track(this.left.el);
     document.addEventListener("mousedown", (e) => {
-      if (!this.popover.contains(e.target as Node)) this.hidePopover();
+      if (this.popover.contains(e.target as Node)) return;
+      // On a view's scroll bar, the press starts a scroll, which the
+      // popover comes back after; anywhere else it ends the selection.
+      if (e.target === this.left.el || e.target === this.right.el) this.scrolled();
+      else this.hidePopover();
     });
-    this.stage.addEventListener("scroll", () => this.hidePopover(), true);
+    this.stage.addEventListener("scroll", () => this.scrolled(), { capture: true, passive: true });
     document.addEventListener("keydown", (e) => {
       if (!this.paper || !this.el.isConnected) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -593,7 +602,7 @@ export class Reader {
     const items: MenuItem[] = [];
     if (info) {
       const sel = selectionContext(info);
-      items.push(["copy", "复制", () => void navigator.clipboard.writeText(info.text)]);
+      items.push(["copy", "复制", () => void copySelection(info)]);
       items.push(null);
       for (const a of quickActions) items.push([a.icon, a.label, () => this.assistant.askAbout(sel, a)]);
       items.push(["message", "提问…", () => this.assistant.askAbout(sel)]);
@@ -608,6 +617,30 @@ export class Reader {
     this.popover.hidden = true;
     this.popoverLayer?.();
     this.popoverLayer = null;
+    this.popoverView = null;
+    this.reshowView = null;
+    clearTimeout(this.reshowTimer);
+  }
+
+  /** scrolled hides the popover as the view scrolls, and, once it has
+   * stayed still a moment, shows it again over the selection, if that is
+   * still there and in sight. */
+  private scrolled() {
+    const view = this.popoverView ?? this.reshowView;
+    if (!view) return;
+    if (this.popoverView) this.hidePopover();
+    this.reshowView = view;
+    clearTimeout(this.reshowTimer);
+    this.reshowTimer = setTimeout(() => {
+      this.reshowView = null;
+      if (!this.paper || this.away) return;
+      const info = view.selection();
+      if (!info) return;
+      const box = view.el.getBoundingClientRect();
+      const r = info.rect;
+      const inSight = r.bottom > box.top && r.top < box.bottom && r.right > box.left && r.left < box.right;
+      if (inSight) this.showPopover(view, info);
+    }, 250);
   }
 
   private showPopover(view: PdfView, info: SelectionInfo) {
@@ -620,11 +653,12 @@ export class Reader {
       h("span.sep"),
       h("button.primary-lite", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel)) }, icon("message", 14), "提问…"),
       iconButton("copy", "复制", () => {
-        void navigator.clipboard.writeText(info.text);
         this.hidePopover();
+        void copySelection(info);
       }),
     );
     this.popover.hidden = false;
+    this.popoverView = view;
     this.popoverLayer ??= openLayer(this.popover, () => this.hidePopover());
     const host = this.el.getBoundingClientRect();
     const pw = this.popover.offsetWidth;
@@ -678,6 +712,17 @@ export class Reader {
   }
 }
 
+/** copySelection puts a selection's text on the clipboard, saying so, or
+ * saying why it could not. */
+async function copySelection(info: SelectionInfo) {
+  try {
+    await navigator.clipboard.writeText(clipboardText(info.text, info.translated));
+    toast("已复制", "success", 1500);
+  } catch (err) {
+    toast(`复制失败：${errorMessage(err)}`, "error", 6000);
+  }
+}
+
 /** selectionContext is what the assistant is asked about a selection. */
 function selectionContext(info: SelectionInfo) {
   const view: "original" | "translated" = info.translated ? "translated" : "original";
@@ -690,26 +735,52 @@ export type MenuItem = [icon: string, label: string, action: () => void, disable
 
 /** popupMenu opens a menu under an element, or at a point in the window. */
 export function popupMenu(at: HTMLElement | { x: number; y: number }, items: MenuItem[]) {
+  // Esc closes the menu and gives focus back to what opened it.
+  const opener = at instanceof HTMLElement ? at : (document.activeElement as HTMLElement | null);
+  const buttons: HTMLButtonElement[] = [];
   const menu = h(
     "div.menu",
+    { role: "menu" },
     items.map((item) => {
-      if (!item) return h("div.menu-sep");
+      if (!item) return h("div.menu-sep", { role: "separator" });
       const [ic, label, fn, disabled] = item;
-      return h("button", { disabled: !!disabled, title: disabled, onclick: () => (close(), fn()) }, icon(ic, 14), label);
+      // Disabled items stay in the menu, their reason in the tooltip, but
+      // the arrow keys pass over them.
+      const onclick = () => {
+        if (disabled) return;
+        // Chosen with the keyboard, focus goes back to the opener, before
+        // whatever the item opens takes it.
+        const refocus = menu.contains(document.activeElement);
+        close();
+        if (refocus && opener?.isConnected) opener.focus();
+        fn();
+      };
+      const b = h(
+        "button",
+        { role: "menuitem", tabindex: -1, "aria-disabled": disabled ? "true" : undefined, title: disabled, onclick },
+        icon(ic, 14),
+        label,
+      );
+      buttons.push(b);
+      return b;
     }),
   );
   const close = () => {
     menu.remove();
     document.removeEventListener("mousedown", onDown, true);
+    document.removeEventListener("keydown", onKey);
     offLayer();
   };
   const onDown = (e: MouseEvent) => {
     if (!menu.contains(e.target as Node)) close();
   };
-  // Esc closes the menu and gives focus back to what opened it.
-  const opener = at instanceof HTMLElement ? at : (document.activeElement as HTMLElement | null);
+  // The arrow keys work wherever focus is while the menu is open.
+  const onKey = (e: KeyboardEvent) => {
+    if (menuKey(e, buttons)) e.preventDefault();
+  };
   const offLayer = openLayer(menu, close, opener);
   document.body.appendChild(menu);
+  document.addEventListener("keydown", onKey);
   const w = menu.offsetWidth;
   let x = at instanceof HTMLElement ? at.getBoundingClientRect().right - w : at.x;
   let y = at instanceof HTMLElement ? at.getBoundingClientRect().bottom + 4 : at.y;
@@ -721,6 +792,7 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
   menu.style.top = `${Math.max(8, y)}px`;
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
   setTimeout(() => document.addEventListener("mousedown", onDown, true));
+  if (byKeyboard()) buttons.find((b) => !b.hasAttribute("aria-disabled"))?.focus();
 }
 
 export function confirmDialog(title: string, message: string, okLabel = "确定"): Promise<boolean> {

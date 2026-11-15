@@ -107,3 +107,62 @@ export function peekKey(e: Pick<KeyboardEvent, "type" | "key" | "altKey" | "targ
   if (e.key === "Alt") return !isEditable(e.target);
   return e.altKey ? undefined : false;
 }
+
+/**
+ * menuStep says which item of a menu a key moves to from current (-1 for
+ * none): ↓ and ↑ to the next and previous enabled item, round the ends,
+ * Home and End to the first and last. It is undefined for other keys, and
+ * when no item is enabled.
+ */
+export function menuStep(key: string, current: number, enabled: readonly boolean[]): number | undefined {
+  const n = enabled.length;
+  const first = enabled.indexOf(true);
+  if (first < 0) return undefined;
+  const last = enabled.lastIndexOf(true);
+  const from = (start: number, dir: 1 | -1) => {
+    for (let k = 0, i = start; k < n; k++, i = (i + dir + n) % n) if (enabled[i]) return i;
+    return undefined;
+  };
+  switch (key) {
+    case "Home":
+      return first;
+    case "End":
+      return last;
+    case "ArrowDown":
+      return current < 0 ? first : from((current + 1) % n, 1);
+    case "ArrowUp":
+      return current < 0 ? last : from((current - 1 + n) % n, -1);
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * menuKey moves focus between items, the elements of a menu, for an arrow,
+ * Home or End key, skipping those enabled says no to, and reports whether
+ * it did, so the key does nothing else. Enter and Space are the items'
+ * own, as buttons.
+ */
+export function menuKey(
+  e: KeyboardEvent,
+  items: readonly HTMLElement[],
+  enabled: (el: HTMLElement) => boolean = (el) => el.getAttribute("aria-disabled") !== "true",
+): boolean {
+  if (isIME(e) || e.metaKey || e.ctrlKey || e.altKey) return false;
+  const i = menuStep(e.key, items.indexOf(document.activeElement as HTMLElement), items.map(enabled));
+  if (i === undefined) return false;
+  items[i]?.focus();
+  return true;
+}
+
+let keyboardLast = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", () => (keyboardLast = true), true);
+  window.addEventListener("pointerdown", () => (keyboardLast = false), true);
+}
+
+/** byKeyboard reports whether the last input was a key rather than the
+ * pointer: a menu opened with the keyboard focuses its first item. */
+export function byKeyboard(): boolean {
+  return keyboardLast;
+}
