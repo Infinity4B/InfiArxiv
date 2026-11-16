@@ -3,7 +3,7 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { fitLeading, sideSlack } from "./fit";
+import { fitAll, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, type LinkState, type PageLink } from "./links";
@@ -81,6 +81,20 @@ export class TranslationDoc {
 }
 
 const MIN_FIT = 0.5;
+/** How long, in ms, fitting may take in a frame before it waits for the
+ * next: a page of new translations, or many arriving at once, is fitted
+ * over a few frames, not in one long task. */
+const FIT_BUDGET_MS = 8;
+/** How long, in ms, fitting a group of translations together (fitAll)
+ * should take: each round of their search lays out the page once, for them
+ * all. The budget is checked between groups, and a group is fitted whole,
+ * never seen at a size it tried; so the group is as large as fits in this,
+ * by the time the last ones took, from FIT_GROUP_MIN to FIT_GROUP_MAX. */
+const FIT_GROUP_MS = 4;
+const FIT_GROUP_MIN = 2;
+const FIT_GROUP_MAX = 32;
+/** The most fits kept (fitted). */
+const FITTED_MAX = 5000;
 /** How long a hovered translation stays after the pointer leaves its box. */
 const HOVER_HIDE_MS = 150;
 /** The width, in page units, of each layer's scale probe. */
@@ -99,12 +113,17 @@ export class Overlay {
   private visible = false;
   /** Layers by page, kept across pdf.js's re-renders of the page. */
   private layers = new Map<number, HTMLElement>();
-  /** Font scale, and line height, that fit each block's translation in its room. */
-  private fits = new Map<number, { scale: number; tight: boolean }>();
-  /** Blocks whose translation overflows its box even at the smallest size. */
-  private overflowing = new Set<number>();
-  private pending = new Set<HTMLElement>();
+  /** The element of each block's translation, in the layer of its page. */
+  private els = new Map<number, HTMLElement>();
+  /** Each layer's scale probe. */
+  private probes = new WeakMap<HTMLElement, HTMLElement>();
+  /** The blocks whose translation is yet to be fitted. */
+  private pending = new Set<number>();
   private frame = 0;
+  /** How many translations are fitted together (FIT_GROUP_MS). */
+  private group = 12;
+  /** Fitting waits while the pages are stretched for a zoom (hold). */
+  private holdTimer: ReturnType<typeof setTimeout> | undefined;
   /** In hover mode the translations are laid out but hidden, and only the
    * one under the pointer shows. */
   private hover = false;
@@ -181,10 +200,10 @@ export class Overlay {
     this.hideNow();
     for (const l of this.layers.values()) l.remove();
     this.layers.clear();
+    this.els.clear();
+    this.pending.clear();
     this.links.clear();
     this.blockLinks.clear();
-    this.fits.clear();
-    this.overflowing.clear();
     this.doc = doc;
     if (doc) this.offDoc = doc.on((ids) => this.update(ids));
     this.refresh();
@@ -211,6 +230,7 @@ export class Overlay {
       probe.className = "tr-probe";
       probe.style.width = `calc(var(--total-scale-factor) * ${PROBE}px)`;
       layer.appendChild(probe);
+      this.probes.set(layer, probe);
       // The links in the translation, followed by a click that selects
       // nothing.
       layer.addEventListener("click", (e) => {
@@ -274,10 +294,13 @@ export class Overlay {
   }
 
   private render(layer: HTMLElement, b: Block) {
-    const text = this.doc?.items.get(b.id);
-    let el = layer.querySelector<HTMLElement>(`[data-id="${b.id}"]`);
+    const doc = this.doc!;
+    const text = doc.items.get(b.id);
+    let el = this.els.get(b.id);
     if (!text) {
       el?.remove();
+      this.els.delete(b.id);
+      this.pending.delete(b.id);
       this.blockLinks.delete(b.id);
       return;
     }
@@ -288,17 +311,20 @@ export class Overlay {
       const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
       // At least the original's box, to cover it, and as much of its room
       // as the translation takes: the room may hold what is not a block.
-      const room = this.doc!.room(b);
+      const room = doc.room(b);
       Object.assign(el.style, { left: px(b.x), top: px(b.y), minHeight: px(b.h), maxHeight: px(room.h) });
       if (room.w > b.w) Object.assign(el.style, { width: "fit-content", minWidth: px(b.w), maxWidth: px(room.w) });
       else el.style.width = px(b.w);
-      // In reading order, for the assistant's context around a selection.
-      const next = [...layer.querySelectorAll<HTMLElement>(".tr-block")].find((c) => Number(c.dataset.id) > b.id) ?? null;
+      // In reading order, for the assistant's context around a selection:
+      // before the first block after it.
+      let next: HTMLElement | null = null;
+      let at = Infinity;
+      for (const o of doc.byPage.get(b.page) ?? []) {
+        const e = o.id > b.id && o.id < at ? this.els.get(o.id) : undefined;
+        if (e) [next, at] = [e, o.id];
+      }
       layer.insertBefore(el, next);
-    }
-    if (el.dataset.text !== text) {
-      el.dataset.text = text;
-      this.fits.delete(b.id);
+      this.els.set(b.id, el);
     }
     // The links go on words of the text, set as they are: the fit stays.
     const links = linksIn(b, this.links.get(b.page) ?? []);
@@ -308,15 +334,20 @@ export class Overlay {
       this.made.set(el, marked);
       el.innerHTML = renderInline(marked, links);
     }
-    const fit = this.fits.get(b.id);
+    const fit = fitted.get(fitKey(doc, b, text));
     if (fit === undefined) {
       el.classList.remove("overflow");
       this.setFont(el, b, 1, false);
-      this.pending.add(el);
+      this.pending.add(b.id);
     } else {
-      this.setFont(el, b, fit.scale, fit.tight);
-      el.classList.toggle("overflow", this.overflowing.has(b.id));
+      this.pending.delete(b.id);
+      this.setFit(el, b, fit);
     }
+  }
+
+  private setFit(el: HTMLElement, b: Block, fit: Fitted) {
+    this.setFont(el, b, fit.scale, fit.tight);
+    el.classList.toggle("overflow", fit.over);
   }
 
   private setFont(el: HTMLElement, b: Block, f: number, tight: boolean) {
@@ -325,36 +356,90 @@ export class Overlay {
     el.style.lineHeight = String(tight ? lead.tight : lead.normal);
   }
 
+  /** hold puts off fitting for ms, while pdf.js stretches the pages for a
+   * zoom before it draws them again (PdfView.onStretch). A fit holds at any
+   * scale, the font being in units of the page's, so a translation is
+   * fitted once, after the zoom, not at each scale it passes through. */
+  hold(ms: number) {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => {
+      this.holdTimer = undefined;
+      this.schedule();
+    }, ms);
+  }
+
   private schedule() {
-    if (this.frame || !this.pending.size) return;
+    if (this.frame || this.holdTimer !== undefined || !this.pending.size) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       this.fitPending();
     });
   }
 
-  /** fitPending shrinks each new translation until it fits its box. */
+  /** fitPending shrinks each new translation until it fits its box, a few
+   * at a time (fitAll), those on screen first, for FIT_BUDGET_MS a frame. */
   private fitPending() {
-    if (!this.doc) return;
-    const list = [...this.pending].filter((el) => el.isConnected && el.offsetParent !== null);
-    for (const el of list) {
-      this.pending.delete(el);
-      const b = this.doc.blocks[Number(el.dataset.id)];
-      if (!b) continue;
-      el.classList.remove("overflow");
-      const { scale: f, tight, over } = fitLeading((scale, t) => {
-        this.setFont(el, b, scale, t);
-        return {
-          tall: el.scrollHeight > el.clientHeight + 1,
-          wide: el.scrollWidth > el.clientWidth + sideSlack(parseFloat(getComputedStyle(el).fontSize)),
-        };
-      }, MIN_FIT);
-      this.fits.set(b.id, { scale: f, tight });
-      if (over) this.overflowing.add(b.id);
-      else this.overflowing.delete(b.id);
-      this.setFont(el, b, f, tight);
-      el.classList.toggle("overflow", over);
+    const doc = this.doc;
+    if (!doc) return;
+    const start = performance.now();
+    // The ones laid out: a hidden layer or view has nothing to measure, and
+    // keeps its blocks for when it shows (attach). The layout these read is
+    // the one the first round of fitting needs.
+    const list: [HTMLElement, Block][] = [];
+    const known: [HTMLElement, Block, Fitted][] = [];
+    for (const id of this.pending) {
+      const el = this.els.get(id);
+      const b = doc.blocks[id];
+      // Fitted meanwhile in the other view, while this one was hidden.
+      const fit = b && fitted.get(fitKey(doc, b, doc.items.get(id) ?? ""));
+      if (el && b && fit) known.push([el, b, fit]);
+      if (!el || !b || fit) this.pending.delete(id);
+      else if (el.isConnected && el.offsetParent !== null) list.push([el, b]);
     }
+    const shows = new Map<HTMLElement, boolean>();
+    const onScreen = (el: HTMLElement) => {
+      const layer = el.parentElement!;
+      let v = shows.get(layer);
+      if (v === undefined) {
+        const r = layer.getBoundingClientRect();
+        shows.set(layer, (v = r.bottom > 0 && r.top < innerHeight));
+      }
+      return v;
+    };
+    list.sort((a, b) => Number(onScreen(b[0])) - Number(onScreen(a[0])));
+    // Set after the reads, not to lay out between them.
+    for (const [el, b, fit] of known) this.setFit(el, b, fit);
+    let i = 0;
+    for (let t = performance.now(); i < list.length && (i === 0 || t - start < FIT_BUDGET_MS); ) {
+      const group = list.slice(i, (i += this.group));
+      this.fitGroup(doc, group);
+      const now = performance.now();
+      const each = (now - t) / group.length;
+      t = now;
+      if (each > 0) this.group = Math.round(Math.min(FIT_GROUP_MAX, Math.max(FIT_GROUP_MIN, FIT_GROUP_MS / each)));
+    }
+    if (i < list.length) this.schedule();
+  }
+
+  /** fitGroup fits translations together, all of each round's sizes set
+   * before any is measured. */
+  private fitGroup(doc: TranslationDoc, group: [HTMLElement, Block][]) {
+    for (const [el] of group) el.classList.remove("overflow");
+    const fits = fitAll(
+      group.length,
+      (i, t) => this.setFont(group[i]![0], group[i]![1], t.scale, t.tight),
+      (i) => measure(group[i]![0]),
+      MIN_FIT,
+    );
+    fits.forEach(({ scale, tight, over }, i) => {
+      const [el, b] = group[i]!;
+      const fit = { scale, tight, over };
+      this.pending.delete(b.id);
+      keepFit(fitKey(doc, b, doc.items.get(b.id) ?? ""), fit);
+      this.setFit(el, b, fit);
+    });
   }
 
   /** rehover finds the block under the pointer once in the next frame. */
@@ -403,7 +488,7 @@ export class Overlay {
     for (let id: number | undefined = head; id !== undefined; ) {
       const b: Block | undefined = this.doc.blocks[id];
       if (!b) break;
-      const el = this.layers.get(b.page)?.querySelector<HTMLElement>(`.tr-block[data-id="${id}"]`);
+      const el = this.els.get(id);
       if (el) {
         el.classList.add("shown");
         this.shown.push(el);
@@ -436,7 +521,7 @@ export class Overlay {
     const page = Number(pageEl?.dataset.pageNumber);
     const layer = this.layers.get(page);
     if (!pageEl || !layer || layer.parentElement !== pageEl) return null;
-    const probe = layer.querySelector<HTMLElement>(".tr-probe");
+    const probe = this.probes.get(layer);
     const scale = (probe?.getBoundingClientRect().width ?? 0) / PROBE;
     if (!scale) return null;
     const r = layer.getBoundingClientRect();
@@ -446,7 +531,7 @@ export class Overlay {
     let area = Infinity;
     for (const b of this.doc.byPage.get(page) ?? []) {
       if (px < b.x || px > b.x + b.w || py < b.y || py > b.y + b.h || b.w * b.h >= area) continue;
-      if (!layer.querySelector(`.tr-block[data-id="${b.id}"]`)) continue;
+      if (!this.els.has(b.id)) continue;
       best = b.id;
       area = b.w * b.h;
     }
@@ -457,7 +542,44 @@ export class Overlay {
     this.setDoc(null);
     cancelAnimationFrame(this.frame);
     cancelAnimationFrame(this.hoverFrame);
+    clearTimeout(this.holdTimer);
   }
+}
+
+/** measure tells how a block's translation lays out at the size it is set
+ * in. Read after the sizes of a round are set, it lays out once for them
+ * all. */
+function measure(el: HTMLElement): Measure {
+  return {
+    tall: el.scrollHeight > el.clientHeight + 1,
+    wide: el.scrollWidth > el.clientWidth + sideSlack(parseFloat(getComputedStyle(el).fontSize)),
+  };
+}
+
+/** The fits found, by paper, language, block, its box and its text: kept
+ * across overlays and documents, as both views of a paper lay out the same
+ * translations, and a paper opened again, or a language shown again, has
+ * the same. A fit holds at any scale (setFont), so a zoom keeps them. */
+const fitted = new Map<string, Fitted>();
+
+/** A translation's font scale and line height in its room, and whether it
+ * is too tall for it even at the smallest size. */
+interface Fitted {
+  scale: number;
+  tight: boolean;
+  over: boolean;
+}
+
+function fitKey(doc: TranslationDoc, b: Block, text: string): string {
+  const r = doc.room(b);
+  return [doc.paperId, doc.language, b.id, b.kind, b.size, b.x, b.y, b.w, b.h, r.w, r.h, text].join("\n");
+}
+
+/** keepFit keeps a fit, dropping the oldest past FITTED_MAX. */
+function keepFit(key: string, fit: Fitted) {
+  fitted.delete(key);
+  fitted.set(key, fit);
+  if (fitted.size > FITTED_MAX) fitted.delete(fitted.keys().next().value!);
 }
 
 const escapeHTML = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
