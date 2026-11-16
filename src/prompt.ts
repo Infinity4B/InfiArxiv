@@ -13,7 +13,13 @@ export function promptText(
 ): Promise<string | null> {
   return new Promise((resolve) => {
     let done = false;
-    const input = h("input", { type: "text", value: opts.value ?? "", placeholder: opts.placeholder, maxlength: opts.maxlength });
+    const input = h("input", {
+      type: "text",
+      value: opts.value ?? "",
+      placeholder: opts.placeholder,
+      maxlength: opts.maxlength,
+      "aria-label": title,
+    });
     const finish = (v: string | null) => {
       if (done) return;
       done = true;

@@ -15,7 +15,13 @@
   --accent-text: #fff;
   --ok: light-dark(#15803d, #4ade80);
   --warn: light-dark(#b45309, #fbbf24);
-  --danger: light-dark(#b91c1c, #f87171);
+  /* Danger is a deeper, cooler crimson than the brand red of --accent, so
+     the two are not mistaken for each other; what is under way, such as a
+     translation, is drawn in --progress, a neutral ink, not in either. */
+  --danger: light-dark(#a8153f, #f5759b);
+  --on-danger: light-dark(#fff, #1d1d1f);
+  --progress: light-dark(#55565c, #b4b4bb);
+  --focus-ring: var(--accent);
   --shadow: 0 10px 30px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.5));
   --radius: 8px;
   --titlebar: var(--mygo-titlebar-height, 44px);
@@ -660,3 +666,105 @@ body.peek-original .tr-layer { visibility: hidden; }
 }
 @keyframes tr-show { from { opacity: 0; } }
 .row-tight { display: flex; align-items: center; gap: 8px; }
+
+/* =====================================================================
+   Focus, selection and motion (#75). Kept together here, after the rules
+   they refine, so the sections above keep their layout and look.
+   ===================================================================== */
+
+/* -------------------------------------------------------------- colour */
+/* What is under way, a translation or a download, in a neutral ink: the
+   brand red read as an error. */
+.tag.busy { background: color-mix(in srgb, var(--progress) 14%, transparent); color: var(--progress); }
+.bar .fill { background: var(--progress); }
+.task-pill { background: color-mix(in srgb, var(--progress) 12%, var(--panel)); color: var(--text); }
+.task-pill-bar { background: color-mix(in srgb, var(--progress) 16%, transparent); }
+.badge-dot { background: var(--progress); color: var(--panel); }
+/* Text on the danger colour: white on the light crimson, ink on the dark
+   theme's lighter rose. */
+.toast.error, button.primary.danger { color: var(--on-danger); }
+
+/* ------------------------------------------------------- keyboard focus */
+/* One ring, in the accent colour, for whatever the keyboard reaches; a
+   click shows none (:focus-visible). :where keeps it weak, so the rows and
+   items below can draw it inside their edges, as the library rows do. The
+   accent stands out from the backgrounds it sits on by 4.5:1 or more,
+   light and dark (4.48:1 on the dark theme's grey panels; 3:1 is what a
+   focus ring needs). Fields keep their own focus style (border and glow). */
+:where(button, a[href], summary, input[type="checkbox"], input[type="radio"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: 2px;
+}
+/* Rows and items in lists that scroll or clip: the ring goes inside. */
+.menu button:focus-visible, .model-opt:focus-visible, .cat-item:focus-visible, .nav-item:focus-visible,
+.settings-nav button:focus-visible, .provider-item:focus-visible, .seg:focus-visible, .sel-popover button:focus-visible,
+.task-pill .icon-btn:focus-visible {
+  outline: 2px solid var(--focus-ring); outline-offset: -2px;
+}
+/* On a toast's own colour the ring takes the toast's text colour. */
+.toast button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+/* A dialog holds focus itself when nothing in it takes it (modal, ui.ts). */
+.modal:focus { outline: none; }
+
+/* Pressed. */
+button:active:not(:disabled):not([aria-disabled="true"]) { background: var(--border); }
+button.primary:active:not(:disabled), .send-btn:active:not(:disabled) { background: var(--accent) !important; filter: brightness(0.9); }
+button.primary.danger:active:not(:disabled) { background: var(--danger) !important; }
+button.link:active:not(:disabled) { background: none; opacity: 0.7; }
+.toast .toast-btn:active:not(:disabled), .toast .toast-action:active:not(:disabled) {
+  background: color-mix(in srgb, currentColor 25%, transparent);
+}
+
+/* ----------------------------------------------------------- selection */
+/* The app's own chrome is not text to select: a drag or a double click
+   there selects nothing. */
+.titlebar, .sidebar, .reader-toolbar, .ask-head, .ask-meta, .msg-foot, .modal-head, .settings-nav,
+.menu, .model-menu, .sel-popover, .tasks-head, .library-head, .resizer, .segmented, .zoom,
+button, .chip, .tag, .badge, .field-label, .discover-head {
+  -webkit-user-select: none; user-select: none;
+}
+/* What is read stays selectable, wherever it sits: the paper and its
+   translation, the answers, what is typed, error text, and the settings'
+   values. */
+input, textarea, [contenteditable]:not([contenteditable="false"]),
+.textLayer, .tr-block, .msg, .md, .sel-text, .confirm-text, .preview pre, .path-box,
+.toast-text, .msg-error > span, .task-msg, .test-out, .sync-status, .field-hint, .abstract {
+  -webkit-user-select: text; user-select: text;
+}
+/* Except while the assistant panel is being resized (see .resizing above). */
+.resizing, .resizing * { -webkit-user-select: none; user-select: none; }
+
+/* -------------------------------------------------------------- motion */
+/* The side panels fade in and out, and slide a few pixels. Their widths
+   snap: the PDF view refits to its width (pdfview.ts), which a width
+   transition would make it redo on every frame. Closing, a panel keeps its
+   place until it has faded (allow-discrete). */
+.sidebar, .ask-panel {
+  transition: opacity 0.16s ease, translate 0.16s ease, display 0.16s allow-discrete;
+}
+.no-sidebar .sidebar { opacity: 0; translate: -8px 0; }
+.no-assistant .ask-panel { opacity: 0; translate: 8px 0; }
+@starting-style {
+  .sidebar { opacity: 0; translate: -8px 0; }
+  .ask-panel { opacity: 0; translate: 8px 0; }
+}
+/* Menus, popovers and dialogs come in; gone, they go at once. */
+.menu, .model-menu, .tasks-popover, .sel-popover {
+  transform-origin: top; transition: opacity 0.12s ease-out, scale 0.12s ease-out;
+}
+.overlay { transition: opacity 0.15s ease-out; }
+.modal { transition: opacity 0.15s ease-out, scale 0.15s ease-out, translate 0.15s ease-out; }
+@starting-style {
+  .menu, .model-menu, .tasks-popover, .sel-popover { opacity: 0; scale: 0.97; }
+  .overlay { opacity: 0; }
+  .modal { opacity: 0; scale: 0.98; translate: 0 6px; }
+}
+/* Without motion, things fade in place, and nothing blinks. */
+@media (prefers-reduced-motion: reduce) {
+  .no-sidebar .sidebar, .no-assistant .ask-panel { translate: none; }
+  @starting-style {
+    .sidebar, .ask-panel, .modal { translate: none; }
+    .menu, .model-menu, .tasks-popover, .sel-popover, .modal { scale: none; }
+  }
+  .cursor { animation: none; }
+  .bar .fill, .task-pill-bar { transition: none; }
+}
