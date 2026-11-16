@@ -12,6 +12,7 @@ import { clear, errorMessage, h, icon, iconButton, modal, run, setText, shortAut
 import { LAYOUT_VERSION } from "./layout";
 import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
 import { texNode, texPlain } from "./texmeta";
+import { ZOOM_STEP } from "./zoom";
 
 /** "hover" shows the original, and a paragraph's translation while the
  * pointer is over it. */
@@ -51,9 +52,9 @@ export class Reader {
   /** The zoom controls, which a narrow toolbar leaves to the "更多" menu. */
   private zoomGroup = h(
     "div.zoom",
-    iconButton("minus", "缩小 (⌘-)", () => this.zoom(1 / 1.15)),
+    iconButton("minus", "缩小 (⌘-)", () => this.zoom(1 / ZOOM_STEP)),
     this.scaleLabel,
-    iconButton("plus", "放大 (⌘+)", () => this.zoom(1.15)),
+    iconButton("plus", "放大 (⌘+)", () => this.zoom(ZOOM_STEP)),
     iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
     this.pageLabel,
   );
@@ -118,17 +119,13 @@ export class Reader {
       };
       view.onPageRendered = (page, div) => overlay.attach(page, div);
       view.onUserInput = () => (this.driver = view);
-      // Only the view the user drives moves the other, once per frame:
-      // writing the scroll position of the view being scrolled would
-      // fight its momentum scrolling. The other takes its scale too, and
-      // its horizontal place when zoomed in.
-      view.el.addEventListener("scroll", () => {
-        if (this.mode !== "split" || this.driver !== view || this.syncFrame) return;
-        this.syncFrame = requestAnimationFrame(() => {
-          this.syncFrame = 0;
-          void this.other(view).setViewState(view.viewState);
-        });
-      }, { passive: true });
+      // A pinch zooms the view under the pointer; the other follows, even
+      // when the zoom leaves the scroll position as it was.
+      view.onUserZoom = () => {
+        this.driver = view;
+        this.follow(view);
+      };
+      view.el.addEventListener("scroll", () => this.follow(view), { passive: true });
       // A right or control click keeps the selection that was there before
       // it; WebKit selects the word under the pointer as it opens a menu.
       let hadSelection = false;
@@ -152,8 +149,8 @@ export class Reader {
     document.addEventListener("keydown", (e) => {
       if (!this.paper || !this.el.isConnected) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && (e.key === "=" || e.key === "+")) (e.preventDefault(), this.zoom(1.15));
-      else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / 1.15));
+      if (mod && (e.key === "=" || e.key === "+")) (e.preventDefault(), this.zoom(ZOOM_STEP));
+      else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / ZOOM_STEP));
       else if (mod && e.key === "0") (e.preventDefault(), this.fit());
     });
     // Holding ⌥ shows the original under the translation, except while
@@ -180,6 +177,20 @@ export class Reader {
 
   private other(view: PdfView): PdfView {
     return view === this.left ? this.right : this.left;
+  }
+
+  /** follow moves the other view of the split to where the user takes
+   * this one. Only the view the user drives moves the other, once per
+   * frame: writing the scroll position of the view being scrolled would
+   * fight its momentum scrolling. The other takes its scale too, stretched
+   * as the user zooms (see PdfView.setViewState), and its horizontal place
+   * when zoomed in. */
+  private follow(view: PdfView) {
+    if (this.mode !== "split" || this.driver !== view || this.syncFrame) return;
+    this.syncFrame = requestAnimationFrame(() => {
+      this.syncFrame = 0;
+      void this.other(view).setViewState(view.viewState);
+    });
   }
 
   /** syncView makes one view show what the other shows: scale, page, and
@@ -377,11 +388,13 @@ export class Reader {
     void this.layout();
   }
 
+  /** zoom zooms both views by a step about their centres: the pages are
+   * stretched at once and drawn once the steps stop (PdfView.zoomTo). */
   private zoom(f: number) {
     // Both views take one scale, even if they had different ones.
     const scale = this.primary.scale * f;
-    this.left.scale = scale;
-    this.right.scale = scale;
+    this.left.zoomTo(scale);
+    this.right.zoomTo(scale);
   }
   private fit() {
     this.left.fitWidth();
@@ -549,8 +562,8 @@ export class Reader {
     const items: MenuItem[] = [];
     // A narrow toolbar leaves its zoom controls here.
     if (getComputedStyle(this.zoomGroup).display === "none") {
-      items.push(["minus", `缩小 (⌘-)`, () => this.zoom(1 / 1.15)]);
-      items.push(["plus", `放大 (⌘+)`, () => this.zoom(1.15)]);
+      items.push(["minus", `缩小 (⌘-)`, () => this.zoom(1 / ZOOM_STEP)]);
+      items.push(["plus", `放大 (⌘+)`, () => this.zoom(ZOOM_STEP)]);
       items.push(["fit", "适合宽度 (⌘0)", () => this.fit()]);
       items.push(null);
     }
