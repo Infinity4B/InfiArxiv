@@ -161,3 +161,19 @@ export const languageNames: Record<string, string> = {
   pl: "Polski",
   ar: "العربية",
 };
+
+/** The short marks of the translation languages, for the library's rows:
+ * a character for the languages written in them, the code for others. */
+const languageTags: Record<string, string> = {
+  "zh-Hans": "中",
+  "zh-Hant": "繁",
+  ja: "日",
+  ko: "韩",
+  "pt-BR": "PT-BR",
+  "pt-PT": "PT",
+};
+
+/** languageTag is a translation language's short mark: 中, 繁, EN, 日… */
+export function languageTag(code: string): string {
+  return languageTags[code] ?? code.toUpperCase();
+}

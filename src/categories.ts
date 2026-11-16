@@ -2,6 +2,8 @@
 // the dialog that puts a paper in categories, and the choice of category
 // for papers added from arXiv.
 import { LibraryService, events, type LibraryPaper } from "./mygo";
+import { listAction, placeCategory } from "./listnav";
+import { promptText } from "./prompt";
 import { popupMenu } from "./reader";
 import { Signal, papers, upsertPaper } from "./state";
 import { texNode } from "./texmeta";
@@ -66,6 +68,10 @@ void LibraryService.categories().then(setCategories);
 const paperType = "application/x-infiarxiv-paper";
 const categoryType = "application/x-infiarxiv-category";
 
+/** The category being dragged among the others: what is dragged cannot be
+ * read before the drop, only its type. */
+let draggedCategory: string | null = null;
+
 /** dragPaper starts dragging a paper of the library onto a category. */
 export function dragPaper(e: DragEvent, p: LibraryPaper) {
   if (!e.dataTransfer) return;
@@ -99,7 +105,7 @@ export class CategoryList {
       }),
       categories.value.map((c, i) =>
         this.row("tag", c, count.get(c) ?? 0, v.category === c, () => setView({ category: v.category === c ? null : c }), {
-          menu: (e) => this.menu(e, c, i),
+          menu: (at) => this.menu(at, c, i),
           drop: (id) => void addToCategory(id, c),
           name: c,
         }),
@@ -114,7 +120,7 @@ export class CategoryList {
     n: number,
     active: boolean,
     onclick: () => void,
-    opts: { title?: string; menu?: (e: MouseEvent) => void; drop?: (paperId: string) => void; name?: string } = {},
+    opts: { title?: string; menu?: (at: HTMLElement | { x: number; y: number }) => void; drop?: (paperId: string) => void; name?: string } = {},
   ) {
     const el = h(
       "button.cat-item",
@@ -125,7 +131,13 @@ export class CategoryList {
         oncontextmenu: (e: MouseEvent) => {
           if (!opts.menu) return;
           e.preventDefault();
-          opts.menu(e);
+          opts.menu({ x: e.clientX, y: e.clientY });
+        },
+        // The context-menu key and Shift+F10 open the menu from the keyboard.
+        onkeydown: (e: KeyboardEvent) => {
+          if (!opts.menu || listAction(e, 0, 1) !== "menu") return;
+          e.preventDefault();
+          opts.menu(e.currentTarget as HTMLElement);
         },
       },
       icon(ic, 14),
@@ -136,38 +148,49 @@ export class CategoryList {
       const types = e.dataTransfer?.types ?? [];
       return (types.includes(paperType) && !!opts.drop) || (types.includes(categoryType) && opts.name !== undefined);
     };
+    // A paper dropped on a category goes in it, so the whole row lights up;
+    // a category dropped among the others goes before or after the row,
+    // by the half it is over, so a line shows where.
+    const placing = (e: DragEvent): string[] | null => {
+      if (!draggedCategory || opts.name === undefined || !e.dataTransfer?.types.includes(categoryType)) return null;
+      const r = el.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height / 2;
+      const order = placeCategory(categories.value, draggedCategory, opts.name, after);
+      el.classList.toggle("drop-before", !!order && !after);
+      el.classList.toggle("drop-after", !!order && after);
+      return order;
+    };
+    const unmark = () => el.classList.remove("drop", "drop-before", "drop-after");
     el.addEventListener("dragover", (e) => {
       if (!accepts(e)) return;
       e.preventDefault();
-      el.classList.add("drop");
+      if (e.dataTransfer?.types.includes(paperType)) el.classList.add("drop");
+      else placing(e);
     });
-    el.addEventListener("dragleave", () => el.classList.remove("drop"));
+    el.addEventListener("dragleave", unmark);
     el.addEventListener("drop", (e) => {
-      el.classList.remove("drop");
+      const order = placing(e);
+      unmark();
       if (!accepts(e)) return;
       e.preventDefault();
       const paper = e.dataTransfer!.getData(paperType);
-      const moved = e.dataTransfer!.getData(categoryType);
       if (paper) opts.drop?.(paper);
-      else if (moved && opts.name !== undefined && moved !== opts.name) {
-        // A category dropped on another goes before it.
-        const list = categories.value.filter((c) => c !== moved);
-        list.splice(list.indexOf(opts.name), 0, moved);
-        void reorder(list);
-      }
+      else if (order) void reorder(order);
     });
     if (opts.name !== undefined) {
       const name = opts.name;
       el.draggable = true;
       el.addEventListener("dragstart", (e) => {
+        draggedCategory = name;
         e.dataTransfer?.setData(categoryType, name);
         if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
       });
+      el.addEventListener("dragend", () => (draggedCategory = null));
     }
     return el;
   }
 
-  private menu(e: MouseEvent, c: string, i: number) {
+  private menu(at: HTMLElement | { x: number; y: number }, c: string, i: number) {
     const list = categories.value;
     const move = (to: number) => {
       const next = list.slice();
@@ -175,12 +198,12 @@ export class CategoryList {
       next.splice(to, 0, c);
       void reorder(next);
     };
-    popupMenu({ x: e.clientX, y: e.clientY }, [
+    popupMenu(at, [
       ["edit", "重命名…", () => void renameCategory(c)],
       ["chevronUp", "上移", () => move(i - 1), i === 0 ? "已在最前" : undefined],
       ["chevronDown", "下移", () => move(i + 1), i === list.length - 1 ? "已在最后" : undefined],
       null,
-      ["trash", "删除分类", () => void deleteCategory(c)],
+      ["trash", "删除分类", () => void deleteCategory(c), undefined, true],
     ]);
   }
 }
@@ -199,35 +222,7 @@ async function addToCategory(id: string, c: string) {
 
 /** promptName asks for a category name. */
 function promptName(title: string, value: string, okLabel: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    let done = false;
-    const input = h("input", { type: "text", value, placeholder: "例如：KV Cache、推理加速", maxlength: 40 });
-    const finish = (v: string | null) => {
-      if (done) return;
-      done = true;
-      close();
-      resolve(v);
-    };
-    const submit = () => {
-      const v = input.value.trim();
-      if (v) finish(v);
-      else input.focus();
-    };
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !isIME(e)) submit();
-    });
-    const close = modal(
-      title,
-      h(
-        "div.confirm",
-        input,
-        h("div.actions", h("button", { onclick: () => finish(null) }, "取消"), h("button.primary", { onclick: submit }, okLabel)),
-      ),
-      { width: 380, onClose: () => finish(null) },
-    );
-    input.focus();
-    input.select();
-  });
+  return promptText(title, { value, okLabel, placeholder: "例如：KV Cache、推理加速", maxlength: 40 });
 }
 
 async function newCategory() {

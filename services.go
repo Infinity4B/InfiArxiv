@@ -486,11 +486,23 @@ func (*LibraryService) Rename(id, title string) (library.Paper, error) {
 	if err != nil {
 		return library.Paper{}, err
 	}
-	title = strings.TrimSpace(title)
+	p, err := renamePaper(c.lib, id, title)
+	if err != nil {
+		return p, err
+	}
+	// The reader's title bar and the other views follow, as with starring.
+	_ = PaperChanged.Broadcast(p)
+	return p, nil
+}
+
+// renamePaper gives a paper of lib the title, its spaces and line breaks
+// folded to single spaces, as a title pasted from a PDF has them.
+func renamePaper(lib *library.Library, id, title string) (library.Paper, error) {
+	title = strings.Join(strings.Fields(title), " ")
 	if title == "" {
 		return library.Paper{}, errors.New("标题不能为空")
 	}
-	return c.lib.Update(id, func(p *library.Paper) { p.Title = title })
+	return lib.Update(id, func(p *library.Paper) { p.Title = title })
 }
 
 // Opened records that a paper was opened, and on which page.

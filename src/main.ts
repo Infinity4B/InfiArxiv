@@ -6,13 +6,15 @@ import { Discover } from "./discover";
 import { openLinksExternally } from "./extlinks";
 import { importReport, isFileDrag, isOutside } from "./importing";
 import { openLayer } from "./keys";
+import { listAction, rovingRow } from "./listnav";
 import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
-import { Reader, popupMenu } from "./reader";
+import { renamePaper } from "./prompt";
+import { Reader, popupMenu, type MenuItem } from "./reader";
 import { openSettings } from "./settings";
-import { busyPapers, isActive, languageNames, openPaperId, paperById, papers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
-import { clear, h, icon, iconButton, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
+import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, papers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
+import { clear, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
-import { texNode, titleMatches } from "./texmeta";
+import { texNode, texPlain, titleMatches } from "./texmeta";
 import "./style.css";
 
 const assistant = new AssistantPanel();
@@ -24,7 +26,15 @@ openLinksExternally();
 // ------------------------------------------------------------------ shell
 
 const filter = h("input.filter", { type: "search", placeholder: "筛选文献库…", oninput: () => renderLibrary() });
-const libraryList = h("div.library-list");
+// ↓ in the filter goes on to the papers it leaves.
+filter.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" || isIME(e)) return;
+  const row = libraryRows()[0];
+  if (!row) return;
+  e.preventDefault();
+  focusRow(row);
+});
+const libraryList = h("div.library-list", { role: "listbox", "aria-label": "文献库" });
 const tasksBtn = h("button.icon-btn.tasks-btn", { title: "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) }, icon("languages"));
 const discoverNav = h("button.nav-item", { onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
 const categoryList = new CategoryList();
@@ -107,6 +117,55 @@ function toggleAssistant(show?: boolean) {
 /** The papers being translated when the list was drawn (busyPapers): the
  * list is drawn again when they change, not as a translation goes on. */
 let libraryBusy = "";
+/** The paper whose row is the list's one tab stop, and where that row was:
+ * Tab comes back to it, and drawing the list again keeps it. */
+let rovingId: string | null = null;
+let rovingIndex = -1;
+/** The open paper the list last scrolled to, and where its row was. */
+let shownOpen = "";
+
+const libraryRows = () => [...libraryList.querySelectorAll<HTMLElement>(".lib-item")];
+
+/** focusRow gives a row the tab stop and the focus, scrolling it into view. */
+function focusRow(row: HTMLElement) {
+  for (const r of libraryRows()) r.tabIndex = r === row ? 0 : -1;
+  row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: "nearest" });
+}
+
+// Wherever focus comes into the list, by Tab or a click, that row keeps
+// the tab stop.
+libraryList.addEventListener("focusin", (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>(".lib-item");
+  if (!row) return;
+  rovingId = row.dataset.id ?? null;
+  rovingIndex = libraryRows().indexOf(row);
+  for (const r of libraryRows()) r.tabIndex = r === row ? 0 : -1;
+});
+
+libraryList.addEventListener("keydown", (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>(".lib-item");
+  // A menu open over the list, as from a right click, takes the arrows.
+  if (!row || e.target !== row || document.querySelector(".menu")) return;
+  const rows = libraryRows();
+  const act = listAction(e, rows.indexOf(row), rows.length);
+  if (act === undefined) return;
+  e.preventDefault();
+  const p = paperById(row.dataset.id ?? null);
+  if (typeof act === "object") {
+    const to = rows[act.move];
+    if (to) focusRow(to);
+  } else if (!p) {
+    return;
+  } else if (act === "open") {
+    openPaperId.set(p.id);
+  } else if (act === "menu") {
+    libraryMenu(row, p);
+  } else {
+    // The Go side asks first, naming the paper and its conversations.
+    void run(() => LibraryService.delete(p.id));
+  }
+});
 
 function renderLibrary() {
   const q = filter.value.trim().toLowerCase();
@@ -118,20 +177,32 @@ function renderLibrary() {
   const current = openPaperId.value;
   libraryBusy = busyPapers(tasks.value);
   const active = new Set(tasks.value.filter(isActive).map((t) => t.paperId));
+  // Focus on a row stays on its paper's row; were the paper gone, as when
+  // it was deleted from the keyboard, on the row after it. Away from the
+  // list, Tab comes back to the open paper.
+  const hadFocus = libraryList.contains(document.activeElement);
+  const ids = list.map((p) => p.id);
+  const roving = rovingRow(ids, hadFocus || current === null || !ids.includes(current) ? rovingId : current, rovingIndex, current);
   clear(
     libraryList,
     list.length === 0 ? (papers.value.length ? h("div.lib-empty", emptyText() ?? "没有匹配的论文") : emptyLibrary()) : null,
-    list.map((p) =>
+    list.map((p, i) =>
       h(
         "div.lib-item",
         {
           class: p.id === current ? "active" : "",
+          role: "option",
+          "aria-selected": p.id === current ? "true" : "false",
+          tabindex: i === roving ? "0" : "-1",
+          dataset: { id: p.id },
+          // Long titles are cut to two lines; the tooltip has them whole.
+          title: texPlain(p.title),
           draggable: "true",
           ondragstart: (e: DragEvent) => dragPaper(e, p),
           onclick: () => openPaperId.set(p.id),
           oncontextmenu: (e: MouseEvent) => {
             e.preventDefault();
-            libraryMenu(e.currentTarget as HTMLElement, p);
+            libraryMenu({ x: e.clientX, y: e.clientY }, p);
           },
         },
         h("div.lib-title", p.starred ? h("span.star", "★ ") : null, texNode(p.title)),
@@ -141,12 +212,30 @@ function renderLibrary() {
           active.has(p.id)
             ? h("span.tag.busy", "翻译中")
             : p.translations.length
-              ? h("span.tag.done", p.translations.map((t) => languageNames[t.language]?.slice(0, 2) ?? t.language).join(" "))
+              ? h(
+                  "span.tag.done",
+                  { title: `已有译文：${p.translations.map((t) => languageNames[t.language] ?? t.language).join("、")}` },
+                  p.translations.map((t) => languageTag(t.language)).join(" "),
+                )
               : null,
         ),
       ),
     ),
   );
+  const rows = libraryRows();
+  const keep = rows[roving];
+  rovingId = keep?.dataset.id ?? null;
+  rovingIndex = roving;
+  if (hadFocus && keep) keep.focus({ preventScroll: true });
+  // A paper opened, here or elsewhere, as from the discover page or the
+  // tasks, comes into view, also when opening it moves it to the top of
+  // the library; the list stays where the user scrolled it otherwise, as
+  // while filtering.
+  const open = `${current}@${papers.value.findIndex((p) => p.id === current)}`;
+  if (open !== shownOpen) {
+    shownOpen = open;
+    rows.find((r) => r.dataset.id === current)?.scrollIntoView({ block: "nearest" });
+  }
 }
 
 /** emptyLibrary is the empty library, with the ways to fill it. */
@@ -166,15 +255,33 @@ function searchArxiv() {
   else openPaperId.set(null);
 }
 
-function libraryMenu(anchor: HTMLElement, p: LibraryPaper) {
-  popupMenu(anchor, [
+/** libraryMenu is a paper's menu in the library, at the pointer or under
+ * its row, in groups, the destructive item last and apart. */
+function libraryMenu(at: HTMLElement | { x: number; y: number }, p: LibraryPaper) {
+  const items: MenuItem[] = [
     ["book", "打开", () => openPaperId.set(p.id)],
+    null,
+    ["edit", "重命名…", () => void renameFromList(p)],
     ["star", p.starred ? "取消星标" : "加星标", () => void run(async () => upsertPaper(await LibraryService.setStarred(p.id, !p.starred)))],
     ...paperMenuItems(p),
+    null,
     ["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))],
-    ...(p.absUrl ? [["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)] as [string, string, () => void]] : []),
-    ["trash", "删除", () => void run(() => LibraryService.delete(p.id))],
-  ]);
+    p.absUrl ? ["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)] : null,
+    null,
+    ["trash", "删除", () => void run(() => LibraryService.delete(p.id)), undefined, true],
+  ];
+  // Without a link to arXiv, its separator is the next one.
+  popupMenu(at, items.filter((it, i) => it !== null || items[i + 1] !== null));
+}
+
+/** renameFromList renames a paper and, if the dialog took the focus from
+ * its row, gives it back to the row, now drawn again. */
+async function renameFromList(p: LibraryPaper) {
+  const fromRow = libraryList.contains(document.activeElement);
+  await renamePaper(p);
+  if (!fromRow || (document.activeElement && document.activeElement !== document.body)) return;
+  const row = libraryRows().find((r) => r.dataset.id === p.id);
+  if (row) focusRow(row);
 }
 
 /** importPDFs imports the PDFs at paths, or those the user picks, and
