@@ -3,6 +3,8 @@
 import { Channel } from "mygo-runtime";
 import { Generation, excerpt, failedQuestion, placeholder, quickActions, shownText, upsertThread, type Question, type QuickAction } from "./askflow";
 import { renderMarkdown } from "./markdown";
+import { wait } from "./mdblocks";
+import { StreamingMarkdown } from "./mdstream";
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread, type Turn } from "./mygo";
 import { settings } from "./state";
@@ -12,6 +14,21 @@ import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, modal, 
 interface Draft {
   selection: Selection;
 }
+
+/** The answer being generated, while its thread is open or not. */
+interface Live {
+  thread: Thread;
+  /** text is the answer so far. */
+  text: string;
+  /** el is the element showing it while its thread is shown. */
+  el: HTMLElement | null;
+  view: StreamingMarkdown;
+}
+
+/** How often, at most, an answer streaming in is shown again, in ms. */
+const streamInterval = 60;
+/** How close to the end of the conversation, in px, still is at its end. */
+const nearEnd = 32;
 
 export class AssistantPanel {
   readonly el: HTMLElement;
@@ -26,9 +43,12 @@ export class AssistantPanel {
   private showList = false;
   /** The answer being generated; see Generation for what stops it. */
   private gen = new Generation();
-  /** The text of that answer so far, and the element showing it while its
-   * thread is open. */
-  private live: { thread: Thread; text: string; el: HTMLElement | null } | null = null;
+  private live: Live | null = null;
+  /** Whether the conversation keeps to its end as the answer grows: until
+   * the user scrolls up to read, and again once they are back at the end. */
+  private follow = true;
+  private lastTop = 0;
+  private toEnd: HTMLButtonElement;
   /** Why the last first question failed before its thread was saved. */
   private draftError: string | null = null;
   private closeModelMenu: (() => void) | null = null;
@@ -52,7 +72,13 @@ export class AssistantPanel {
   onOrphans: ((count: number) => void) | null = null;
 
   constructor() {
-    this.body = h("div.ask-body");
+    this.body = h("div.ask-body", { onscroll: () => this.scrolled() });
+    this.toEnd = h(
+      "button.ask-to-end",
+      { type: "button", hidden: true, title: "回到底部，继续跟随回答", onclick: () => this.backToEnd() },
+      icon("chevronDown", 14),
+      "回到底部",
+    );
     this.quote = h("div.ask-quote");
     this.input = h("textarea.ask-input", {
       rows: 2,
@@ -80,7 +106,7 @@ export class AssistantPanel {
           iconButton("plus", "新对话", () => void this.newThread()),
         ),
       ),
-      this.body,
+      h("div.ask-scroll", this.body, this.toEnd),
       h("div.ask-composer", this.quote, h("div.ask-row", this.input, this.sendBtn), h("div.ask-meta")),
     );
     settings.on(() => this.renderMeta(), true);
@@ -381,27 +407,29 @@ export class AssistantPanel {
     thread.turns = [...kept, { role: "user", content: question, label, at: new Date().toISOString() }];
     this.current = thread;
     this.draft = null;
-    const live = { thread, text: "", el: null as HTMLElement | null };
+    const live: Live = { thread, text: "", el: null, view: new StreamingMarkdown() };
     this.live = live;
     this.render();
-    this.scrollToEnd();
 
-    let pending = false;
+    // The answer is shown again at most once an interval, rendering only
+    // its block being written (see StreamingMarkdown).
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let last = 0;
+    const show = () => {
+      timer = null;
+      last = performance.now();
+      if (this.live !== live || !live.el?.isConnected) return;
+      live.view.update(live.text);
+      this.keepToEnd();
+    };
     const ch = new Channel<string>((delta) => {
       live.text += delta;
-      if (pending) return;
-      pending = true;
-      requestAnimationFrame(() => {
-        pending = false;
-        if (!live.el?.isConnected) return;
-        const md = live.el.querySelector(".md")!;
-        md.innerHTML = renderMarkdown(live.text);
-        md.appendChild(h("span.cursor"));
-        this.scrollToEnd(true);
-      });
+      timer ??= setTimeout(show, wait(performance.now(), last, streamInterval));
     });
     const paperId = this.paperId;
+    const shown = thread.turns.length;
     const done = this.gen.run(thread, ch, AssistantService.ask(req, ch), (o) => {
+      if (timer) clearTimeout(timer);
       if (this.live === live) this.live = null;
       this.updateSend();
       if (this.paperId !== paperId) return;
@@ -422,7 +450,7 @@ export class AssistantPanel {
         if (!label && !this.input.value.trim()) this.input.value = question;
         this.autosize();
       }
-      this.render();
+      if (!this.settle(live, shown)) this.render(true);
     });
     this.updateSend();
     await done;
@@ -436,14 +464,61 @@ export class AssistantPanel {
     this.renderMeta();
   }
 
-  private scrollToEnd(onlyIfNear = false) {
-    const b = this.body;
-    if (onlyIfNear && b.scrollHeight - b.scrollTop - b.clientHeight > 160) return;
-    b.scrollTop = b.scrollHeight;
+  /**
+   * settle shows the answer live showed, now that it has ended, in place of
+   * it when the conversation is still shown as it was, with shown turns
+   * before the answer: what is read or selected in it stays. It reports
+   * whether it could.
+   */
+  private settle(live: Live, shown: number): boolean {
+    const t = this.current;
+    const turn = t?.turns.at(-1);
+    if (!t || !turn || this.showList || !live.el?.isConnected || turn.role !== "assistant" || t.turns.length !== shown + 1) return false;
+    live.el.classList.remove("streaming");
+    live.view.finish(turn.content || "");
+    live.el.append(...this.answerEnd(t, turn, t.turns.length - 1));
+    this.keepToEnd();
+    return true;
   }
 
-  private render() {
-    this.renderBody();
+  private scrollToEnd() {
+    this.body.scrollTop = this.body.scrollHeight;
+  }
+
+  /** backToEnd scrolls to the end of the conversation, to follow the
+   * answer again. */
+  private backToEnd() {
+    this.follow = true;
+    this.keepToEnd();
+  }
+
+  /** keepToEnd scrolls to the end of the conversation if it follows the
+   * answer, and shows the button back to it if not. */
+  private keepToEnd() {
+    if (this.follow) this.scrollToEnd();
+    this.toEnd.hidden = this.follow || !this.live?.el?.isConnected;
+  }
+
+  /** scrolled follows the answer again at the end of the conversation, and
+   * stops when the user scrolls up from it. */
+  private scrolled() {
+    const b = this.body;
+    const top = b.scrollTop;
+    const gap = b.scrollHeight - top - b.clientHeight;
+    // At the very end, as when an answer shrinks; scrolling up, the user
+    // reads back; scrolling down near the end, they are back.
+    if (gap <= 1) this.follow = true;
+    else if (top < this.lastTop - 1) this.follow = false;
+    else if (gap <= nearEnd) this.follow = true;
+    this.lastTop = top;
+    this.toEnd.hidden = this.follow || !this.live?.el?.isConnected;
+  }
+
+  /** render shows the panel again; keep keeps the conversation where it
+   * was scrolled to, not at its end, unless it follows the answer. */
+  private render(keep = false) {
+    const top = this.body.scrollTop;
+    const conversation = this.renderBody();
     const o = this.orphan;
     if (o) {
       this.body.prepend(
@@ -454,9 +529,18 @@ export class AssistantPanel {
         ),
       );
     }
+    if (!conversation) {
+      this.toEnd.hidden = true;
+      return;
+    }
+    if (!keep) this.follow = true;
+    else if (!this.follow) this.body.scrollTop = top;
+    this.keepToEnd();
   }
 
-  private renderBody() {
+  /** renderBody shows what the panel shows, and reports whether that is a
+   * conversation. */
+  private renderBody(): boolean {
     this.renderQuote();
     this.renderMeta();
     this.input.placeholder = placeholder({
@@ -466,7 +550,10 @@ export class AssistantPanel {
       selection: !!this.draft?.selection.text,
     });
     if (!this.paperId) {
-      if (this.showList) return this.renderOrphans();
+      if (this.showList) {
+        this.renderOrphans();
+        return false;
+      }
       clear(
         this.body,
         h(
@@ -478,9 +565,12 @@ export class AssistantPanel {
             : null,
         ),
       );
-      return;
+      return false;
     }
-    if (this.showList || (this.orphan && !this.current)) return this.renderList();
+    if (this.showList || (this.orphan && !this.current)) {
+      this.renderList();
+      return false;
+    }
     if (!this.current) {
       clear(
         this.body,
@@ -500,16 +590,15 @@ export class AssistantPanel {
               : null,
         ),
       );
-      return;
+      return false;
     }
     const t = this.current;
-    const canRetry = !this.gen.active && failedQuestion(t.turns) !== null;
     const live = this.live?.thread === t ? this.live : null;
     if (live) {
       const md = h("div.md");
-      md.innerHTML = renderMarkdown(live.text);
-      md.appendChild(h("span.cursor"));
       live.el = h("div.msg.assistant.streaming", md);
+      live.view.mount(md);
+      live.view.update(live.text);
     }
     clear(
       this.body,
@@ -526,23 +615,28 @@ export class AssistantPanel {
                   md.innerHTML = renderMarkdown(turn.content || "");
                   return md;
                 })(),
-                turn.error
-                  ? h(
-                      "div.msg-error",
-                      icon("alert", 14),
-                      h("span", turn.error),
-                      canRetry && i === t.turns.length - 1
-                        ? h("button.link.retry", { title: "重新发送这个问题", onclick: () => this.retry() }, icon("refresh", 13), "重试")
-                        : null,
-                    )
-                  : null,
-                this.answerFoot(turn),
+                ...this.answerEnd(t, turn, i),
               ),
         ),
         live?.el,
       ),
     );
-    this.scrollToEnd();
+    return true;
+  }
+
+  /** answerEnd is what follows the i-th turn of t, an answer: its error,
+   * to retry if it is the last, and its foot. */
+  private answerEnd(t: Thread, turn: Turn, i: number): HTMLElement[] {
+    const canRetry = !this.gen.active && i === t.turns.length - 1 && failedQuestion(t.turns) !== null;
+    const error = turn.error
+      ? h(
+          "div.msg-error",
+          icon("alert", 14),
+          h("span", turn.error),
+          canRetry ? h("button.link.retry", { title: "重新发送这个问题", onclick: () => this.retry() }, icon("refresh", 13), "重试") : null,
+        )
+      : null;
+    return [error, this.answerFoot(turn)].filter((e): e is HTMLDivElement => e !== null);
   }
 
   /** answerFoot is the line under an answer: its model and usage, with
