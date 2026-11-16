@@ -13,6 +13,8 @@ import { LAYOUT_VERSION } from "./layout";
 import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
 import { texNode, texPlain } from "./texmeta";
 import { ZOOM_STEP } from "./zoom";
+import { preparingShare, preparingText, type Preparing } from "./loading";
+import { ViewStatus, type StatusAction } from "./viewstatus";
 
 /** "hover" shows the original, and a paragraph's translation while the
  * pointer is over it. */
@@ -43,7 +45,18 @@ export class Reader {
   private reshowTimer: ReturnType<typeof setTimeout> | undefined;
   private paper: LibraryPaper | null = null;
   private mode: Mode = "original";
-  private loaded = { left: "", right: "" };
+  /** The file the left view opened, or is opening, for the paper. The
+   * right view shows the same document (see shareRight). */
+  private loadedFile = "";
+  /** The left view's load under way, which whatever needs the original
+   * waits for rather than starting another. */
+  private leftLoad: Promise<boolean> | null = null;
+  /** Why the paper's PDF could not be opened; the stage shows it, with a
+   * way to try again, until then. */
+  private failure: string | null = null;
+  /** What each view shows while its pages are not there. */
+  private statusLeft = new ViewStatus();
+  private statusRight = new ViewStatus();
   /** Where a view taken out of the stage was, in which document, to
    * return there. */
   private parked = new Map<PdfView, { doc: PdfView["document"]; state: ViewState }>();
@@ -65,7 +78,12 @@ export class Reader {
   /** In split view, the view the user scrolls; the other follows it. */
   private driver: PdfView | null = null;
   private syncFrame = 0;
-  private extracting = false;
+  /** A translation is being started: its paragraphs found, page by page,
+   * then the task queued; the toolbar shows how far, in place of the
+   * button. Null when none is. */
+  private preparing: Preparing | null = null;
+  /** Updates the toolbar's pill for preparing in place; null without one. */
+  private preparePill: (() => void) | null = null;
   private saving = false;
   /** The open paper's paragraphs were found by an older version of the
    * detection: its translation shows, but a new one would be better. */
@@ -88,6 +106,8 @@ export class Reader {
     this.stage = h("div.reader-stage");
     this.popover = h("div.sel-popover", { hidden: true });
     this.el = h("section.reader", this.toolbar, this.notice, this.stage, this.popover);
+    this.left.el.append(this.statusLeft.el);
+    this.right.el.append(this.statusRight.el);
 
     for (const [view, overlay] of [[this.left, this.ovLeft], [this.right, this.ovRight]] as const) {
       view.onPage = (page, total) => {
@@ -213,7 +233,7 @@ export class Reader {
       this.reset();
       this.paper = p;
       const session = this.session;
-      await Promise.all([this.left.close(), this.right.close()]);
+      await this.closeViews();
       if (session !== this.session) return;
       void LibraryService.opened(p.id, 0);
       markOpened(p.id);
@@ -247,7 +267,6 @@ export class Reader {
     const after = this.translation();
     if (after && (!before || before.createdAt !== after.createdAt)) {
       // A new translation appears as it starts, and fills in.
-      this.loaded.right = "";
       this.docKey = "";
       if (this.mode === "original") this.mode = "split";
     } else if (after && before?.partial && !after.partial) {
@@ -304,10 +323,13 @@ export class Reader {
     if (this.mode !== "original" && !tr) this.mode = "original";
     // The left view shows the original, under the translation in
     // "translated" and "hover"; the right one the translated original in
-    // "split".
-    const showRight = this.mode === "split";
-    this.mount(showRight ? [this.left, this.right] : [this.left]);
-    this.stage.classList.toggle("split", this.mode === "split");
+    // "split". A PDF that could not be opened leaves the left view alone,
+    // to say why across the stage.
+    const showRight = this.mode === "split" && !this.failure;
+    this.mountViews(showRight);
+    // Until the original is open, the right view says it is coming.
+    const rightWaits = showRight && (!this.left.document || this.right.document !== this.left.document);
+    const rightSeq = rightWaits ? this.statusRight.loading("正在准备并排视图…") : 0;
     this.assistant.currentView = this.mode === "translated" ? "translated" : "original";
     this.driver = null;
 
@@ -317,20 +339,30 @@ export class Reader {
     this.ovLeft.setVisible(!!tr && (this.mode === "translated" || this.mode === "hover"));
     this.ovRight.setVisible(!!tr && this.mode === "split");
 
-    if (this.loaded.left !== p.file) {
-      this.loaded.left = p.file;
-      await this.load(this.left, p, p.file, "original");
-      if (!current()) return;
+    const opened = await this.openLeft(p);
+    if (!current()) return;
+    if (!opened) {
+      this.statusRight.done(rightSeq);
+      if (this.failure) this.mountViews(false);
+      return;
     }
-    if (showRight && this.loaded.right !== p.file) {
-      this.loaded.right = p.file;
-      await this.load(this.right, p, p.file, "");
+    if (this.mode === "split") {
+      if (rightWaits) await this.shareRight(rightSeq);
       if (!current()) return;
+      if (!this.away) requestAnimationFrame(() => void this.syncView(this.left));
     }
-    if (this.mode === "split" && !this.away) requestAnimationFrame(() => void this.syncView(this.left));
+    // Left split meanwhile, the right view says nothing more.
+    this.statusRight.done(rightSeq);
     const v = this.primary;
     this.pageLabel.textContent = v.pages ? `${v.page} / ${v.pages}` : "–";
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
+  }
+
+  /** mountViews puts the left view in the stage, and the right one beside
+   * it if it shows. */
+  private mountViews(showRight: boolean) {
+    this.mount(showRight ? [this.left, this.right] : [this.left]);
+    this.stage.classList.toggle("split", showRight);
   }
 
   /** mount puts the views to show in the stage, in order, and takes out
@@ -362,22 +394,99 @@ export class Reader {
     }
   }
 
-  private async load(view: PdfView, p: LibraryPaper, file: string, textKind: string) {
+  /** openLeft opens the paper's PDF in the left view, unless it is open
+   * or on its way, and tells whether it is open. A PDF that could not be
+   * opened is tried again only when retry asks, as the user does. */
+  private openLeft(p: LibraryPaper, retry = false): Promise<boolean> {
+    if (this.loadedFile === p.file) {
+      if (this.leftLoad) return this.leftLoad;
+      if (this.left.document) return Promise.resolve(true);
+      if (this.failure && !retry) return Promise.resolve(false);
+    }
+    this.loadedFile = p.file;
+    const load = this.load(p).finally(() => {
+      if (this.leftLoad === load) this.leftLoad = null;
+    });
+    this.leftLoad = load;
+    return load;
+  }
+
+  /** load opens the paper's PDF in the left view, showing, if it takes a
+   * moment, how far it is, and, if it fails, why, in place of the pages. */
+  private async load(p: LibraryPaper): Promise<boolean> {
     const session = this.session;
+    const view = this.left;
+    // The right view lets go of the document the left one is replacing,
+    // before it is destroyed.
+    if (view.document && this.right.document === view.document) void this.right.close();
+    // Tried again, from the stage or the translate button, the paper shows
+    // as it would have: in split view, the right view comes back.
+    const retried = !!this.failure;
+    this.failure = null;
+    const seq = this.statusLeft.loading();
     try {
-      // Null: another paper's load came after this one.
-      if (!(await view.load(paperURL(p.id, file), view === this.left ? p.lastPage ?? 1 : 1))) return;
+      const doc = await view.load(paperURL(p.id, p.file), p.lastPage ?? 1, (pr) => this.statusLeft.progress(seq, pr));
+      // Null: a close, or another load, came after this one, and shows
+      // what it is about itself.
+      if (!doc || session !== this.session) return false;
     } catch (err) {
-      if (session === this.session) toast(`打开 PDF 失败：${errorMessage(err)}`, "error", 6000);
-      return;
+      if (session !== this.session) return false;
+      this.failure = errorMessage(err);
+      this.statusLeft.failed(seq, "无法打开这篇论文", this.failure, this.failureActions(p));
+      return false;
     }
-    if (session !== this.session) return;
-    // Keep the page texts for the assistant's context.
-    if (textKind && !(await LibraryService.hasText(p.id, textKind).catch(() => true))) {
-      const doc = view.document;
-      const pages = await view.extractText().catch(() => []);
-      if (pages.length && session === this.session && view.document === doc) await LibraryService.saveText(p.id, textKind, pages).catch(() => {});
-    }
+    this.statusLeft.done(seq);
+    this.keepText(p, view, "original");
+    if (retried) void this.layout();
+    return true;
+  }
+
+  /** failureActions are what the stage offers when the paper's PDF could
+   * not be opened. Its toast is not repeated: the stage says why. */
+  private failureActions(p: LibraryPaper): StatusAction[] {
+    const session = this.session;
+    return [
+      {
+        label: "重试",
+        icon: "refresh",
+        primary: true,
+        run: () => {
+          if (session === this.session) void this.openLeft(p, true);
+        },
+      },
+      { label: "在访达中显示", icon: "folder", run: () => void run(() => LibraryService.reveal(p.id, "")) },
+      { label: "从文献库删除", icon: "trash", danger: true, run: () => void run(() => LibraryService.delete(p.id)) },
+    ];
+  }
+
+  /** shareRight shows the left view's document in the right one: the same
+   * PDF, read and parsed once. */
+  private async shareRight(seq: number) {
+    const doc = this.left.document;
+    if (!doc) return this.statusRight.done(seq);
+    if (this.right.document !== doc) await this.right.share(doc);
+    this.statusRight.done(seq);
+  }
+
+  /** closeViews lets go of both views' documents: the right one first,
+   * as it shows the left one's, which closing the left destroys. */
+  private async closeViews() {
+    const right = this.right.close();
+    await Promise.all([right, this.left.close()]);
+  }
+
+  /** keepText keeps the page texts for the assistant's context, once the
+   * reader is idle: reading every page takes a while, and nothing else
+   * waits for it. */
+  private keepText(p: LibraryPaper, view: PdfView, kind: string) {
+    const session = this.session;
+    const doc = view.document;
+    const stale = () => session !== this.session || view.document !== doc;
+    whenIdle(async () => {
+      if (stale() || (await LibraryService.hasText(p.id, kind).catch(() => true)) || stale()) return;
+      const pages = await view.extractText(stale).catch(() => []);
+      if (pages.length && !stale()) await LibraryService.saveText(p.id, kind, pages).catch(() => {});
+    });
   }
 
   private setMode(m: Mode) {
@@ -434,6 +543,33 @@ export class Reader {
     return el;
   }
 
+  /** prepareBox shows that a translation is being started: the pages
+   * whose paragraphs are found so far, then that it is being queued. */
+  private prepareBox(): HTMLElement {
+    const bar = h("div.task-pill-bar");
+    const text = h("span.task-pill-text");
+    const el = h("div.task-pill.preparing", { role: "status" }, bar, h("span.spinner"), text);
+    const update = () => {
+      const p = this.preparing;
+      if (!p) return;
+      const width = `${Math.round(preparingShare(p) * 100)}%`;
+      if (bar.style.width !== width) bar.style.width = width;
+      setText(text, "textContent", preparingText(p));
+      setText(el, "title", "正在分析论文的段落，完成后加入翻译队列");
+    };
+    update();
+    this.preparePill = update;
+    return el;
+  }
+
+  /** setPreparing tells how far a translation being started is. */
+  private setPreparing(p: Preparing | null) {
+    const was = this.preparing;
+    this.preparing = p;
+    if (p && was && this.preparePill) this.preparePill();
+    else this.renderToolbar();
+  }
+
   private renderToolbar() {
     const p = this.paper;
     this.pill = null;
@@ -455,8 +591,11 @@ export class Reader {
     // A narrow toolbar hides the labels (.tb-label) and the usage
     // (.tb-extra), see fitToolbar; the buttons keep their icon and tooltip.
     let translateArea: HTMLElement | null;
+    this.preparePill = null;
     if (task) {
       translateArea = this.taskPill(task);
+    } else if (this.preparing) {
+      translateArea = this.prepareBox();
     } else if (!tr) {
       translateArea = h(
         "button.primary",
@@ -547,7 +686,7 @@ export class Reader {
       this.notice,
       icon("alert", 14),
       h("span.reader-notice-text", { title: why }, h("b", "译文基于旧版段落识别。"), h("span.reader-notice-why", why)),
-      h("button", { onclick: () => void this.translate(true) }, icon("refresh", 14), "重新翻译"),
+      h("button", { disabled: !!this.preparing, onclick: () => void this.translate(true) }, icon("refresh", 14), "重新翻译"),
       iconButton("x", "不再提示（仅这篇论文；“更多”菜单中仍可重新翻译）", () => {
         dismissLayoutNotice(p.id);
         this.renderNotice();
@@ -569,7 +708,7 @@ export class Reader {
     }
     if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
     items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
-    if (tr) items.push(null, ["refresh", "重新翻译", () => void this.translate(true)]);
+    if (tr) items.push(null, ["refresh", "重新翻译", () => void this.translate(true), this.preparing ? "正在准备翻译" : undefined]);
     items.push(
       null,
       ["edit", "重命名…", () => void this.rename(p)],
@@ -650,39 +789,52 @@ export class Reader {
       return;
     }
     if (again && !(await confirmDialog("重新翻译", "将使用当前设置重新翻译整篇论文，并替换已有译文。", "重新翻译"))) return;
-    if (!(await this.ensureLayout(p))) return;
-    if (resume) {
-      const t = tasks.value.find((x) => x.paperId === p.id && ["failed", "cancelled", "interrupted", "review"].includes(x.status));
-      if (t) {
-        await run(() => TranslatorService.retry(t.id));
-        return;
+    // One at a time: the toolbar shows the one under way, until its task
+    // takes its place.
+    if (this.preparing || this.paper?.id !== p.id) return;
+    const session = this.session;
+    this.setPreparing({ stage: "start", done: 0, total: 0 });
+    try {
+      if (!(await this.ensureLayout(p))) return;
+      if (session === this.session) this.setPreparing({ stage: "queue", done: 0, total: 0 });
+      if (resume) {
+        const t = tasks.value.find((x) => x.paperId === p.id && ["failed", "cancelled", "interrupted", "review"].includes(x.status));
+        if (t) {
+          await run(() => TranslatorService.retry(t.id));
+          return;
+        }
       }
+      const t = await run(() => TranslatorService.start(p.id));
+      if (t) toast("已加入翻译队列");
+    } finally {
+      if (session === this.session) this.setPreparing(null);
     }
-    const t = await run(() => TranslatorService.start(p.id));
-    if (t) toast("已加入翻译队列");
   }
 
-  /** ensureLayout finds the paper's paragraphs, which are translated. */
+  /** ensureLayout finds the paper's paragraphs, which are translated,
+   * telling the toolbar how many pages it has read. */
   private async ensureLayout(p: LibraryPaper): Promise<boolean> {
-    if (await TranslatorService.hasLayout(p.id).catch(() => false)) return true;
-    if (this.extracting) return false;
-    this.extracting = true;
     const session = this.session;
+    if (await TranslatorService.hasLayout(p.id).catch(() => false)) return true;
+    // Another paper opened meanwhile: this one's PDF is not to be opened
+    // in its place.
+    if (session !== this.session) return false;
+    this.setPreparing({ stage: "analyze", done: 0, total: this.left.pages });
     try {
-      if (this.loaded.left !== p.file || !this.left.document) {
-        this.loaded.left = p.file;
-        await this.load(this.left, p, p.file, "original");
-      }
+      // The PDF still opening is waited for; one that failed is tried
+      // again, and says why in the stage if it fails again.
+      if (!(await this.openLeft(p, true))) return false;
       const doc = this.left.document;
       if (!doc || session !== this.session) return false;
-      const layout = await extractLayout(doc);
+      const layout = await extractLayout(doc, (done, total) => {
+        if (session === this.session) this.setPreparing({ stage: "analyze", done, total });
+      });
       if (layout.version !== LAYOUT_VERSION) return false;
       return (await run(() => TranslatorService.saveLayout(p.id, layout))) !== undefined;
     } catch (err) {
-      toast(`无法分析 PDF 段落：${errorMessage(err)}`, "error", 6000);
+      // A paper closed meanwhile took its document, and the error, along.
+      if (session === this.session) toast(`无法分析 PDF 段落：${errorMessage(err)}`, "error");
       return false;
-    } finally {
-      this.extracting = false;
     }
   }
 
@@ -811,7 +963,12 @@ export class Reader {
     this.flushSave();
     this.session++;
     this.paper = null;
-    this.loaded = { left: "", right: "" };
+    this.loadedFile = "";
+    this.leftLoad = null;
+    this.failure = null;
+    this.preparing = null;
+    this.statusLeft.clear();
+    this.statusRight.clear();
     this.mode = "original";
     this.outdated = false;
     this.setDoc(null);
@@ -822,8 +979,16 @@ export class Reader {
   async close() {
     this.reset();
     this.renderToolbar();
-    await Promise.all([this.left.close(), this.right.close()]);
+    await this.closeViews();
   }
+}
+
+/** whenIdle runs work once the page has a moment to spare, or soon
+ * anyway; WebKit may lack requestIdleCallback. */
+function whenIdle(fn: () => void) {
+  const ric = (window as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+  if (ric) ric(fn, { timeout: 3000 });
+  else setTimeout(fn, 800);
 }
 
 /** copySelection puts a selection's text on the clipboard, saying so, or

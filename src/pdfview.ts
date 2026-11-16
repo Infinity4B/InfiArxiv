@@ -10,6 +10,7 @@ import { LibraryService } from "./mygo";
 import type { Links } from "./overlay";
 import { pageLinks } from "./pagetext";
 import { h } from "./ui";
+import { joinChunks, type LoadProgress } from "./loading";
 import { Burst, PinchInput, anchoredScroll, clampScale, pagePoint, type Box, type Point } from "./zoom";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -241,10 +242,11 @@ export class PdfView {
     return pv?.width ? (this.el.clientWidth / pv.width) * pv.scale : 0;
   }
 
-  /** load opens a PDF, at a page. It resolves to null if another load or
-   * a close came after it: that one's document is shown, and this one is
-   * dropped without ever reaching the viewer. */
-  async load(url: string, page = 1): Promise<pdfjs.PDFDocumentProxy | null> {
+  /** load opens a PDF, at a page, telling how far it has read it. It
+   * resolves to null if another load, a share or a close came after it:
+   * that one's document is shown, and this one is dropped without ever
+   * reaching the viewer. */
+  async load(url: string, page = 1, onProgress?: (p: LoadProgress) => void): Promise<pdfjs.PDFDocumentProxy | null> {
     const seq = ++this.loadSeq;
     const stale = () => seq !== this.loadSeq;
     await this.teardown();
@@ -256,8 +258,9 @@ export class PdfView {
       const resp = await fetch(url);
       if (stale()) return null;
       if (!resp.ok) throw new Error(`PDF 无法读取（HTTP ${resp.status}）`);
-      const data = new Uint8Array(await resp.arrayBuffer());
-      if (stale()) return null;
+      const data = await readBody(resp, stale, onProgress);
+      if (!data) return null;
+      onProgress?.({ loaded: data.length, total: data.length, parsing: true });
       const assets = new URL("pdfjs/", document.baseURI).href;
       task = pdfjs.getDocument({
         data,
@@ -288,6 +291,26 @@ export class PdfView {
       await task.destroy().catch(() => {});
       return null;
     }
+    this.attach(doc, page);
+    return doc;
+  }
+
+  /** share shows a document another view opened, at a page, without
+   * reading or parsing the PDF again: pdf.js draws one document in several
+   * viewers, as its own thumbnails do. The view does not own it: letting
+   * go of it leaves it open, and it must let go before its owner closes
+   * it. Resolves to null as load does. */
+  async share(doc: pdfjs.PDFDocumentProxy, page = 1): Promise<pdfjs.PDFDocumentProxy | null> {
+    const seq = ++this.loadSeq;
+    await this.teardown();
+    // Its owner may have let go of it meanwhile.
+    if (seq !== this.loadSeq || doc.loadingTask?.destroyed) return null;
+    this.attach(doc, page);
+    return doc;
+  }
+
+  /** attach puts a document in the viewer. */
+  private attach(doc: pdfjs.PDFDocumentProxy, page: number) {
     this.doc = doc;
     this.endFit();
     this.linkCache.clear();
@@ -299,7 +322,6 @@ export class PdfView {
         if (this.doc === doc) this.viewer.currentPageNumber = Math.min(page, doc.numPages);
       }, { once: true });
     }
-    return doc;
   }
 
   /** close lets go of the open document, and of one still loading. */
@@ -309,7 +331,7 @@ export class PdfView {
   }
 
   /** teardown takes the document out of the viewer at once, then destroys
-   * it and any loading task. */
+   * it and any loading task, unless another view owns it (see share). */
   private async teardown() {
     // Nothing waits for the pages of a document that is going away.
     this.settlePages();
@@ -474,12 +496,14 @@ export class PdfView {
     return this.viewerEl.querySelector<HTMLElement>(`.page[data-page-number="${n}"]`);
   }
 
-  /** extractText returns the text of each page, lines kept apart. */
-  async extractText(): Promise<string[]> {
+  /** extractText returns the text of each page, lines kept apart; once
+   * stop tells it to, it gives up between pages and returns none. */
+  async extractText(stop: () => boolean = () => false): Promise<string[]> {
     const doc = this.doc;
     if (!doc) return [];
     const out: string[] = [];
     for (let i = 1; i <= doc.numPages; i++) {
+      if (stop() || this.doc !== doc) return [];
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
       let s = "";
@@ -533,6 +557,34 @@ export class PdfView {
  * those between its blocks, and keeps them. */
 export function clipboardText(text: string, translated: boolean): string {
   return translated ? text : unwrapLines(pdfjs.normalizeUnicode(text).replaceAll("\0", ""));
+}
+
+/** readBody reads a response's bytes, telling how many have come, of
+ * how many if the response says. It returns null, having stopped, once
+ * the read is stale. */
+async function readBody(resp: Response, stale: () => boolean, onProgress?: (p: LoadProgress) => void): Promise<Uint8Array | null> {
+  const size = Number(resp.headers.get("Content-Length"));
+  const total = Number.isFinite(size) && size > 0 ? size : null;
+  const reader = onProgress ? resp.body?.getReader() : undefined;
+  if (!reader) {
+    const data = new Uint8Array(await resp.arrayBuffer());
+    return stale() ? null : data;
+  }
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  onProgress?.({ loaded, total });
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (stale()) {
+      void reader.cancel().catch(() => {});
+      return null;
+    }
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    onProgress?.({ loaded, total });
+  }
+  return joinChunks(chunks, loaded);
 }
 
 /** A panel's edge is being dragged (see main.ts). */
