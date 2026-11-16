@@ -178,6 +178,9 @@ export class ViewMemory {
   }
 }
 
+/** The app's memory, in the page's localStorage. */
+export const memory = new ViewMemory(() => globalThis.localStorage ?? null);
+
 /** The side panels as the user left them. */
 export interface Chrome {
   sidebar: boolean;
