@@ -370,7 +370,14 @@ button.orphans-link:hover { color: var(--text); }
 }
 .ask-title { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .ask-actions { display: flex; }
+/* The conversation scrolls; while an answer streams in and the user has
+   scrolled up from it, a button goes back to its end. */
+.ask-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .ask-body { flex: 1; overflow-y: auto; padding: 14px 16px; }
+.ask-to-end {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); gap: 4px;
+  height: 26px; padding: 0 10px 0 8px; border-radius: 13px; font-size: 12px; box-shadow: var(--shadow);
+}
 .ask-empty { text-align: center; color: var(--muted); padding: 50px 10px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .ask-empty p { max-width: 280px; }
 .quick-grid { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
