@@ -791,7 +791,7 @@ export class Reader {
     if (again && !(await confirmDialog("重新翻译", "将使用当前设置重新翻译整篇论文，并替换已有译文。", "重新翻译"))) return;
     // One at a time: the toolbar shows the one under way, until its task
     // takes its place.
-    if (this.preparing || this.paper !== p) return;
+    if (this.preparing || this.paper?.id !== p.id) return;
     const session = this.session;
     this.setPreparing({ stage: "start", done: 0, total: 0 });
     try {
