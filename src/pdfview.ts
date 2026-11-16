@@ -79,6 +79,9 @@ export class PdfView {
   onUserInput: (() => void) | null = null;
   /** Called when the user zooms this view with a pinch or ⌘-wheel. */
   onUserZoom: (() => void) | null = null;
+  /** The pages are stretched to a new scale, and pdf.js draws them at it
+   * in ms, unless another stretch comes first. */
+  onStretch: ((ms: number) => void) | null = null;
   /** The width the view last fitted the page to. */
   private lastWidth = 0;
   /** A resize came while a panel was being dragged: the view fits once
@@ -220,6 +223,7 @@ export class PdfView {
     this.fitPending = true;
     // pdf.js draws after a delay, should the run outlast it.
     this.viewer.updateScale({ scaleFactor: s / this.viewer.currentScale, drawingDelay: 4 * RESIZE_SETTLE_MS });
+    this.onStretch?.(4 * RESIZE_SETTLE_MS);
   }
 
   /** settleFit fits the width exactly at the end of a run of resizes. */
@@ -420,6 +424,7 @@ export class PdfView {
   private rescale(scale: number) {
     this.endFit();
     this.viewer.updateScale({ scaleFactor: clampScale(scale) / this.viewer.currentScale, drawingDelay: ZOOM_REDRAW_MS });
+    this.onStretch?.(ZOOM_REDRAW_MS);
   }
 
   /** pageAt returns the page at a height of the content: the first one

@@ -138,6 +138,7 @@ export class Reader {
         if (view === this.primary) this.scaleLabel.textContent = `${Math.round(s * 100)}%`;
       };
       view.onPageRendered = (page, div) => overlay.attach(page, div);
+      view.onStretch = (ms) => overlay.hold(ms);
       view.onUserInput = () => (this.driver = view);
       // A pinch zooms the view under the pointer; the other follows, even
       // when the zoom leaves the scroll position as it was.

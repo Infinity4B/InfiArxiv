@@ -623,6 +623,12 @@ button.orphans-link:hover { color: var(--text); }
 .tr-block u .tr-link:hover { text-decoration: none; }
 .tr-block.caption { text-align: left; }
 .tr-block.overflow { max-height: none !important; overflow: visible; z-index: 1; box-shadow: 0 2px 6px rgba(0,0,0,0.12); }
+/* Each translation lays out and paints apart from the rest: setting one
+   to a size while fitting it (fitPending in overlay.ts) lays out that one
+   alone. Paint containment clips as overflow: hidden does; one over its
+   box shows all of itself, past its sides too. */
+.tr-block { contain: layout paint; }
+.tr-block.overflow { contain: layout; }
 .tr-block .katex { font-size: 1em; }
 /* A formula with the punctuation next to it, which may not start or end a
    line (see renderInline). The formula still breaks where KaTeX lets it,
