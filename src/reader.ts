@@ -930,14 +930,15 @@ export function confirmDialog(title: string, message: string, okLabel = "确定"
       close();
       resolve(v);
     };
+    const text = h("p", message);
     const close = modal(
       title,
       h(
         "div.confirm",
-        h("p", message),
+        text,
         h("div.actions", h("button", { onclick: () => finish(false) }, "取消"), h("button.primary", { onclick: () => finish(true) }, okLabel)),
       ),
-      { width: 460, onClose: () => finish(false) },
+      { width: 460, onClose: () => finish(false), describedBy: text },
     );
   });
 }

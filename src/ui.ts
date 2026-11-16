@@ -1,5 +1,6 @@
 // Small DOM helpers shared by the views.
 
+import { strayFocus, tabStops, trapTab } from "./focustrap";
 import type { Totals } from "./mygo";
 import { Countdown, countText, type ToastKind, ToastStack, toastLife } from "./toastflow";
 
@@ -310,20 +311,49 @@ export function isIME(e: Pick<KeyboardEvent, "isComposing" | "keyCode">): boolea
   return e.isComposing || e.keyCode === 229;
 }
 
+let dialogIds = 0;
+
+/** topOverlay is the topmost dialog's overlay; dialogs are added to the end
+ * of the body. */
+function topOverlay(): Element | undefined {
+  const overlays = document.querySelectorAll(".overlay");
+  return overlays[overlays.length - 1];
+}
+
 /**
  * modal opens a dialog and returns a function that closes it. Esc, a click
  * on the overlay or the close button close it, after beforeClose, if given,
  * agrees; the function returned closes it regardless. Esc closes only the
  * topmost dialog.
+ *
+ * The topmost dialog keeps the keyboard: it takes focus when it opens (the
+ * first element with autofocus, else the first tab stop of the body, else
+ * the dialog itself; the caller may move it after), Tab and Shift+Tab go
+ * round its tab stops, and focus that lands behind it is brought back.
+ * Toasts are the exception: they sit outside every dialog and may hold
+ * focus, and Tab from one goes back into the dialog. Closed, the dialog
+ * gives focus back to what had it before. describedBy, if given, is the
+ * element in body that says what the dialog asks.
  */
 export function modal(
   title: string,
   body: Node,
-  opts: { width?: number; onClose?: () => void; beforeClose?: () => boolean | Promise<boolean> } = {},
+  opts: {
+    width?: number;
+    onClose?: () => void;
+    beforeClose?: () => boolean | Promise<boolean>;
+    describedBy?: HTMLElement;
+  } = {},
 ) {
+  const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
   const close = () => {
+    if (!overlay.isConnected) return;
+    const hadFocus = overlay.contains(document.activeElement);
     overlay.remove();
     document.removeEventListener("keydown", onKey);
+    document.removeEventListener("focusin", onFocusIn);
+    const lost = hadFocus || !document.activeElement || document.activeElement === document.body;
+    if (lost && opener?.isConnected) opener.focus({ preventScroll: true });
     opts.onClose?.();
   };
   let asking = false;
@@ -338,22 +368,61 @@ export function modal(
     }
   };
   const onKey = (e: KeyboardEvent) => {
+    if (topOverlay() !== overlay) return;
+    if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const stops = tabStops(dialog);
+      const i = trapTab(stops.indexOf(document.activeElement as HTMLElement), stops.length, e.shiftKey);
+      if (i === undefined) return;
+      e.preventDefault();
+      (stops[i] ?? dialog).focus();
+      return;
+    }
     if (e.key !== "Escape" || isIME(e)) return;
-    const overlays = document.querySelectorAll(".overlay");
-    if (overlays[overlays.length - 1] === overlay) void requestClose();
+    void requestClose();
   };
-  const overlay = h(
-    "div.overlay",
-    { onmousedown: (e: MouseEvent) => e.target === overlay && void requestClose() },
-    h(
-      "div.modal",
-      { style: { width: `${opts.width ?? 640}px` } },
-      h("div.modal-head", h("h2", title), iconButton("x", "关闭", () => void requestClose())),
-      h("div.modal-body", body),
-    ),
+  // Focus can land behind the dialog without Tab: a click is caught by the
+  // overlay, but a view drawn again under it may focus one of its own.
+  const onFocusIn = (e: FocusEvent) => {
+    const t = e.target;
+    if (topOverlay() !== overlay || !(t instanceof Element)) return;
+    const place = {
+      inDialog: dialog.contains(t),
+      inToast: t.closest(".toasts") !== null,
+      afterDialog: (overlay.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 && !overlay.contains(t),
+    };
+    if (place.inDialog) lastFocus = t as HTMLElement;
+    else if (strayFocus(place)) focusFirst();
+  };
+  const titleId = `dialog-title-${++dialogIds}`;
+  const content = h("div.modal-body", body);
+  const dialog = h(
+    "div.modal",
+    {
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-labelledby": titleId,
+      tabindex: -1,
+      style: { width: `${opts.width ?? 640}px` },
+    },
+    h("div.modal-head", h("h2", { id: titleId }, title), iconButton("x", "关闭", () => void requestClose())),
+    content,
   );
+  if (opts.describedBy) {
+    opts.describedBy.id ||= `${titleId}-desc`;
+    dialog.setAttribute("aria-describedby", opts.describedBy.id);
+  }
+  // Focus brought back goes where it was in the dialog, if it still can.
+  let lastFocus: HTMLElement | null = null;
+  const focusFirst = () => {
+    if (lastFocus?.isConnected && dialog.contains(lastFocus)) return lastFocus.focus();
+    const auto = content.querySelector<HTMLElement>("[autofocus]");
+    (auto ?? tabStops(content)[0] ?? dialog).focus();
+  };
+  const overlay = h("div.overlay", { onmousedown: (e: MouseEvent) => e.target === overlay && void requestClose() }, dialog);
   document.body.appendChild(overlay);
   document.addEventListener("keydown", onKey);
+  document.addEventListener("focusin", onFocusIn);
+  focusFirst();
   return close;
 }
 
@@ -369,11 +438,12 @@ export function confirmDialog(title: string, message: Node | string, okLabel: st
       close();
     };
     const ok = h("button.primary", { class: danger ? "danger" : "", onclick: () => finish(true) }, okLabel);
-    const close = modal(
-      title,
-      h("div.confirm", h("div.confirm-text", message), h("div.actions", h("button", { onclick: () => finish(false) }, "取消"), ok)),
-      { width: 400, onClose: () => finish(false) },
-    );
+    const text = h("div.confirm-text", message);
+    const close = modal(title, h("div.confirm", text, h("div.actions", h("button", { onclick: () => finish(false) }, "取消"), ok)), {
+      width: 400,
+      onClose: () => finish(false),
+      describedBy: text,
+    });
     ok.focus();
   });
 }
@@ -401,9 +471,11 @@ export function choose<T extends string>(
       resolve(v);
     };
     const buttons = choices.map((c) => h("button", { class: c.kind ?? "", onclick: () => finish(c.value) }, c.label));
-    const close = modal(title, h("div.confirm", h("div.confirm-text", message), h("div.actions", buttons)), {
+    const text = h("div.confirm-text", message);
+    const close = modal(title, h("div.confirm", text, h("div.actions", buttons)), {
       width: 400,
       onClose: () => finish(cancel),
+      describedBy: text,
     });
     buttons[choices.findIndex((c) => c.value === focus)]?.focus();
   });
