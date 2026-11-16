@@ -133,7 +133,12 @@ export async function openSettings(tab: Tab = "providers") {
       form = f ?? null;
       changed();
     };
-    for (const b of nav.children) b.classList.toggle("active", (b as HTMLElement).dataset.tab === t);
+    for (const b of nav.children) {
+      const on = (b as HTMLElement).dataset.tab === t;
+      b.classList.toggle("active", on);
+      if (on) b.setAttribute("aria-current", "true");
+      else b.removeAttribute("aria-current");
+    }
     pane.dataset.tab = t;
     pane.scrollTop = 0;
     if (t === "providers") use(providersPane(pane, ctx));
@@ -157,6 +162,8 @@ export async function openSettings(tab: Tab = "providers") {
   for (const [t, label, ic] of tabs) nav.appendChild(h("button", { dataset: { tab: t }, onclick: () => void select(t) }, icon(ic, 15), label));
   modal("设置", h("div.settings", nav, pane), { width: 860, beforeClose: guard });
   show(tab);
+  // The keyboard starts on the tab shown.
+  nav.querySelector<HTMLElement>(".active")?.focus();
 }
 
 // ----------------------------------------------------------- providers
