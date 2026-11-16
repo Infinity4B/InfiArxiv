@@ -13,7 +13,7 @@ import { LAYOUT_VERSION } from "./layout";
 import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
 import { texNode, texPlain } from "./texmeta";
 import { ZOOM_STEP } from "./zoom";
-import { analyzingText } from "./loading";
+import { preparingShare, preparingText, type Preparing } from "./loading";
 import { ViewStatus, type StatusAction } from "./viewstatus";
 
 /** "hover" shows the original, and a paragraph's translation while the
@@ -81,7 +81,7 @@ export class Reader {
   /** A translation is being started: its paragraphs found, page by page,
    * then the task queued; the toolbar shows how far, in place of the
    * button. Null when none is. */
-  private preparing: { done: number; total: number } | null = null;
+  private preparing: Preparing | null = null;
   /** Updates the toolbar's pill for preparing in place; null without one. */
   private preparePill: (() => void) | null = null;
   private saving = false;
@@ -552,9 +552,9 @@ export class Reader {
     const update = () => {
       const p = this.preparing;
       if (!p) return;
-      const width = p.total ? `${Math.round((p.done / p.total) * 100)}%` : "0%";
+      const width = `${Math.round(preparingShare(p) * 100)}%`;
       if (bar.style.width !== width) bar.style.width = width;
-      setText(text, "textContent", analyzingText(p.done, p.total));
+      setText(text, "textContent", preparingText(p));
       setText(el, "title", "正在分析论文的段落，完成后加入翻译队列");
     };
     update();
@@ -563,7 +563,7 @@ export class Reader {
   }
 
   /** setPreparing tells how far a translation being started is. */
-  private setPreparing(p: { done: number; total: number } | null) {
+  private setPreparing(p: Preparing | null) {
     const was = this.preparing;
     this.preparing = p;
     if (p && was && this.preparePill) this.preparePill();
@@ -708,7 +708,7 @@ export class Reader {
     }
     if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
     items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
-    if (tr) items.push(null, ["refresh", "重新翻译", () => void this.translate(true), this.preparing ? "正在分析段落" : undefined]);
+    if (tr) items.push(null, ["refresh", "重新翻译", () => void this.translate(true), this.preparing ? "正在准备翻译" : undefined]);
     items.push(
       null,
       ["edit", "重命名…", () => void this.rename(p)],
@@ -793,9 +793,10 @@ export class Reader {
     // takes its place.
     if (this.preparing || this.paper !== p) return;
     const session = this.session;
-    this.setPreparing({ done: 0, total: this.left.pages });
+    this.setPreparing({ stage: "start", done: 0, total: 0 });
     try {
       if (!(await this.ensureLayout(p))) return;
+      if (session === this.session) this.setPreparing({ stage: "queue", done: 0, total: 0 });
       if (resume) {
         const t = tasks.value.find((x) => x.paperId === p.id && ["failed", "cancelled", "interrupted", "review"].includes(x.status));
         if (t) {
@@ -813,8 +814,12 @@ export class Reader {
   /** ensureLayout finds the paper's paragraphs, which are translated,
    * telling the toolbar how many pages it has read. */
   private async ensureLayout(p: LibraryPaper): Promise<boolean> {
-    if (await TranslatorService.hasLayout(p.id).catch(() => false)) return true;
     const session = this.session;
+    if (await TranslatorService.hasLayout(p.id).catch(() => false)) return true;
+    // Another paper opened meanwhile: this one's PDF is not to be opened
+    // in its place.
+    if (session !== this.session) return false;
+    this.setPreparing({ stage: "analyze", done: 0, total: this.left.pages });
     try {
       // The PDF still opening is waited for; one that failed is tried
       // again, and says why in the stage if it fails again.
@@ -822,7 +827,7 @@ export class Reader {
       const doc = this.left.document;
       if (!doc || session !== this.session) return false;
       const layout = await extractLayout(doc, (done, total) => {
-        if (session === this.session) this.setPreparing({ done, total });
+        if (session === this.session) this.setPreparing({ stage: "analyze", done, total });
       });
       if (layout.version !== LAYOUT_VERSION) return false;
       return (await run(() => TranslatorService.saveLayout(p.id, layout))) !== undefined;

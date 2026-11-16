@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DelayedShow, analyzingText, byteSize, fraction, joinChunks, openingText, type Timers } from "./loading";
+import { DelayedShow, analyzingText, byteSize, fraction, joinChunks, openingText, preparingShare, preparingText, type Timers } from "./loading";
 
 /** Timers run by hand: advance moves the clock and fires what is due. */
 function fakeTimers() {
@@ -134,6 +134,22 @@ describe("texts", () => {
     expect(analyzingText(3, 12)).toBe("正在分析段落 3/12");
     expect(analyzingText(13, 12)).toBe("正在分析段落 12/12");
     expect(analyzingText(0, 0)).toBe("正在分析段落…");
+  });
+});
+
+describe("preparing a translation", () => {
+  it("tells each stage", () => {
+    expect(preparingText({ stage: "start", done: 0, total: 0 })).toBe("正在准备翻译…");
+    expect(preparingText({ stage: "analyze", done: 2, total: 8 })).toBe("正在分析段落 2/8");
+    expect(preparingText({ stage: "analyze", done: 0, total: 0 })).toBe("正在分析段落…");
+    expect(preparingText({ stage: "queue", done: 8, total: 8 })).toBe("正在加入翻译队列…");
+  });
+
+  it("fills the bar with the pages analysed, then wholly", () => {
+    expect(preparingShare({ stage: "start", done: 0, total: 8 })).toBe(0);
+    expect(preparingShare({ stage: "analyze", done: 2, total: 8 })).toBe(0.25);
+    expect(preparingShare({ stage: "analyze", done: 0, total: 0 })).toBe(0);
+    expect(preparingShare({ stage: "queue", done: 0, total: 0 })).toBe(1);
   });
 });
 

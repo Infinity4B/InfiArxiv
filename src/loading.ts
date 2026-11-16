@@ -111,6 +111,28 @@ export function analyzingText(done: number, total: number): string {
   return total > 0 ? `正在分析段落 ${Math.min(done, total)}/${total}` : "正在分析段落…";
 }
 
+/** How far a translation being started is: about to see whether the
+ * paper's paragraphs are found, finding them page by page, or queueing
+ * the task. */
+export interface Preparing {
+  stage: "start" | "analyze" | "queue";
+  done: number;
+  total: number;
+}
+
+/** preparingText is what the toolbar says of a translation being started. */
+export function preparingText(p: Preparing): string {
+  if (p.stage === "analyze") return analyzingText(p.done, p.total);
+  return p.stage === "queue" ? "正在加入翻译队列…" : "正在准备翻译…";
+}
+
+/** preparingShare is how much of its bar a translation being started
+ * fills: the pages analysed, then all of it. */
+export function preparingShare(p: Preparing): number {
+  if (p.stage === "queue") return 1;
+  return p.stage === "analyze" ? fraction(p.done, p.total) ?? 0 : 0;
+}
+
 /** joinChunks puts a body read in chunks together. */
 export function joinChunks(chunks: Uint8Array[], length: number): Uint8Array {
   if (chunks.length === 1 && chunks[0]!.length === length) return chunks[0]!;
