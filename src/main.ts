@@ -532,7 +532,9 @@ async function showView(id: string | null) {
     discover.focus();
   } else {
     discover.hide();
-    clear(main, reader.el);
+    // Put in again, the reader would lose where its pages are scrolled to,
+    // before it keeps where the paper going was left.
+    if (reader.el.parentNode !== main) clear(main, reader.el);
     toggleAssistant(assistantWanted);
     void assistant.setPaper(p.id);
     await reader.open(p);
