@@ -303,7 +303,8 @@ export class PdfView {
   async share(doc: pdfjs.PDFDocumentProxy, page = 1): Promise<pdfjs.PDFDocumentProxy | null> {
     const seq = ++this.loadSeq;
     await this.teardown();
-    if (seq !== this.loadSeq) return null;
+    // Its owner may have let go of it meanwhile.
+    if (seq !== this.loadSeq || doc.loadingTask?.destroyed) return null;
     this.attach(doc, page);
     return doc;
   }

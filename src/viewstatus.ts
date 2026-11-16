@@ -13,7 +13,8 @@ export interface StatusAction {
 }
 
 export class ViewStatus {
-  readonly el = h("div.view-status", { hidden: true });
+  // Chinese text, in a view whose lang is "en" (see PdfView).
+  readonly el = h("div.view-status", { hidden: true, lang: "zh-CN" });
   private delay = new DelayedShow(SHOW_DELAY_MS, (on) => {
     this.el.hidden = !on;
   });

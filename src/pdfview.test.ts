@@ -168,7 +168,7 @@ const fetches = new Map<string, { resolve: () => void }>();
 vi.stubGlobal("fetch", (url: string) => {
   const d = deferred<void>();
   fetches.set(url, { resolve: () => d.resolve() });
-  return d.promise.then(() => ({ ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode(url).buffer }));
+  return d.promise.then(() => new Response(new TextEncoder().encode(url), { status: 200 }));
 });
 
 const { PdfView } = await import("./pdfview");
@@ -239,12 +239,87 @@ describe("PdfView.load", () => {
     expect(view.document).toBeNull();
   });
 
+  it("tells how far it has read a PDF, then that it is laying it out", async () => {
+    const view = new PdfView();
+    const saved = globalThis.fetch;
+    const body = new TextEncoder().encode("streamed");
+    // The body comes in two chunks, its size told.
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(body.slice(0, 3));
+        c.enqueue(body.slice(3));
+        c.close();
+      },
+    });
+    vi.stubGlobal("fetch", async () => new Response(stream, { status: 200, headers: { "Content-Length": String(body.length) } }));
+    const seen: string[] = [];
+    const loading = view.load("streamed", 1, (p) => seen.push(`${p.loaded}/${p.total}${p.parsing ? " parsing" : ""}`));
+    await flush();
+    vi.stubGlobal("fetch", saved);
+    // The chunks reach pdf.js whole, in order.
+    task("streamed").open();
+    expect(nameOf(await loading)).toBe("streamed");
+    expect(seen).toEqual(["0/8", "3/8", "8/8", "8/8 parsing"]);
+  });
+
   it("still reports a failure of the latest load", async () => {
     const view = new PdfView();
     const saved = globalThis.fetch;
     vi.stubGlobal("fetch", async () => ({ ok: false, status: 404 }));
     await expect(view.load("missing")).rejects.toThrow("HTTP 404");
     vi.stubGlobal("fetch", saved);
+  });
+});
+
+describe("PdfView.share", () => {
+  /** A view that has opened a document of its own. */
+  async function owner(name: string) {
+    const view = new PdfView();
+    const loading = view.load(name);
+    await flush();
+    fetches.get(name)!.resolve();
+    await flush();
+    task(name).open();
+    return { view, doc: (await loading)! };
+  }
+
+  it("shows another view's document without reading or parsing it again", async () => {
+    const { doc } = await owner("shared");
+    const other = new PdfView();
+    expect(await other.share(doc)).toBe(doc);
+    expect(other.document).toBe(doc);
+    expect(tasks.map((t) => t.name)).toEqual(["shared"]);
+    expect(fetches.size).toBe(1);
+  });
+
+  it("lets go of a shared document without destroying it", async () => {
+    const { view, doc } = await owner("kept");
+    const other = new PdfView();
+    await other.share(doc);
+    await other.close();
+    expect(other.document).toBeNull();
+    expect(task("kept").destroy).not.toHaveBeenCalled();
+    expect(view.document).toBe(doc);
+    // Its owner still destroys it as it closes.
+    await view.close();
+    expect(task("kept").destroy).toHaveBeenCalled();
+  });
+
+  it("drops a share that a close came after", async () => {
+    const { doc } = await owner("late");
+    const other = new PdfView();
+    const sharing = other.share(doc);
+    await other.close();
+    expect(await sharing).toBeNull();
+    expect(other.document).toBeNull();
+  });
+
+  it("does not show a document its owner has destroyed", async () => {
+    const { doc } = await owner("gone");
+    (doc as unknown as { loadingTask: { destroyed: boolean } }).loadingTask = { destroyed: true };
+    const other = new PdfView();
+    expect(await other.share(doc)).toBeNull();
+    expect(other.document).toBeNull();
   });
 });
 
