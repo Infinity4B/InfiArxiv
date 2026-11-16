@@ -19,6 +19,25 @@ interface FakeTask {
 }
 
 const tasks: FakeTask[] = [];
+/** The viewers made, newest last, and the elements `h` made. */
+const viewers: FakeViewer[] = [];
+const elements: FakeEl[] = [];
+
+/** The width of a page at scale 1, in the fake viewer. */
+const PAGE_W = 600;
+
+interface FakeEl {
+  clientWidth: number;
+  addEventListener(): void;
+}
+
+/** What the fake viewer was asked: fit the width exactly ("fit"), or take
+ * a scale stretched until a redraw ("stretch <scale> <drawingDelay>"). */
+interface FakeViewer {
+  log: string[];
+  currentScaleValue: string;
+  currentScale: number;
+}
 const viewerDocs: unknown[] = [];
 const linkDocs: unknown[] = [];
 
@@ -60,11 +79,43 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
     }
   }
   class PDFViewer {
-    currentScaleValue = "auto";
+    log: string[] = [];
     currentPageNumber = 1;
     pagesCount = 0;
+    private value = "auto";
+    private scale = 1;
+    private container: FakeEl;
+    constructor(opts: { container: FakeEl }) {
+      this.container = opts.container;
+      viewers.push(this as unknown as FakeViewer);
+    }
     setDocument(doc: unknown) {
       viewerDocs.push(doc);
+    }
+    get currentScaleValue() {
+      return this.value;
+    }
+    set currentScaleValue(v: string) {
+      this.value = v;
+      if (v === "page-width") {
+        this.scale = this.container.clientWidth / PAGE_W;
+        this.log.push("fit");
+      }
+    }
+    get currentScale() {
+      return this.scale;
+    }
+    set currentScale(s: number) {
+      this.scale = s;
+      this.value = String(s);
+    }
+    updateScale({ scaleFactor, drawingDelay }: { scaleFactor: number; drawingDelay: number }) {
+      this.scale = Math.round(this.scale * scaleFactor * 100) / 100;
+      this.value = String(this.scale);
+      this.log.push(`stretch ${this.scale} ${drawingDelay}`);
+    }
+    getPageView() {
+      return { width: PAGE_W * this.scale, scale: this.scale };
     }
   }
   return { EventBus, PDFLinkService, PDFViewer };
@@ -72,12 +123,44 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
 vi.mock("./mygo", () => ({ LibraryService: { openExternal: async () => {} } }));
 vi.mock("./pagetext", () => ({ pageLinks: async () => [] }));
 vi.mock("./ui", () => ({
-  h: () => ({ addEventListener() {}, clientWidth: 0 }),
+  h: () => {
+    const el = {
+      addEventListener() {},
+      clientWidth: 0,
+      clientHeight: 0,
+      clientLeft: 0,
+      clientTop: 0,
+      scrollLeft: 0,
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ left: 0, top: 0 }),
+      querySelectorAll: () => [],
+    };
+    elements.push(el);
+    return el;
+  },
 }));
 
-vi.stubGlobal("ResizeObserver", class { observe() {} });
+/** The callbacks of the observers each view made, newest last. */
+const resizeObservers: (() => void)[] = [];
+const mutationObservers: (() => void)[] = [];
+vi.stubGlobal("ResizeObserver", class {
+  constructor(cb: () => void) {
+    resizeObservers.push(cb);
+  }
+  observe() {}
+});
+vi.stubGlobal("MutationObserver", class {
+  constructor(cb: () => void) {
+    mutationObservers.push(cb);
+  }
+  observe() {}
+});
 vi.stubGlobal("requestAnimationFrame", (fn: () => void) => setTimeout(fn, 0));
-vi.stubGlobal("document", { baseURI: "app://localhost/" });
+const bodyClasses = new Set<string>();
+vi.stubGlobal("document", {
+  baseURI: "app://localhost/",
+  body: { classList: { contains: (c: string) => bodyClasses.has(c) } },
+});
 
 /** Each URL's fetch waits until the test lets it through; its body is its
  * name, which the fake getDocument reads back. */
@@ -162,5 +245,94 @@ describe("PdfView.load", () => {
     vi.stubGlobal("fetch", async () => ({ ok: false, status: 404 }));
     await expect(view.load("missing")).rejects.toThrow("HTTP 404");
     vi.stubGlobal("fetch", saved);
+  });
+});
+
+describe("PdfView fitting the width as it resizes", () => {
+  /** A view showing a document, fitted to a width of 600. */
+  async function open() {
+    const view = new PdfView();
+    const el = elements[elements.length - 1]!;
+    const viewer = viewers[viewers.length - 1]!;
+    const resized = resizeObservers[resizeObservers.length - 1]!;
+    const bodyChanged = mutationObservers[mutationObservers.length - 1]!;
+    const loading = view.load("doc");
+    await flush();
+    fetches.get("doc")!.resolve();
+    await flush();
+    task("doc").open();
+    await loading;
+    el.clientWidth = 600;
+    viewer.currentScaleValue = "page-width";
+    viewer.log.length = 0;
+    vi.useFakeTimers();
+    /** Resizes the view to a width, as the observer sees it next frame. */
+    const resize = (w: number) => {
+      el.clientWidth = w;
+      resized();
+      vi.advanceTimersByTime(16);
+    };
+    return { view, viewer, resize, bodyChanged };
+  }
+
+  beforeEach(() => {
+    bodyClasses.clear();
+    return () => vi.useRealTimers();
+  });
+
+  it("waits for a panel drag to end, then fits once", async () => {
+    const { view, viewer, resize, bodyChanged } = await open();
+    bodyClasses.add("resizing");
+    for (const w of [580, 540, 500, 480]) resize(w);
+    vi.advanceTimersByTime(1000);
+    expect(viewer.log).toEqual([]);
+    expect(view.fitsWidth).toBe(true);
+    bodyClasses.delete("resizing");
+    bodyChanged();
+    expect(viewer.log).toEqual(["fit"]);
+    expect(viewer.currentScale).toBe(480 / PAGE_W);
+    vi.advanceTimersByTime(1000);
+    expect(viewer.log).toEqual(["fit"]);
+  });
+
+  it("fits at once a resize on its own, such as the sidebar's", async () => {
+    const { viewer, resize } = await open();
+    resize(840);
+    vi.advanceTimersByTime(1000);
+    expect(viewer.log).toEqual(["fit"]);
+    expect(viewer.currentScale).toBe(840 / PAGE_W);
+  });
+
+  it("stretches the pages through a run of resizes, and fits exactly as it settles", async () => {
+    const { view, viewer, resize } = await open();
+    resize(660);
+    resize(690);
+    resize(720);
+    expect(viewer.log).toEqual(["fit", "stretch 1.15 600", "stretch 1.2 600"]);
+    // Still fitting the width, for a view that follows this one.
+    expect(view.fitsWidth).toBe(true);
+    vi.advanceTimersByTime(150);
+    expect(viewer.log).toEqual(["fit", "stretch 1.15 600", "stretch 1.2 600", "fit"]);
+    expect(viewer.currentScaleValue).toBe("page-width");
+  });
+
+  it("drops the fit a run would settle when the user zooms", async () => {
+    const { view, viewer, resize } = await open();
+    resize(660);
+    resize(690);
+    view.zoom(1.15);
+    vi.advanceTimersByTime(1000);
+    expect(viewer.log).toEqual(["fit", "stretch 1.15 600", "stretch 1.32 250"]);
+    expect(view.fitsWidth).toBe(false);
+  });
+
+  it("leaves a zoomed view's scale alone", async () => {
+    const { view, viewer, resize } = await open();
+    view.scale = 2;
+    resize(700);
+    resize(800);
+    vi.advanceTimersByTime(1000);
+    expect(viewer.log).toEqual([]);
+    expect(viewer.currentScale).toBe(2);
   });
 });

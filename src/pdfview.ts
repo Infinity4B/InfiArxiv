@@ -10,6 +10,7 @@ import { LibraryService } from "./mygo";
 import type { Links } from "./overlay";
 import { pageLinks } from "./pagetext";
 import { h } from "./ui";
+import { Burst, PinchInput, anchoredScroll, clampScale, pagePoint, type Box, type Point } from "./zoom";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -21,6 +22,22 @@ export interface SelectionInfo {
   rect: DOMRect;
   /** The selection is in the translation layer. */
   translated: boolean;
+}
+
+/** How long a zoom shows the pages pdf.js drew, stretched, before it
+ * draws them again at the new scale: a run of zoom steps, or a pinch,
+ * draws once, as it comes to rest. */
+const ZOOM_REDRAW_MS = 250;
+/** How long a run of resizes waits after its last before it fits the
+ * width exactly and draws the pages; meanwhile they are stretched. */
+const RESIZE_SETTLE_MS = 150;
+
+/** WebKit's gesture events, which a trackpad's pinch sends while the web
+ * view does not magnify itself (mygo leaves allowsMagnification off). */
+interface GestureEvent extends UIEvent {
+  scale: number;
+  clientX: number;
+  clientY: number;
 }
 
 /** What a view shows: its zoom and the place it is scrolled to, in terms
@@ -59,6 +76,18 @@ export class PdfView {
   onPageRendered: ((page: number, div: HTMLElement) => void) | null = null;
   /** Called when the user scrolls this view: wheel, keys, touch, scroll bar. */
   onUserInput: (() => void) | null = null;
+  /** Called when the user zooms this view with a pinch or ⌘-wheel. */
+  onUserZoom: (() => void) | null = null;
+  /** The width the view last fitted the page to. */
+  private lastWidth = 0;
+  /** A resize came while a panel was being dragged: the view fits once
+   * the drag ends. */
+  private resizeDeferred = false;
+  /** The view fits the width, shown for now by stretching the pages at
+   * the scale nearest it that pdf.js takes; the exact fit comes when the
+   * run of resizes settles. */
+  private fitPending = false;
+  private resizes = new Burst(RESIZE_SETTLE_MS, () => this.settleFit());
 
   constructor() {
     // pdf.js sizes its invisible text layer by measuring text on a canvas,
@@ -96,20 +125,48 @@ export class PdfView {
     this.eventBus.on("textlayerrendered", rendered);
     const input = () => this.onUserInput?.();
     for (const ev of ["wheel", "pointerdown", "touchstart", "keydown"]) this.el.addEventListener(ev, input, { passive: true });
+    // A pinch, or the wheel with ⌘ or ctrl held, zooms about the pointer:
+    // once a frame, the pages stretched until the pinch rests.
+    const pinch = new PinchInput(() => this.scale, (scale, at) => {
+      if (!this.doc) return;
+      this.zoomTo(scale, at);
+      this.onUserZoom?.();
+    });
+    this.el.addEventListener("wheel", (e) => {
+      if (this.doc && pinch.wheel(e)) e.preventDefault();
+    }, { passive: false });
+    this.el.addEventListener("gesturestart", (e) => {
+      e.preventDefault();
+      pinch.gestureStart();
+      input();
+    });
+    this.el.addEventListener("gesturechange", (e) => {
+      e.preventDefault();
+      const g = e as GestureEvent;
+      if (this.doc) pinch.gestureChange(g.scale, { x: g.clientX, y: g.clientY });
+    });
+    this.el.addEventListener("gestureend", (e) => {
+      e.preventDefault();
+      pinch.gestureEnd();
+    });
     // Keep "fit width" fitting when the panels around the view change size.
-    let lastWidth = 0;
     let frame = 0;
     new ResizeObserver(() => {
       // Refit in the next frame, not inside the observer's own callback.
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        const w = this.el.clientWidth;
-        if (!this.doc || w === 0 || Math.abs(w - lastWidth) < 2) return;
-        lastWidth = w;
-        if (this.viewer.currentScaleValue === "page-width") this.viewer.currentScaleValue = "page-width";
+        this.resized();
       });
     }).observe(this.el);
+    // Dragging a panel's edge resizes the view every frame: it fits once,
+    // as the drag ends (main.ts marks the drag on the body).
+    new MutationObserver(() => {
+      if (this.resizeDeferred && !dragging()) {
+        this.resizeDeferred = false;
+        this.resized();
+      }
+    }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
     // External links open in the browser, not in the app's window.
     this.el.addEventListener("click", (e) => {
       const a = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
@@ -134,6 +191,54 @@ export class PdfView {
       e.preventDefault();
       e.stopPropagation();
     }, true);
+  }
+
+  /** resized fits the width again after the view changed size. The first
+   * resize of a run fits at once; the rest stretch the pages to the width,
+   * which costs no drawing, and the run fits exactly, and draws, once it
+   * settles. While a panel is dragged, it waits for the drag to end. */
+  private resized() {
+    const w = this.el.clientWidth;
+    if (!this.doc || w === 0 || Math.abs(w - this.lastWidth) < 2) return;
+    if (!this.fitsWidth) {
+      this.lastWidth = w;
+      return;
+    }
+    if (dragging()) {
+      this.resizeDeferred = true;
+      return;
+    }
+    this.lastWidth = w;
+    if (this.resizes.hit()) {
+      this.fitPending = false;
+      this.viewer.currentScaleValue = "page-width";
+      return;
+    }
+    const s = this.pageWidthScale();
+    if (!s) return;
+    this.fitPending = true;
+    // pdf.js draws after a delay, should the run outlast it.
+    this.viewer.updateScale({ scaleFactor: s / this.viewer.currentScale, drawingDelay: 4 * RESIZE_SETTLE_MS });
+  }
+
+  /** settleFit fits the width exactly at the end of a run of resizes. */
+  private settleFit() {
+    if (!this.fitPending) return;
+    this.fitPending = false;
+    if (this.doc) this.viewer.currentScaleValue = "page-width";
+  }
+
+  /** endFit drops the fit a run of resizes would settle, for a zoom. */
+  private endFit() {
+    this.fitPending = false;
+    this.resizes.stop();
+  }
+
+  /** The scale that fits the current page's width, as pdf.js finds it
+   * for "page-width" (the pages have no borders). */
+  private pageWidthScale(): number {
+    const pv = this.viewer.getPageView(this.viewer.currentPageNumber - 1) as { width: number; scale: number } | undefined;
+    return pv?.width ? (this.el.clientWidth / pv.width) * pv.scale : 0;
   }
 
   /** load opens a PDF, at a page. It resolves to null if another load or
@@ -184,6 +289,7 @@ export class PdfView {
       return null;
     }
     this.doc = doc;
+    this.endFit();
     this.linkCache.clear();
     this.pagesReady = new Promise((resolve) => (this.settlePages = resolve));
     this.viewer.setDocument(doc);
@@ -252,17 +358,55 @@ export class PdfView {
   get scale() {
     return this.viewer.currentScale;
   }
+  /** Zooms at once, and draws the pages at the new scale right away. */
   set scale(s: number) {
-    this.viewer.currentScale = Math.max(0.3, Math.min(s, 5));
+    this.endFit();
+    this.viewer.currentScale = clampScale(s);
   }
   get fitsWidth() {
-    return this.viewer.currentScaleValue === "page-width";
+    return this.fitPending || this.viewer.currentScaleValue === "page-width";
   }
   fitWidth() {
+    this.endFit();
     this.viewer.currentScaleValue = "page-width";
   }
   zoom(factor: number) {
-    this.scale = this.scale * factor;
+    this.zoomTo(this.scale * factor);
+  }
+
+  /** zoomTo zooms as the user does: the pages are stretched at once and
+   * drawn again once the zooming stops (ZOOM_REDRAW_MS), and the point
+   * `at` (in the window; the view's centre if none) stays where it is. */
+  zoomTo(scale: number, at?: Point) {
+    if (!this.doc) return;
+    const c = this.el;
+    const r = c.getBoundingClientRect();
+    const offset = at ? { x: at.x - r.left - c.clientLeft, y: at.y - r.top - c.clientTop } : { x: c.clientWidth / 2, y: c.clientHeight / 2 };
+    const point = { x: c.scrollLeft + offset.x, y: c.scrollTop + offset.y };
+    const page = this.pageAt(point.y);
+    const f = page && pagePoint(boxOf(page), point);
+    this.rescale(scale);
+    if (!page || !f || !c.clientWidth) return;
+    const to = anchoredScroll(f, boxOf(page), offset, { x: c.scrollWidth - c.clientWidth, y: c.scrollHeight - c.clientHeight });
+    if (Math.abs(c.scrollLeft - to.x) >= 1) c.scrollLeft = to.x;
+    if (Math.abs(c.scrollTop - to.y) >= 1) c.scrollTop = to.y;
+  }
+
+  /** rescale takes a scale, stretching the pages until ZOOM_REDRAW_MS
+   * after the last call, when pdf.js draws them. pdf.js rounds the scale
+   * to hundredths. */
+  private rescale(scale: number) {
+    this.endFit();
+    this.viewer.updateScale({ scaleFactor: clampScale(scale) / this.viewer.currentScale, drawingDelay: ZOOM_REDRAW_MS });
+  }
+
+  /** pageAt returns the page at a height of the content: the first one
+   * not wholly above it. */
+  private pageAt(y: number): HTMLElement | null {
+    for (const p of this.viewerEl.querySelectorAll<HTMLElement>(".page")) {
+      if (p.offsetTop + p.offsetHeight > y) return p;
+    }
+    return null;
   }
 
   /** ready settles once the pages of the open document are laid out. */
@@ -273,24 +417,25 @@ export class PdfView {
   get viewState(): ViewState {
     const c = this.el;
     const state: ViewState = { scale: this.scale, fit: this.fitsWidth, page: 1, top: 0, x: 0.5 };
-    for (const p of this.viewerEl.querySelectorAll<HTMLElement>(".page")) {
-      if (p.offsetTop + p.offsetHeight <= c.scrollTop) continue;
+    const p = this.pageAt(c.scrollTop);
+    if (p) {
       state.page = Number(p.dataset.pageNumber ?? 1);
       state.top = Math.max(0, (c.scrollTop - p.offsetTop) / p.offsetHeight);
       state.x = (c.scrollLeft + c.clientWidth / 2 - p.offsetLeft) / p.offsetWidth;
-      break;
     }
     return state;
   }
 
   /** setViewState shows what another view shows. It zooms first, then
    * scrolls on the next frame, once pdf.js has laid the pages out at the
-   * new scale and kept its own place; only the latest call scrolls. */
-  async setViewState(s: ViewState): Promise<void> {
+   * new scale and kept its own place; only the latest call scrolls. A
+   * live state, which follows another view as the user zooms it, is shown
+   * by stretching the pages until the zooming stops (see rescale). */
+  async setViewState(s: ViewState, live = true): Promise<void> {
     const seq = ++this.stateSeq;
     await this.pagesReady;
     if (seq !== this.stateSeq || !this.doc) return;
-    if (this.zoomTo(s)) {
+    if (this.takeScale(s, live)) {
       await new Promise((resolve) => requestAnimationFrame(resolve));
       if (seq !== this.stateSeq || !this.doc) return;
     }
@@ -308,17 +453,18 @@ export class PdfView {
    * which reset its scroll position without a scroll event, and draws the
    * pages it then shows: pdf.js draws pages only as it sees the view scroll. */
   async restore(s: ViewState): Promise<void> {
-    await this.setViewState(s);
+    await this.setViewState(s, false);
     if (this.doc) this.viewer.update();
   }
 
-  /** zoomTo takes the scale of a state, and tells whether it changed. */
-  private zoomTo(s: ViewState): boolean {
+  /** takeScale takes the scale of a state, and tells whether it changed. */
+  private takeScale(s: ViewState, live: boolean): boolean {
     const before = this.scale;
     if (s.fit) {
       if (!this.fitsWidth) this.fitWidth();
     } else if (this.fitsWidth || Math.abs(before - s.scale) > before * 1e-3) {
-      this.scale = s.scale;
+      if (live) this.rescale(s.scale);
+      else this.scale = s.scale;
     }
     return this.scale !== before;
   }
@@ -387,6 +533,15 @@ export class PdfView {
  * those between its blocks, and keeps them. */
 export function clipboardText(text: string, translated: boolean): string {
   return translated ? text : unwrapLines(pdfjs.normalizeUnicode(text).replaceAll("\0", ""));
+}
+
+/** A panel's edge is being dragged (see main.ts). */
+function dragging(): boolean {
+  return document.body.classList.contains("resizing");
+}
+
+function boxOf(el: HTMLElement): Box {
+  return { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
 }
 
 function elementOf(n: Node): Element | null {
