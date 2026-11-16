@@ -156,12 +156,20 @@ class Page {
 
 describe("fitAll", () => {
   it("finds what fitLeading found one translation at a time", () => {
+    const seen = new Set<string>();
     for (let seed = 1; seed <= 20; seed++) {
       const blocks = translations(50, seed);
       const page = new Page(blocks);
       const got = fitAll(blocks.length, (i, t) => page.set(i, t), (i) => page.measure(i), 0.5);
-      expect(got).toEqual(blocks.map((m) => oldFitLeading(m, 0.5)));
+      const want = blocks.map((m) => oldFitLeading(m, 0.5));
+      expect(got).toEqual(want);
+      want.forEach((f, i) => {
+        seen.add(f.over ? "over" : f.scale === 1 ? (f.tight ? "tight" : "full") : "shrunk");
+        // Short enough at the smallest size but wide at every size it tried.
+        if (!f.over && f.scale < 1 && blocks[i]!(f.scale, f.tight).wide) seen.add("wide");
+      });
     }
+    expect([...seen].sort()).toEqual(["full", "over", "shrunk", "tight", "wide"]);
   });
 
   it("lays a page out once a round, not once a measure", () => {
