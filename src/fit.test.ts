@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { fitAll, fitLeading, fitScale, sideSlack, type LeadFit, type Measure, type Try } from "./fit";
+import { describe, expect, it, vi } from "vitest";
+import { Slicer, fitAll, fitLeading, fitScale, sideSlack, type LeadFit, type Measure, type Try } from "./fit";
 
 /** A translation as tall as height(scale) in a box 1 high, sticking out
  * sideways where wide(scale). */
@@ -183,5 +183,57 @@ describe("fitAll", () => {
 
   it("fits nothing when there is nothing", () => {
     expect(fitAll(0, () => {}, () => ({ tall: false, wide: false }), 0.5)).toEqual([]);
+  });
+});
+
+describe("Slicer", () => {
+  /** A clock that work moves on by ms an item. */
+  const clocked = (ms: number) => {
+    let now = 0;
+    return { now: () => now, work: (g: number[]) => void (now += ms * g.length) };
+  };
+  const items = Array.from({ length: 100 }, (_, i) => i);
+
+  it("stops at the first group past the budget", () => {
+    const c = clocked(0.2);
+    const s = new Slicer(8, 4, 2, 32, c.now);
+    const groups: number[] = [];
+    const done = s.run(items, (g) => (groups.push(g.length), c.work(g)));
+    // 12 items take 2.4ms, so 20 take 4ms: at 6.4ms one more goes, to 10.4.
+    expect(groups).toEqual([12, 20, 20]);
+    expect(done).toBe(52);
+    expect(c.now()).toBeCloseTo(10.4);
+  });
+
+  it("does one group, however long it takes, and smaller ones after", () => {
+    const c = clocked(2);
+    const s = new Slicer(8, 4, 2, 32, c.now);
+    expect(s.run(items, c.work)).toBe(12);
+    expect(s.group).toBe(2);
+    // The next frame: two groups of 4ms, the second ending at the budget.
+    expect(s.run(items.slice(12), c.work)).toBe(4);
+  });
+
+  it("counts the budget from when the frame's work started", () => {
+    const c = clocked(0.1);
+    const s = new Slicer(8, 4, 2, 32, c.now);
+    expect(s.run(items, c.work, -7)).toBe(12);
+  });
+
+  it("keeps its group size on a clock too coarse to see a group", () => {
+    const s = new Slicer(8, 4, 2, 32, () => 0);
+    expect(s.run(items, () => {})).toBe(100);
+    expect(s.group).toBe(12);
+  });
+
+  it("does all there is when it is less than the budget", () => {
+    const c = clocked(0.01);
+    expect(new Slicer(8, 4, 2, 32, c.now).run(items, c.work)).toBe(100);
+  });
+
+  it("does nothing for nothing", () => {
+    const work = vi.fn();
+    expect(new Slicer(8, 4, 2, 32, () => 0).run([], work)).toBe(0);
+    expect(work).not.toHaveBeenCalled();
   });
 });

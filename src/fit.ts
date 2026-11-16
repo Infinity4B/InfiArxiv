@@ -115,3 +115,38 @@ export function fitAll(n: number, set: (i: number, t: Try) => void, measure: (i:
     });
   }
 }
+
+/** Slicer does work in groups for a budget of time at a go, so that a long
+ * run of it is spread over frames: it stops at the first group to end past
+ * the budget, having done at least one. Each group is done whole, and is as
+ * large as the time the last one took says takes groupMs, from min to max. */
+export class Slicer {
+  /** How many items the next group takes. */
+  group: number;
+
+  constructor(
+    private budgetMs: number,
+    private groupMs: number,
+    private min: number,
+    private max: number,
+    private now: () => number = () => performance.now(),
+  ) {
+    this.group = Math.max(min, Math.min(max, 12));
+  }
+
+  /** run does the items in groups, from the start, until the budget,
+   * counted from start, is spent, and returns how many it did. */
+  run<T>(items: readonly T[], work: (group: T[]) => void, start = this.now()): number {
+    let done = 0;
+    for (let t = this.now(); done < items.length && (done === 0 || t - start < this.budgetMs); ) {
+      const group = items.slice(done, done + this.group);
+      done += group.length;
+      work(group);
+      const now = this.now();
+      // A clock coarser than a group's time may read none.
+      if (now > t) this.group = Math.round(Math.min(this.max, Math.max(this.min, (this.groupMs * group.length) / (now - t))));
+      t = now;
+    }
+    return done;
+  }
+}

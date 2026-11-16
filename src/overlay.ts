@@ -3,7 +3,7 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import { fitAll, sideSlack, type Measure } from "./fit";
+import { Slicer, fitAll, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, type LinkState, type PageLink } from "./links";
@@ -120,8 +120,8 @@ export class Overlay {
   /** The blocks whose translation is yet to be fitted. */
   private pending = new Set<number>();
   private frame = 0;
-  /** How many translations are fitted together (FIT_GROUP_MS). */
-  private group = 12;
+  /** Fits the pending translations a few frames at a time, in groups. */
+  private slicer = new Slicer(FIT_BUDGET_MS, FIT_GROUP_MS, FIT_GROUP_MIN, FIT_GROUP_MAX);
   /** Fitting waits while the pages are stretched for a zoom (hold). */
   private holdTimer: ReturnType<typeof setTimeout> | undefined;
   /** In hover mode the translations are laid out but hidden, and only the
@@ -411,16 +411,7 @@ export class Overlay {
     list.sort((a, b) => Number(onScreen(b[0])) - Number(onScreen(a[0])));
     // Set after the reads, not to lay out between them.
     for (const [el, b, fit] of known) this.setFit(el, b, fit);
-    let i = 0;
-    for (let t = performance.now(); i < list.length && (i === 0 || t - start < FIT_BUDGET_MS); ) {
-      const group = list.slice(i, (i += this.group));
-      this.fitGroup(doc, group);
-      const now = performance.now();
-      const each = (now - t) / group.length;
-      t = now;
-      if (each > 0) this.group = Math.round(Math.min(FIT_GROUP_MAX, Math.max(FIT_GROUP_MIN, FIT_GROUP_MS / each)));
-    }
-    if (i < list.length) this.schedule();
+    if (this.slicer.run(list, (group) => this.fitGroup(doc, group), start) < list.length) this.schedule();
   }
 
   /** fitGroup fits translations together, all of each round's sizes set
