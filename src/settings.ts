@@ -19,7 +19,7 @@ import {
 import { openPaperId, papers, settings } from "./state";
 import { choose, clear, confirmDialog, errorMessage, h, icon, modal, relTime, run, toast } from "./ui";
 
-type Tab = "providers" | "translation" | "ask" | "library" | "sync";
+export type Tab = "providers" | "translation" | "ask" | "library" | "sync";
 
 let presets: Preset[] = [];
 let languages: Language[] = [];

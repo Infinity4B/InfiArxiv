@@ -2,7 +2,7 @@
 // models known for each, a search box that also takes any model name, and
 // each service's full model list on request.
 import { SettingsService, type Settings } from "./mygo";
-import { openSettings } from "./settings";
+import { openSettings } from "./opensettings";
 import { settings } from "./state";
 import { clear, h, icon, isIME, run } from "./ui";
 import { menuKey, openLayer } from "./keys";

@@ -10,7 +10,7 @@ import { listAction, rovingRow } from "./listnav";
 import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
 import { renamePaper } from "./prompt";
 import { Reader, popupMenu, type MenuItem } from "./reader";
-import { openSettings } from "./settings";
+import { openSettings } from "./opensettings";
 import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, papers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
 import { clear, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
