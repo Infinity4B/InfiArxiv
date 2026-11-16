@@ -593,8 +593,8 @@ button.orphans-link:hover { color: var(--text); }
 
 /* -------------------------------------------------------------- resizer */
 .resizer { width: 5px; margin: 0 -3px 0 -2px; flex: none; cursor: col-resize; position: relative; z-index: 5; }
-.resizer:hover, .resizing .resizer { background: var(--accent); opacity: 0.35; }
-.no-assistant .resizer { display: none; }
+.resizer:hover, .resizer.dragging { background: var(--accent); opacity: 0.35; }
+.no-assistant .ask-resizer, .no-sidebar .sidebar-resizer { display: none; }
 .resizing, .resizing * { cursor: col-resize !important; user-select: none; }
 
 /* Translations, over the original paragraphs. */
@@ -743,7 +743,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .toast-text, .msg-error > span, .task-msg, .test-out, .sync-status, .field-hint, .abstract {
   -webkit-user-select: text; user-select: text;
 }
-/* Except while the assistant panel is being resized (see .resizing above). */
+/* Except while a side panel is being resized (see .resizing above). */
 .resizing, .resizing * { -webkit-user-select: none; user-select: none; }
 
 /* -------------------------------------------------------------- motion */
