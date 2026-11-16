@@ -218,8 +218,10 @@ export class Reader {
     const state = v.el.isConnected ? v.viewState : parked?.doc === v.document ? parked.state : null;
     if (!state) return;
     memory.remember(id, { mode: this.mode, ...state });
-    // The page most in view, as pdf.js tells it, is the library's.
-    const page = v.el.isConnected ? v.page : state.page;
+    // The library keeps the same page, the one at the view's top edge: a
+    // different one there tells the paper was read on elsewhere since
+    // (see startPlace).
+    const page = state.page;
     const known = paperById(id);
     if (!known || known.lastPage === page) return;
     for (const p of [known, this.paper]) if (p?.id === id) p.lastPage = page;
