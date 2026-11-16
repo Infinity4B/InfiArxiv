@@ -87,10 +87,18 @@ export function byteSize(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** How far a PDF is read: bytes so far, of the size if known, and
+ * whether it is read and pdf.js is laying it out. */
+export interface LoadProgress {
+  loaded: number;
+  total: number | null;
+  parsing?: boolean;
+}
+
 /** openingText is what the loading state says as a PDF is read: the share
  * read, or the bytes when the size is not known, then that it is being
  * laid out. */
-export function openingText(p: { loaded: number; total: number | null; parsing?: boolean }): string {
+export function openingText(p: LoadProgress): string {
   if (p.parsing) return "正在打开论文…";
   const f = fraction(p.loaded, p.total);
   if (f !== null) return `正在读取论文… ${Math.round(f * 100)}%`;

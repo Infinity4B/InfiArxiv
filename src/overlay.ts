@@ -11,13 +11,15 @@ import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
 
-/** extractLayout finds the paragraphs of a loaded PDF. */
-export async function extractLayout(doc: PDFDocumentProxy): Promise<Layout> {
+/** extractLayout finds the paragraphs of a loaded PDF, telling as each
+ * page is read. */
+export async function extractLayout(doc: PDFDocumentProxy, onPage?: (done: number, total: number) => void): Promise<Layout> {
   const pages: PageText[] = [];
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
     pages.push(await pageText(page));
     page.cleanup();
+    onPage?.(i, doc.numPages);
   }
   return analyze(pages);
 }
