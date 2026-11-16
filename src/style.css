@@ -775,3 +775,34 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
   .cursor { animation: none; }
   .bar .fill, .task-pill-bar { transition: none; }
 }
+
+/* -------------------------------------------- loading and failure (#61) */
+/* What a view shows in place of its pages (viewstatus.ts): after a
+   moment, that the paper is opening and how far, in the progress ink; or
+   why it could not be opened, with what to do. It covers the view, which
+   has no pages then to scroll. */
+.view-status {
+  position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center;
+  padding: 24px; background: var(--stage); transition: opacity 0.15s ease-out;
+  -webkit-user-select: none; user-select: none;
+}
+@starting-style { .view-status { opacity: 0; } }
+.view-status-box { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 420px; text-align: center; }
+.view-status-box.loading { color: var(--progress); }
+.view-status-box.loading .spinner { width: 18px; height: 18px; }
+.view-status-text { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.view-status-box .bar { width: 200px; margin: 0; }
+.view-status-box.failed > svg { color: var(--danger); }
+.view-status-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.view-status-reason {
+  font-size: 12.5px; color: var(--muted); max-height: 30vh; overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text; cursor: text;
+}
+.view-status-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+/* A translation being started, its paragraphs found page by page: the
+   task pill's look, without its cancel button. */
+.task-pill.preparing { padding-right: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  .view-status { transition: none; }
+  .view-status-box.loading .spinner { animation-duration: 2.4s; }
+}

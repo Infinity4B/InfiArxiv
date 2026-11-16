@@ -20,6 +20,8 @@ export class ViewStatus {
   /** Counts what the status was asked to show: a load's progress and its
    * end only touch the status if it still shows that load. */
   private seq = 0;
+  /** The label of the loading state shown, if one is. */
+  private label: string | null = null;
   private text: HTMLElement | null = null;
   private fill: HTMLElement | null = null;
   private bar: HTMLElement | null = null;
@@ -28,6 +30,15 @@ export class ViewStatus {
    * view is opening; the number it returns is for progress and done. */
   loading(label = "正在打开论文…"): number {
     const seq = ++this.seq;
+    // Asked again for what it shows, it goes on showing it, for the
+    // latest asking.
+    if (this.label === label && this.text && this.bar && this.fill) {
+      setText(this.text, "textContent", label);
+      this.bar.classList.add("indeterminate");
+      this.fill.style.width = "";
+      return seq;
+    }
+    this.label = label;
     this.text = h("span.view-status-text", label);
     this.fill = h("div.fill");
     this.bar = h("div.bar.indeterminate", this.fill);
@@ -52,6 +63,7 @@ export class ViewStatus {
   failed(seq: number | null, title: string, reason: string, actions: StatusAction[]) {
     if (seq !== null && seq !== this.seq) return;
     ++this.seq;
+    this.label = null;
     this.text = this.fill = this.bar = null;
     clear(
       this.el,
@@ -85,6 +97,7 @@ export class ViewStatus {
   clear() {
     ++this.seq;
     this.delay.stop();
+    this.label = null;
     this.text = this.fill = this.bar = null;
     clear(this.el);
   }

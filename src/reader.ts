@@ -351,6 +351,8 @@ export class Reader {
       if (!current()) return;
       if (!this.away) requestAnimationFrame(() => void this.syncView(this.left));
     }
+    // Left split meanwhile, the right view says nothing more.
+    this.statusRight.done(rightSeq);
     const v = this.primary;
     this.pageLabel.textContent = v.pages ? `${v.page} / ${v.pages}` : "–";
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
@@ -417,10 +419,10 @@ export class Reader {
     // The right view lets go of the document the left one is replacing,
     // before it is destroyed.
     if (view.document && this.right.document === view.document) void this.right.close();
-    if (this.failure) {
-      this.failure = null;
-      this.renderToolbar();
-    }
+    // Tried again, from the stage or the translate button, the paper shows
+    // as it would have: in split view, the right view comes back.
+    const retried = !!this.failure;
+    this.failure = null;
     const seq = this.statusLeft.loading();
     try {
       const doc = await view.load(paperURL(p.id, p.file), p.lastPage ?? 1, (pr) => this.statusLeft.progress(seq, pr));
@@ -431,11 +433,11 @@ export class Reader {
       if (session !== this.session) return false;
       this.failure = errorMessage(err);
       this.statusLeft.failed(seq, "无法打开这篇论文", this.failure, this.failureActions(p));
-      this.renderToolbar();
       return false;
     }
     this.statusLeft.done(seq);
     this.keepText(p, view, "original");
+    if (retried) void this.layout();
     return true;
   }
 
@@ -449,10 +451,7 @@ export class Reader {
         icon: "refresh",
         primary: true,
         run: () => {
-          if (session !== this.session || this.leftLoad) return;
-          void this.openLeft(p, true).then((ok) => {
-            if (ok && session === this.session) void this.layout();
-          });
+          if (session === this.session) void this.openLeft(p, true);
         },
       },
       { label: "在访达中显示", icon: "folder", run: () => void run(() => LibraryService.reveal(p.id, "")) },
