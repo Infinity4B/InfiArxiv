@@ -120,7 +120,7 @@ export class Reader {
         if (view === this.primary) this.scaleLabel.textContent = `${Math.round(s * 100)}%`;
         if (view === this.left) this.scheduleSave();
       };
-      view.onPageRendered = (page, div) => overlay.attach(page, div);
+      view.onPageRendered = (page, div, drawn) => overlay.attach(page, div, drawn);
       view.onStretch = (ms) => overlay.hold(ms);
       view.onUserInput = () => (this.driver = view);
       // A pinch zooms the view under the pointer; the other follows, even

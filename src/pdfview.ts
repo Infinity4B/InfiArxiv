@@ -73,8 +73,10 @@ export class PdfView {
   private linkCache = new Map<number, Promise<PageLink[]>>();
   onPage: ((page: number, total: number) => void) | null = null;
   onScale: ((scale: number) => void) | null = null;
-  /** Called when pdf.js has drawn a page (again), e.g. to add a layer. */
-  onPageRendered: ((page: number, div: HTMLElement) => void) | null = null;
+  /** Called when pdf.js has drawn a page (again), e.g. to add a layer.
+   * drawn: the page's canvas has been drawn, not just stretched to a new
+   * zoom or overlaid by a detail view, and a text layer is not the canvas. */
+  onPageRendered: ((page: number, div: HTMLElement, drawn: boolean) => void) | null = null;
   /** Called when the user scrolls this view: wheel, keys, touch, scroll bar. */
   onUserInput: (() => void) | null = null;
   /** Called when the user zooms this view with a pinch or ⌘-wheel. */
@@ -124,9 +126,12 @@ export class PdfView {
       this.onPage?.(e.pageNumber, this.viewer.pagesCount);
     });
     this.eventBus.on("scalechanging", (e: { scale: number }) => this.onScale?.(e.scale));
-    const rendered = (e: { pageNumber: number; source: { div: HTMLElement } }) => this.onPageRendered?.(e.pageNumber, e.source.div);
-    this.eventBus.on("pagerendered", rendered);
-    this.eventBus.on("textlayerrendered", rendered);
+    this.eventBus.on("pagerendered", (e: { pageNumber: number; source: { div: HTMLElement }; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) =>
+      this.onPageRendered?.(e.pageNumber, e.source.div, !e.cssTransform && !e.isDetailView && !e.error),
+    );
+    this.eventBus.on("textlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) =>
+      this.onPageRendered?.(e.pageNumber, e.source.div, false),
+    );
     const input = () => this.onUserInput?.();
     for (const ev of ["wheel", "pointerdown", "touchstart", "keydown"]) this.el.addEventListener(ev, input, { passive: true });
     // A pinch, or the wheel with ⌘ or ctrl held, zooms about the pointer:
