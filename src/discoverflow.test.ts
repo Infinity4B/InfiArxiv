@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { addedText, afterAdd, fetchStatus, libraryId, readLabel, syntaxHints, toggleLabel } from "./discoverflow";
+import {
+  addLabel,
+  addedText,
+  afterAdd,
+  authorQuery,
+  categoryQuery,
+  fetchStatus,
+  libraryId,
+  loadSaved,
+  parseSaved,
+  readLabel,
+  saveSearch,
+  savedKey,
+  syntaxHints,
+  toggleLabel,
+} from "./discoverflow";
 
 describe("libraryId", () => {
   it("keeps new-style IDs", () => {
@@ -73,5 +88,76 @@ describe("syntaxHints", () => {
   it("covers the fields the search passes to arXiv as they are", () => {
     const all = syntaxHints.map(([q]) => q).join(" ");
     for (const f of ["ti:", "au:", "abs:", "cat:", "AND"]) expect(all).toContain(f);
+  });
+});
+
+describe("search shortcuts", () => {
+  it("quotes an author's name as a phrase", () => {
+    expect(authorQuery("Geoffrey E. Hinton")).toBe('au:"Geoffrey E. Hinton"');
+  });
+
+  it("drops quotes and stray spaces from a name", () => {
+    expect(authorQuery('  Jane  "JJ" “Doe” ')).toBe('au:"Jane JJ Doe"');
+  });
+
+  it("gives no query for an empty name", () => {
+    expect(authorQuery(' " ')).toBe("");
+    expect(authorQuery("")).toBe("");
+  });
+
+  it("builds a category query", () => {
+    expect(categoryQuery("cs.CL")).toBe("cat:cs.CL");
+    expect(categoryQuery("hep-th")).toBe("cat:hep-th");
+    expect(categoryQuery(" ")).toBe("");
+  });
+
+  it("labels the add button", () => {
+    expect(addLabel(false)).toBe("加入文献库");
+    expect(addLabel(true)).toBe("在库中");
+  });
+});
+
+describe("remembered search", () => {
+  const fake = (init?: string) => {
+    const data = new Map<string, string>(init === undefined ? [] : [[savedKey, init]]);
+    return { data, getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) };
+  };
+
+  it("falls back to defaults for missing or broken data", () => {
+    const none = { query: "", sort: "relevance" };
+    expect(parseSaved(null)).toEqual(none);
+    expect(parseSaved("")).toEqual(none);
+    expect(parseSaved("{oops")).toEqual(none);
+    expect(parseSaved("null")).toEqual(none);
+    expect(parseSaved("42")).toEqual(none);
+  });
+
+  it("reads a stored search", () => {
+    expect(parseSaved('{"query":" cat:cs.CL ","sort":"submittedDate"}')).toEqual({ query: "cat:cs.CL", sort: "submittedDate" });
+  });
+
+  it("ignores fields of the wrong type or an unknown sort", () => {
+    expect(parseSaved('{"query":5,"sort":"hot"}')).toEqual({ query: "", sort: "relevance" });
+  });
+
+  it("round-trips through a storage", () => {
+    const s = fake();
+    saveSearch(s, { query: 'au:"Hinton"', sort: "lastUpdatedDate" });
+    expect(loadSaved(s)).toEqual({ query: 'au:"Hinton"', sort: "lastUpdatedDate" });
+  });
+
+  it("survives a storage that throws or is missing", () => {
+    const bad = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("full");
+      },
+    };
+    expect(() => saveSearch(bad, { query: "x", sort: "relevance" })).not.toThrow();
+    expect(loadSaved(bad)).toEqual({ query: "", sort: "relevance" });
+    expect(loadSaved(null)).toEqual({ query: "", sort: "relevance" });
+    expect(() => saveSearch(undefined, { query: "x", sort: "relevance" })).not.toThrow();
   });
 });
