@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Slicer, fitAll, fitLeading, fitScale, sideSlack, type LeadFit, type Measure, type Try } from "./fit";
+import { MAGNIFY_BELOW, Slicer, fitAll, fitLeading, fitScale, needsMagnifier, sideSlack, type LeadFit, type Measure, type Try } from "./fit";
 
 /** A translation as tall as height(scale) in a box 1 high, sticking out
  * sideways where wide(scale). */
@@ -14,6 +14,23 @@ describe("sideSlack", () => {
 
   it("grows with the font", () => {
     expect(sideSlack(40)).toBe(10);
+  });
+});
+
+describe("needsMagnifier", () => {
+  it("is for a translation set small", () => {
+    expect(needsMagnifier({ scale: 0.5, over: false })).toBe(true);
+    expect(needsMagnifier({ scale: 0.79, over: false })).toBe(true);
+  });
+
+  it("is not for one at or above the limit", () => {
+    expect(needsMagnifier({ scale: MAGNIFY_BELOW, over: false })).toBe(false);
+    expect(needsMagnifier({ scale: 1, over: false })).toBe(false);
+  });
+
+  it("is for one cut off in its box, at any scale", () => {
+    expect(needsMagnifier({ scale: 1, over: true })).toBe(true);
+    expect(needsMagnifier({ scale: 0.5, over: true })).toBe(true);
   });
 });
 
