@@ -1,7 +1,7 @@
 // The assistant panel: questions about selected passages, with their
 // threads.
 import { Channel } from "mygo-runtime";
-import { Generation, excerpt, failedQuestion, placeholder, quickActions, shownText, upsertThread, type Question, type QuickAction } from "./askflow";
+import { Generation, WaitTicker, excerpt, failedQuestion, placeholder, quickActions, shownText, upsertThread, type Question, type QuickAction } from "./askflow";
 import { renderMarkdown } from "./markdown";
 import { wait } from "./mdblocks";
 import { StreamingMarkdown } from "./mdstream";
@@ -9,7 +9,7 @@ import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread, type Turn } from "./mygo";
 import { settings } from "./state";
 import { texNode } from "./texmeta";
-import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, toast, usageText } from "./ui";
+import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, setText, toast, usageText } from "./ui";
 
 interface Draft {
   selection: Selection;
@@ -23,6 +23,17 @@ interface Live {
   /** el is the element showing it while its thread is shown. */
   el: HTMLElement | null;
   view: StreamingMarkdown;
+  /** thinking is the reasoning the model showed before its answer, if it
+   * does; it is not saved. */
+  thinking: string;
+  /** thinkEl is the folded reasoning shown while its thread is shown, and
+   * thinkBody its text. */
+  thinkEl: HTMLDetailsElement | null;
+  thinkBody: HTMLElement | null;
+  /** wait counts the wait for the first token, until it comes or the answer
+   * ends; waitEl shows it. */
+  wait: WaitTicker;
+  waitEl: HTMLElement | null;
 }
 
 /** How often, at most, an answer streaming in is shown again, in ms. */
@@ -407,7 +418,21 @@ export class AssistantPanel {
     thread.turns = [...kept, { role: "user", content: question, label, at: new Date().toISOString() }];
     this.current = thread;
     this.draft = null;
-    const live: Live = { thread, text: "", el: null, view: new StreamingMarkdown() };
+    const live: Live = {
+      thread,
+      text: "",
+      el: null,
+      view: new StreamingMarkdown(),
+      thinking: "",
+      thinkEl: null,
+      thinkBody: null,
+      // Only the answer still being the one shown may be written to.
+      wait: new WaitTicker((text) => {
+        if (this.live === live && live.waitEl?.isConnected) setText(live.waitEl, "textContent", text);
+      }),
+      waitEl: null,
+    };
+    live.wait.start();
     this.live = live;
     this.render();
 
@@ -420,16 +445,34 @@ export class AssistantPanel {
       last = performance.now();
       if (this.live !== live || !live.el?.isConnected) return;
       live.view.update(live.text);
+      this.showThinking(live);
       this.keepToEnd();
     };
     const ch = new Channel<string>((delta) => {
+      if (!delta) return;
+      this.endWait(live);
       live.text += delta;
       timer ??= setTimeout(show, wait(performance.now(), last, streamInterval));
     });
+    // The reasoning is plain text in a folded box, set as a whole at the
+    // same pace as the answer, not rendered as Markdown.
+    const thinking = new Channel<string>((delta) => {
+      if (!delta) return;
+      live.thinking += delta;
+      timer ??= setTimeout(show, wait(performance.now(), last, streamInterval));
+    });
+    // Closing the answer's channel stops the call; the reasoning's goes with it.
+    const both = {
+      close() {
+        ch.close();
+        thinking.close();
+      },
+    };
     const paperId = this.paperId;
     const shown = thread.turns.length;
-    const done = this.gen.run(thread, ch, AssistantService.ask(req, ch), (o) => {
+    const done = this.gen.run(thread, both, AssistantService.ask(req, ch, thinking), (o) => {
       if (timer) clearTimeout(timer);
+      this.endWait(live);
       if (this.live === live) this.live = null;
       this.updateSend();
       if (this.paperId !== paperId) return;
@@ -454,6 +497,35 @@ export class AssistantPanel {
     });
     this.updateSend();
     await done;
+  }
+
+  /** endWait ends the wait for live's first token, whatever ended it: the
+   * token, an error, or a stop. */
+  private endWait(live: Live) {
+    live.wait.stop();
+    live.waitEl?.remove();
+    live.waitEl = null;
+  }
+
+  /** thinkingBox makes the folded box showing live's reasoning. */
+  private thinkingBox(live: Live) {
+    const body = h("div.ask-think-body");
+    const box = h("details.ask-think", h("summary", "思考过程"), body) as HTMLDetailsElement;
+    // A folded box is not written to: it is filled once opened.
+    box.addEventListener("toggle", () => this.showThinking(live));
+    live.thinkEl = box;
+    live.thinkBody = body;
+  }
+
+  /** showThinking shows the reasoning so far in its box, made on the
+   * first of it, when the box is open. */
+  private showThinking(live: Live) {
+    if (!live.thinking || this.live !== live || !live.el?.isConnected) return;
+    if (!live.thinkEl) {
+      this.thinkingBox(live);
+      live.el.prepend(live.thinkEl!);
+    }
+    if (live.thinkEl!.open) setText(live.thinkBody!, "textContent", live.thinking);
   }
 
   private updateSend() {
@@ -599,6 +671,10 @@ export class AssistantPanel {
       live.el = h("div.msg.assistant.streaming", md);
       live.view.mount(md);
       live.view.update(live.text);
+      live.waitEl = live.wait.running ? h("div.ask-wait", live.wait.text) : null;
+      live.thinkEl = live.thinkBody = null;
+      if (live.thinking) this.thinkingBox(live);
+      live.el.prepend(...[live.thinkEl, live.waitEl].filter((x) => x !== null));
     }
     clear(
       this.body,

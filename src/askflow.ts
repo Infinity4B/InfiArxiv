@@ -135,6 +135,53 @@ export function upsertThread(threads: Thread[], t: Thread): Thread[] {
   return [t, ...threads.filter((x) => x.id !== t.id)];
 }
 
+/** The seconds after which the wait shows that the answer can be stopped. */
+export const longWait = 60;
+
+/** waitingText is what the answer shows before its first token, after
+ * seconds seconds of waiting; past a minute it adds that the answer can be
+ * stopped. */
+export function waitingText(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  return s >= longWait ? `等待回复… 已等待 ${s} 秒，可以点击停止` : `等待回复… 已等待 ${s} 秒`;
+}
+
+/**
+ * WaitTicker counts the seconds of a wait for an answer's first token and
+ * shows waitingText through show, checking twice a second so that no second
+ * is skipped, until stopped. Once stopped it never shows again, so a
+ * timer left over from a finished answer cannot write into a newer one.
+ */
+export class WaitTicker {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private from = 0;
+
+  constructor(
+    private show: (text: string) => void,
+    private now: () => number = () => performance.now(),
+  ) {}
+
+  get running(): boolean {
+    return this.timer !== null;
+  }
+
+  /** text is what the wait shows now. */
+  get text(): string {
+    return waitingText((this.now() - this.from) / 1000);
+  }
+
+  start() {
+    this.stop();
+    this.from = this.now();
+    this.timer = setInterval(() => this.show(this.text), 500);
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+}
+
 interface Closable {
   close(): void;
 }

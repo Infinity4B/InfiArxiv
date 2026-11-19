@@ -636,13 +636,14 @@ export const TranslatorService = {
 /** AssistantService answers questions about selected passages. */
 export const AssistantService = {
   /**
-   * Ask streams the answer to a question through deltas and returns the
+   * Ask streams the answer to a question through deltas, and the reasoning the
+   * model shows before it, if it does, through reasoning, and returns the
    * thread with the new turns. An answer that failed but was saved comes back
    * in the thread, with its error, so the page can offer to retry it; an
    * error means nothing was saved.
    */
-  ask(req: Request, deltas: Channel<string>): Promise<Thread> {
-    return call("AssistantService.Ask", req, deltas);
+  ask(req: Request, deltas: Channel<string>, reasoning: Channel<string>): Promise<Thread> {
+    return call("AssistantService.Ask", req, deltas, reasoning);
   },
   /**
    * DeleteConversations asks, then removes all the threads of a paper no

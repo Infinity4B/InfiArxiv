@@ -37,7 +37,7 @@ func retryFixture(t *testing.T) (*Assistant, Thread) {
 
 func askMock(a *Assistant, m *mockModel, req Request) (Thread, error) {
 	ep := llm.Endpoint{Format: llm.FormatOpenAI, BaseURL: m.URL}
-	return a.Ask(context.Background(), ep, Choice{ProviderID: "p1", Model: "m"}, 4096, "service-default", llm.Price{}, Options{}, req, func(string) error { return nil })
+	return a.Ask(context.Background(), ep, Choice{ProviderID: "p1", Model: "m"}, 4096, "service-default", llm.Price{}, Options{}, req, func(string) error { return nil }, nil)
 }
 
 func TestRetryReplacesTheFailedAnswer(t *testing.T) {

@@ -51,6 +51,21 @@ type Request struct {
 	// OnActivity, if set, is called on every event of the stream, the
 	// model's reasoning included, to tell a slow answer from a stalled one.
 	OnActivity func()
+	// OnReasoning, if set, is called with each piece of the reasoning a
+	// model streams before (or instead of) its answer, where the service
+	// shows it. It is not part of the answer returned.
+	OnReasoning func(string)
+}
+
+// reasoningDelta is the reasoning text of an OpenAI-format delta or
+// message: reasoning_content, which most services use, or else reasoning,
+// which OpenRouter and others use. A service sending both sends the same
+// text twice, so only one is taken.
+func reasoningDelta(reasoningContent, reasoning string) string {
+	if reasoningContent != "" {
+		return reasoningContent
+	}
+	return reasoning
 }
 
 // Usage reports token counts when the service returns them, and how the
@@ -237,6 +252,7 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 				Message struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
 				} `json:"message"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
@@ -246,6 +262,10 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 			return "", usage, fmt.Errorf("模型响应无法解析：%w", err)
 		}
 		if len(full.Choices) > 0 {
+			msg := full.Choices[0].Message
+			if think := reasoningDelta(msg.ReasoningContent, msg.Reasoning); think != "" && r.OnReasoning != nil {
+				r.OnReasoning(think)
+			}
 			text := full.Choices[0].Message.Content
 			out.WriteString(text)
 			if err := onDelta(text); err != nil {
@@ -288,6 +308,9 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 		chunk.Usage.into(&usage)
 		for _, c := range chunk.Choices {
 			usage.ReasoningChars += len([]rune(c.Delta.ReasoningContent)) + len([]rune(c.Delta.Reasoning))
+			if think := reasoningDelta(c.Delta.ReasoningContent, c.Delta.Reasoning); think != "" && r.OnReasoning != nil {
+				r.OnReasoning(think)
+			}
 			if c.FinishReason != nil && *c.FinishReason == "length" {
 				usage.Truncated = true
 			}
@@ -347,6 +370,9 @@ func (e Endpoint) streamAnthropic(ctx context.Context, r Request, onDelta func(s
 			ev.Message.Usage.into(&usage)
 		case "content_block_delta":
 			usage.ReasoningChars += len([]rune(ev.Delta.Thinking))
+			if ev.Delta.Thinking != "" && r.OnReasoning != nil {
+				r.OnReasoning(ev.Delta.Thinking)
+			}
 			if ev.Delta.Type == "text_delta" && ev.Delta.Text != "" {
 				out.WriteString(ev.Delta.Text)
 				if err := onDelta(ev.Delta.Text); err != nil {
