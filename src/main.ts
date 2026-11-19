@@ -7,13 +7,14 @@ import { openLinksExternally } from "./extlinks";
 import { importReport, isFileDrag, isOutside } from "./importing";
 import { openLayer } from "./keys";
 import { listAction, rovingRow } from "./listnav";
-import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type Task } from "./mygo";
+import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
 import { renamePaper } from "./prompt";
 import { Reader, popupMenu, type MenuItem } from "./reader";
 import { openSettings } from "./opensettings";
 import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, papers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
-import { clear, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
+import { clear, errorMessage, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
+import { syncClick, syncIndicator } from "./syncbadge";
 import { texNode, texPlain, titleMatches } from "./texmeta";
 import { ASSISTANT_WIDTH, CHROME_KEY, SIDEBAR_WIDTH, clampWidth, memory, parseChrome } from "./viewmemory";
 import "./style.css";
@@ -52,6 +53,7 @@ const sidebar = h(
   categoryList.el,
   h("div.filter-box", filter),
   libraryList,
+  h("div.sidebar-foot", { hidden: true }),
 );
 
 const main = h("main.main");
@@ -612,6 +614,64 @@ async function refreshLibrary() {
   papers.set(await LibraryService.list());
   if (openPaperId.value && !paperById(openPaperId.value)) openPaperId.set(null);
 }
+
+// The sync indicator at the sidebar's foot shows when syncing is on: a click
+// syncs now, or after a failure opens the sync settings.
+const syncFoot = sidebar.querySelector<HTMLElement>(".sidebar-foot")!;
+const syncBtn = h("button.icon-btn.sync-btn", { type: "button", onclick: () => void syncBadgeClick() });
+const syncIcon = h("span.sync-icon");
+const syncText = h("span.sync-text");
+syncBtn.append(syncIcon, syncText);
+syncFoot.append(syncBtn);
+let syncInfo: SyncInfo | null = null;
+let syncShown: ReturnType<typeof syncIndicator> | null = null;
+let syncIconState = "";
+
+function renderSyncBadge() {
+  const s = syncIndicator(!!settings.value?.sync.enabled, syncInfo, relTime, (iso) => new Date(iso).toLocaleString("zh-CN", { hour12: false }));
+  syncShown = s;
+  syncFoot.hidden = !s.visible;
+  if (!s.visible) return;
+  syncBtn.className = `icon-btn sync-btn ${s.state}`;
+  syncBtn.title = s.title;
+  syncBtn.setAttribute("aria-label", s.title.replace("\n", "，"));
+  syncBtn.setAttribute("aria-busy", String(s.state === "running"));
+  syncText.textContent = s.text;
+  const iconName = s.state === "running" ? "refresh" : "cloud";
+  if (iconName !== syncIconState) {
+    syncIconState = iconName;
+    syncIcon.replaceChildren(icon(iconName, 15));
+  }
+}
+
+async function syncBadgeClick() {
+  if (!syncShown) return;
+  const act = syncClick(syncShown.state);
+  if (act === "settings") return void openSettings("sync");
+  if (act !== "sync") return;
+  try {
+    syncInfo = await SyncService.syncNow();
+  } catch (err) {
+    syncInfo = (await SyncService.status().catch(() => null)) ?? syncInfo;
+    // A failed run is told by the status event; one that never began
+    // (no server set) is told here, unless a sync was already running.
+    if (!syncInfo?.lastError && !syncInfo?.running) toast(`同步失败：${errorMessage(err)}`, "error", 8000);
+  }
+  renderSyncBadge();
+}
+
+events.syncStatus.on((s) => {
+  syncInfo = s;
+  renderSyncBadge();
+});
+settings.on(renderSyncBadge);
+// Its time reads "3 分钟前": kept fresh while the window stays open.
+setInterval(renderSyncBadge, 30_000);
+void SyncService.status().then((s) => {
+  // An event that came while this was on its way is newer.
+  syncInfo ??= s;
+  renderSyncBadge();
+}, () => {});
 
 // ------------------------------------------------------------------- boot
 

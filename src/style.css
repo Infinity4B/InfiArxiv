@@ -130,6 +130,22 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .sidebar-top { padding: 14px 16px 6px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; }
 .logo { width: 24px; height: 24px; flex: none; background: url("../assets/logo.svg") center / contain no-repeat; }
+/* The sync indicator: one row that gives its text up to an ellipsis, so it
+   holds at every sidebar width. */
+.sidebar-foot { flex: none; padding: 6px 8px; border-top: 1px solid var(--border); }
+.sync-btn {
+  width: 100%; height: 30px; padding: 0 8px; justify-content: flex-start; gap: 8px;
+  font-size: 12px; text-align: left;
+}
+.sync-icon { display: inline-flex; flex: none; }
+.sync-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-btn.error, .sync-btn.error:hover:not(:disabled) { color: var(--danger); }
+.sync-btn.running { cursor: progress; }
+.sync-btn.running .sync-icon svg { animation: spin 0.9s linear infinite; }
+.sync-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .sync-btn.running .sync-icon svg { animation-duration: 2.4s; }
+}
 .nav { padding: 6px 8px; }
 .nav-item {
   width: 100%; border: 0; background: transparent; height: 32px; justify-content: flex-start;
