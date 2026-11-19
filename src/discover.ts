@@ -1,16 +1,35 @@
 // Discover: search arXiv and add papers to the library.
 import { CategoryPicker } from "./categories";
-import { addedText, afterAdd, fetchStatus, libraryId, readLabel, syntaxHints, toggleLabel } from "./discoverflow";
+import {
+  addLabel,
+  addedText,
+  afterAdd,
+  authorQuery,
+  categoryQuery,
+  fetchStatus,
+  latestSort,
+  libraryId,
+  loadSaved,
+  readLabel,
+  saveSearch,
+  syntaxHints,
+  toggleLabel,
+  type SortOrder,
+} from "./discoverflow";
 import { ArxivService, LibraryService, events, type Category, type LibraryPaper, type Paper } from "./mygo";
 import { openPaperId, paperById, papers, upsertPaper } from "./state";
 import { texNode } from "./texmeta";
 import { clear, errorMessage, h, icon, isIME, toast } from "./ui";
 
-/** A card's read button, kept to follow the library. */
+/** A card's buttons, kept to follow the library. */
 interface ReadButton {
   button: HTMLButtonElement;
-  /** Whether it shows "继续阅读", as last drawn. */
+  /** The button that adds the paper without opening it. */
+  add: HTMLButtonElement;
+  /** Whether they say the paper is in the library, as last drawn. */
   inLib: boolean;
+  /** Whether the paper is downloading. */
+  busy: boolean;
 }
 
 export class Discover {
@@ -33,12 +52,16 @@ export class Discover {
   /** Where the results were scrolled to when the view was hidden. */
   private scrollTop = 0;
   private picker = new CategoryPicker();
+  /** The search remembered from the last launch, still to be run when the
+   * view is first shown. */
+  private restore = "";
   /** Leads to the conversations of deleted papers, while there are any. */
   private orphans: HTMLButtonElement;
   /** Called to show the conversations of deleted papers. */
   onOrphans: (() => void) | null = null;
 
   constructor() {
+    const saved = loadSaved(globalThis.localStorage);
     this.input = h("input.search-input", {
       type: "search",
       placeholder: "搜索 arXiv：关键词、作者、arXiv ID 或链接（如 2401.01234）",
@@ -46,11 +69,14 @@ export class Discover {
     });
     this.sort = h(
       "select.sort",
-      { onchange: () => this.query && this.search(this.query) },
+      { onchange: () => (this.remember(), this.query && this.search(this.query)) },
       h("option", { value: "relevance" }, "相关度"),
       h("option", { value: "submittedDate" }, "最新提交"),
       h("option", { value: "lastUpdatedDate" }, "最近更新"),
     );
+    this.sort.value = saved.sort;
+    this.input.value = saved.query;
+    this.restore = saved.query;
     this.searchBtn = h("button.primary", { onclick: () => this.search(this.input.value) }, "搜索");
     this.hint = this.syntaxHint();
     const hintBtn = h(
@@ -120,6 +146,27 @@ export class Discover {
     this.hide();
     clear(parent, this.el);
     if (this.el.scrollTop !== this.scrollTop) this.el.scrollTop = this.scrollTop;
+    // The search of the last launch runs when the view is first shown.
+    if (this.restore) {
+      const q = this.restore;
+      this.restore = "";
+      void this.search(q);
+    }
+  }
+
+  /** remember keeps the last search and its order for the next time the
+   * view is shown, here or after a restart. */
+  private remember() {
+    saveSearch(globalThis.localStorage, { query: this.query || this.input.value.trim(), sort: this.sort.value as SortOrder });
+  }
+
+  /** searchFor puts a query in the search box and runs it, newest first
+   * when asked. */
+  private searchFor(q: string, sort?: SortOrder) {
+    if (!q) return;
+    if (sort) this.sort.value = sort;
+    this.input.value = q;
+    void this.search(q);
   }
 
   private renderChips(cats: Category[]) {
@@ -127,7 +174,7 @@ export class Discover {
       this.chips,
       h("span.muted.small", "最新："),
       cats.map((c) =>
-        h("button.chip", { title: c.id, onclick: () => ((this.sort.value = "submittedDate"), (this.input.value = `cat:${c.id}`), this.search(`cat:${c.id}`)) }, c.name),
+        h("button.chip", { type: "button", title: c.id, onclick: () => this.searchFor(categoryQuery(c.id), latestSort) }, c.name),
       ),
     );
   }
@@ -165,6 +212,8 @@ export class Discover {
     q = q.trim();
     if (!q) return;
     this.query = q;
+    this.restore = "";
+    this.remember();
     this.start = 0;
     this.total = 0;
     // The results shown stay, dimmed, until the new ones come, so the list
@@ -245,8 +294,11 @@ export class Discover {
     const abs = h("p.abstract.clamp", texNode(p.abstract));
     const id = libraryId(p.id);
     const inLib = !!paperById(id);
-    const action = h("button.primary", { onclick: () => void this.read(p, action) }, icon("book", 14), readLabel(inLib));
-    this.buttons.set(id, { button: action, inLib });
+    const entry: ReadButton = { button: h("button.primary"), add: h("button"), inLib, busy: false };
+    entry.button.addEventListener("click", () => void this.fetchPaper(p, entry, true));
+    entry.add.addEventListener("click", () => void this.fetchPaper(p, entry, false));
+    this.drawButton(entry, inLib);
+    this.buttons.set(id, entry);
     const toggle = h(
       "button",
       {
@@ -259,13 +311,23 @@ export class Discover {
       },
       toggleLabel(false),
     );
+    const shown = p.authors.slice(0, 8);
     return h(
       "article.paper-card",
-      h("h3", { onclick: () => void this.read(p, action) }, texNode(p.title)),
-      h("div.authors", p.authors.slice(0, 8).join(", ") + (p.authors.length > 8 ? ` 等 ${p.authors.length} 人` : "")),
+      h("h3", { onclick: () => void this.fetchPaper(p, entry, true) }, texNode(p.title)),
+      h(
+        "div.authors",
+        shown.map((a, i) => [
+          i > 0 ? ", " : null,
+          h("button.link.author", { type: "button", title: `搜索作者 ${a}`, onclick: () => this.searchFor(authorQuery(a)) }, a),
+        ]),
+        p.authors.length > 8 ? ` 等 ${p.authors.length} 人` : null,
+      ),
       h(
         "div.meta",
-        h("span.badge", p.categories[0] ?? ""),
+        p.categories.slice(0, 3).map((c) =>
+          h("button.badge", { type: "button", title: `浏览 ${c} 的最新论文`, onclick: () => this.searchFor(categoryQuery(c), latestSort) }, c),
+        ),
         h("span", `${p.id}${p.version}`),
         h("span", (p.published || "").slice(0, 10)),
         p.comment ? h("span.comment", { title: p.comment }, p.comment) : null,
@@ -273,7 +335,8 @@ export class Discover {
       abs,
       h(
         "div.card-actions",
-        action,
+        entry.button,
+        entry.add,
         toggle,
         h("button", { onclick: () => void LibraryService.openExternal(p.absUrl) }, icon("external", 14), "arXiv"),
       ),
@@ -284,7 +347,12 @@ export class Discover {
    * is downloading. */
   private drawButton(b: ReadButton, inLib: boolean) {
     b.inLib = inLib;
-    if (!b.button.disabled) clear(b.button, icon("book", 14), readLabel(inLib));
+    if (b.busy) return;
+    b.button.disabled = false;
+    clear(b.button, icon("book", 14), readLabel(inLib));
+    // A paper in the library has nothing left to add.
+    b.add.disabled = inLib;
+    clear(b.add, icon(inLib ? "check" : "plus", 14), addLabel(inLib));
   }
 
   private syncButtons(list: readonly LibraryPaper[]) {
@@ -304,12 +372,16 @@ export class Discover {
     return { paper: lp, isNew };
   }
 
-  private async read(p: Paper, button: HTMLButtonElement) {
-    if (button.disabled) return;
-    button.disabled = true;
+  /** fetchPaper adds a paper to the library; with open, the paper is read
+   * after, otherwise it only joins the library. */
+  private async fetchPaper(p: Paper, entry: ReadButton, open: boolean) {
+    if (entry.busy) return;
+    entry.busy = true;
+    entry.button.disabled = true;
+    entry.add.disabled = true;
     const label = h("span", "下载中…");
     this.progress.set(p.id, label);
-    clear(button, h("span.spinner"), label);
+    clear(open ? entry.button : entry.add, h("span.spinner"), label);
     let added: { paper: LibraryPaper; isNew: boolean } | undefined;
     try {
       added = await this.add(p);
@@ -317,16 +389,14 @@ export class Discover {
       toast(errorMessage(err), "error", 6000);
     } finally {
       if (this.progress.get(p.id) === label) this.progress.delete(p.id);
-      button.disabled = false;
-      // Whatever came of it, the button says where the paper is now.
-      clear(button, icon("book", 14), readLabel(!!paperById(libraryId(p.id))));
-      const b = this.buttons.get(libraryId(p.id));
-      if (b?.button === button) b.inLib = !!paperById(libraryId(p.id));
+      entry.busy = false;
+      // Whatever came of it, the buttons say where the paper is now.
+      this.drawButton(entry, !!paperById(libraryId(p.id)));
     }
     if (!added) return;
     const lp = added.paper;
     // A paper the user went on to read elsewhere stays open.
-    if (afterAdd(openPaperId.value) === "open") openPaperId.set(lp.id);
+    if (open && afterAdd(openPaperId.value) === "open") openPaperId.set(lp.id);
     else
       toast(addedText(lp.title, added.isNew), "success", 8000, {
         label: "打开",

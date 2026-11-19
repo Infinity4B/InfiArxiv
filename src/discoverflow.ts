@@ -63,3 +63,79 @@ export const syntaxHints: [string, string][] = [
   ["ti:bert AND cat:cs.CL", "AND、OR、ANDNOT 组合条件"],
   ["2401.01234", "arXiv ID 或链接，直接找到这篇"],
 ];
+
+/** addLabel is what a card's add button says, for a paper in the library or
+ * not. */
+export function addLabel(inLibrary: boolean): string {
+  return inLibrary ? "在库中" : "加入文献库";
+}
+
+/** authorQuery is the search for an author's papers: au:"Name". The quotes
+ * make the name a phrase; arXiv has no escape for a quote inside one, so
+ * quotes in the name are dropped. Empty when no name is left. */
+export function authorQuery(name: string): string {
+  const n = name.replace(/["“”]/g, " ").replace(/\s+/g, " ").trim();
+  return n ? `au:"${n}"` : "";
+}
+
+/** categoryQuery is the search for a category's papers; sort them by
+ * newest submission (latestSort) to see the new ones. */
+export function categoryQuery(id: string): string {
+  const c = id.replace(/\s+/g, "");
+  return c ? `cat:${c}` : "";
+}
+
+/** The sort order that shows a category's newest papers. */
+export const latestSort: SortOrder = "submittedDate";
+
+export type SortOrder = "relevance" | "submittedDate" | "lastUpdatedDate";
+export const sortOrders: readonly SortOrder[] = ["relevance", "submittedDate", "lastUpdatedDate"];
+
+/** What the discover page remembers: the last search and its order. */
+export interface SavedSearch {
+  query: string;
+  sort: SortOrder;
+}
+
+export const savedKey = "discoverSearch";
+
+/** parseSaved reads what was stored; anything unusable gives the defaults. */
+export function parseSaved(raw: string | null): SavedSearch {
+  const none: SavedSearch = { query: "", sort: "relevance" };
+  if (!raw) return none;
+  try {
+    const v = JSON.parse(raw) as Partial<SavedSearch> | null;
+    if (!v || typeof v !== "object") return none;
+    return {
+      query: typeof v.query === "string" ? v.query.trim().slice(0, 500) : "",
+      sort: sortOrders.includes(v.sort as SortOrder) ? (v.sort as SortOrder) : "relevance",
+    };
+  } catch {
+    return none;
+  }
+}
+
+/** The part of Storage used to remember the search. */
+export interface SearchStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+/** loadSaved reads the remembered search; a storage that fails remembers
+ * nothing. */
+export function loadSaved(storage: SearchStorage | null | undefined): SavedSearch {
+  try {
+    return parseSaved(storage?.getItem(savedKey) ?? null);
+  } catch {
+    return parseSaved(null);
+  }
+}
+
+/** saveSearch remembers the search, unless the storage refuses. */
+export function saveSearch(storage: SearchStorage | null | undefined, s: SavedSearch) {
+  try {
+    storage?.setItem(savedKey, JSON.stringify(s));
+  } catch {
+    // Full or blocked storage: the search is just not remembered.
+  }
+}

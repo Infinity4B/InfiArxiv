@@ -269,6 +269,11 @@ button.orphans-link:hover { color: var(--text); }
 .paper-card .meta { display: flex; gap: 10px; align-items: center; margin-top: 6px; color: var(--faint); font-size: 12px; min-width: 0; }
 .paper-card .comment { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge { background: var(--accent-soft); color: var(--accent); padding: 0 6px; border-radius: 4px; font-weight: 500; }
+/* Authors and categories on a card search for themselves: buttons that read as text. */
+.paper-card .authors button.author { display: inline; padding: 0; height: auto; border: 0; background: none; color: inherit; font: inherit; border-radius: 2px; }
+.paper-card .authors button.author:hover { color: var(--accent); text-decoration: underline; background: none !important; }
+button.badge { height: auto; border: 0; font-size: inherit; line-height: inherit; cursor: pointer; }
+button.badge:hover { background: var(--accent-soft) !important; text-decoration: underline; }
 .abstract { margin-top: 10px; color: light-dark(#3a3a3e, #c6c6cc); line-height: 1.6; }
 .abstract.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .card-actions { display: flex; gap: 8px; margin-top: 12px; }
