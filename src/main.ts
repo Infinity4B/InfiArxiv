@@ -15,6 +15,7 @@ import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperByI
 import { clear, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
 import { texNode, texPlain, titleMatches } from "./texmeta";
+import { ASSISTANT_WIDTH, CHROME_KEY, SIDEBAR_WIDTH, clampWidth, memory, parseChrome } from "./viewmemory";
 import "./style.css";
 
 const assistant = new AssistantPanel();
@@ -54,17 +55,50 @@ const sidebar = h(
 );
 
 const main = h("main.main");
+
+// The side panels come back as the user left them, before anything shows.
+const stored = (key: string) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const chrome = parseChrome(stored(CHROME_KEY), stored("askWidth"));
+document.body.classList.toggle("no-sidebar", !chrome.sidebar);
+sidebar.style.width = `${chrome.sidebarWidth}px`;
+assistant.el.style.width = `${chrome.assistantWidth}px`;
+/** The paper the app was left reading, which it opens again (see boot). */
+const bootPaper = memory.lastPaper;
+
+/** saveChrome remembers the side panels: open or not, and their widths. */
+function saveChrome() {
+  // The width set, which a narrow window may squeeze the assistant below.
+  const width = (el: HTMLElement, w: number) => Math.round(parseFloat(el.style.width)) || w;
+  chrome.sidebar = !document.body.classList.contains("no-sidebar");
+  chrome.sidebarWidth = width(sidebar, chrome.sidebarWidth);
+  chrome.assistant = assistantWanted;
+  chrome.assistantWidth = width(assistant.el, chrome.assistantWidth);
+  try {
+    localStorage.setItem(CHROME_KEY, JSON.stringify(chrome));
+  } catch {
+    // Not remembered.
+  }
+}
+
 // The assistant panel starts hidden; it opens from the title bar or when a
 // question about a selection begins, and stays as the user left it while
-// reading other papers.
-let assistantWanted = false;
+// reading other papers, and across launches. The discover page hides it.
+let assistantWanted = chrome.assistant;
 const assistantToggle = iconButton("panel", "论文助手", () => {
   assistantWanted = document.body.classList.contains("no-assistant");
   toggleAssistant(assistantWanted);
+  saveChrome();
 });
 assistant.onShow = () => {
   assistantWanted = true;
   toggleAssistant(true);
+  saveChrome();
 };
 // A conversation's selection card goes back to its page in the reader.
 assistant.onJump = (paperId, page) => reader.showPage(paperId, page);
@@ -72,7 +106,10 @@ assistant.onJump = (paperId, page) => reader.showPage(paperId, page);
 // conversations of deleted papers.
 assistant.onOrphans = (n) => discover.setOrphans(n);
 discover.onOrphans = () => assistant.showOrphans();
-const sidebarToggle = iconButton("sidebar", "侧边栏", () => document.body.classList.toggle("no-sidebar"));
+const sidebarToggle = iconButton("sidebar", "侧边栏", () => {
+  document.body.classList.toggle("no-sidebar");
+  saveChrome();
+});
 const titlebar = h(
   "header.titlebar",
   h("div.tb-left", sidebarToggle),
@@ -80,31 +117,59 @@ const titlebar = h(
   h("div.tb-right", tasksBtn, assistantToggle, iconButton("settings", "设置", () => void openSettings())),
 );
 
-// The assistant panel's width follows a drag handle on its left edge.
-const resizer = h("div.resizer", { title: "拖动调整宽度" });
-const savedWidth = Number(localStorage.getItem("askWidth"));
-if (savedWidth >= 300 && savedWidth <= 900) assistant.el.style.width = `${savedWidth}px`;
-resizer.addEventListener("pointerdown", (e) => {
-  e.preventDefault();
-  resizer.setPointerCapture(e.pointerId);
-  const startX = e.clientX;
-  const startW = assistant.el.getBoundingClientRect().width;
-  document.body.classList.add("resizing");
-  const move = (ev: PointerEvent) => {
-    const w = Math.max(300, Math.min(900, startW + (startX - ev.clientX), window.innerWidth - 560));
-    assistant.el.style.width = `${w}px`;
-  };
-  const up = () => {
-    resizer.removeEventListener("pointermove", move);
-    document.body.classList.remove("resizing");
-    localStorage.setItem("askWidth", String(Math.round(assistant.el.getBoundingClientRect().width)));
-  };
-  resizer.addEventListener("pointermove", move);
-  resizer.addEventListener("pointerup", up, { once: true });
-});
+/** resizer is a drag handle on a side panel's inner edge, which sets its
+ * width, within bounds and leaving the reader room beside the other
+ * panel; the width is remembered as the drag ends. side is the edge of
+ * the window the panel is on. */
+function resizer(panel: HTMLElement, other: HTMLElement, bounds: { min: number; max: number }, side: "left" | "right", label: string) {
+  const handle = h(`div.resizer.${side === "left" ? "sidebar-resizer" : "ask-resizer"}`, {
+    title: "拖动调整宽度",
+    role: "separator",
+    "aria-orientation": "vertical",
+    "aria-label": label,
+  });
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = panel.getBoundingClientRect().width;
+    document.body.classList.add("resizing");
+    handle.classList.add("dragging");
+    const move = (ev: PointerEvent) => {
+      const dx = side === "left" ? ev.clientX - startX : startX - ev.clientX;
+      panel.style.width = `${clampWidth(startW + dx, bounds, window.innerWidth, other.offsetWidth)}px`;
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointercancel", up);
+      handle.removeEventListener("pointerup", up);
+      document.body.classList.remove("resizing");
+      handle.classList.remove("dragging");
+      saveChrome();
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up, { once: true });
+    handle.addEventListener("pointercancel", up, { once: true });
+  });
+  return handle;
+}
 
 const app = document.getElementById("app")!;
-app.append(titlebar, h("div.body", sidebar, main, resizer, assistant.el));
+app.append(
+  titlebar,
+  h(
+    "div.body",
+    sidebar,
+    resizer(sidebar, assistant.el, SIDEBAR_WIDTH, "left", "调整侧边栏宽度"),
+    main,
+    resizer(assistant.el, sidebar, ASSISTANT_WIDTH, "right", "调整论文助手宽度"),
+    assistant.el,
+  ),
+);
+// Until the library is read, the assistant shows only if the paper the app
+// opens again will show it.
+toggleAssistant(!!bootPaper && assistantWanted);
 
 function toggleAssistant(show?: boolean) {
   const hidden = show === undefined ? !document.body.classList.contains("no-assistant") : !show;
@@ -454,6 +519,8 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
 async function showView(id: string | null) {
   discoverNav.classList.toggle("active", !id);
   const p = paperById(id);
+  // The next launch opens what shows now.
+  memory.lastPaper = p ? p.id : null;
   if (!id || !p) {
     // The reader keeps its paper while away, to show it again at once
     // where it was; a paper deleted from the library goes with it.
@@ -465,7 +532,9 @@ async function showView(id: string | null) {
     discover.focus();
   } else {
     discover.hide();
-    clear(main, reader.el);
+    // Put in again, the reader would lose where its pages are scrolled to,
+    // before it keeps where the paper going was left.
+    if (reader.el.parentNode !== main) clear(main, reader.el);
     toggleAssistant(assistantWanted);
     void assistant.setPaper(p.id);
     await reader.open(p);
@@ -505,6 +574,7 @@ events.paperChanged.on((p) => {
 });
 events.paperRemoved.on((id) => {
   forget(id);
+  memory.forget(id);
   papers.set(papers.value.filter((p) => p.id !== id));
   // The reader may keep the paper while hidden.
   if (reader.paperId === id) void reader.close();
@@ -550,7 +620,10 @@ async function refreshLibrary() {
   settings.set(s);
   papers.set(list);
   tasks.set(ts);
-  await showView(null);
+  // The paper the app was left reading opens again, if it is still in the
+  // library; otherwise the discover page shows.
+  if (bootPaper && paperById(bootPaper)) openPaperId.set(bootPaper);
+  else await showView(null);
   // Translations finished before PDFs were made on their own get theirs,
   // one at a time in the background.
   setTimeout(() => papers.value.forEach(ensureAll), 5000);

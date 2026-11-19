@@ -15,11 +15,7 @@ import { texNode, texPlain } from "./texmeta";
 import { ZOOM_STEP } from "./zoom";
 import { preparingShare, preparingText, type Preparing } from "./loading";
 import { ViewStatus, type StatusAction } from "./viewstatus";
-
-/** "hover" shows the original, and a paragraph's translation while the
- * pointer is over it. */
-type Mode = "original" | "translated" | "split" | "hover";
-
+import { memory, startMode, startPlace, type Mode } from "./viewmemory";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -73,8 +69,11 @@ export class Reader {
   );
   private openSettings: () => void;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Saves the page the reader waits to save, at once. */
+  /** Saves the view the reader waits to save, at once. */
   private flushSave = () => {};
+  /** The open paper's view is where the paper was left (see place): what
+   * it shows from then on is the user's, and is remembered. */
+  private placed = false;
   /** In split view, the view the user scrolls; the other follows it. */
   private driver: PdfView | null = null;
   private syncFrame = 0;
@@ -115,27 +114,11 @@ export class Reader {
           this.pageLabel.textContent = `${page} / ${total}`;
           this.assistant.currentPage = page;
         }
-        // Remember where the reader is, to reopen the paper there.
-        // The page is the paper's whose document the view shows: a load
-        // superseded by another never reaches the view (see PdfView.load).
-        if (view === this.left && this.paper && view.document) {
-          const id = this.paper.id;
-          clearTimeout(this.saveTimer);
-          const save = () => {
-            clearTimeout(this.saveTimer);
-            this.flushSave = () => {};
-            // A paper deleted meanwhile has nothing to keep.
-            if (!paperById(id)) return;
-            for (const p of [paperById(id), this.paper]) if (p?.id === id) p.lastPage = page;
-            void LibraryService.opened(id, page).catch(() => {});
-            markOpened(id);
-          };
-          this.flushSave = save;
-          this.saveTimer = setTimeout(save, 1500);
-        }
+        if (view === this.left) this.scheduleSave();
       };
       view.onScale = (s) => {
         if (view === this.primary) this.scaleLabel.textContent = `${Math.round(s * 100)}%`;
+        if (view === this.left) this.scheduleSave();
       };
       view.onPageRendered = (page, div) => overlay.attach(page, div);
       view.onStretch = (ms) => overlay.hold(ms);
@@ -146,7 +129,11 @@ export class Reader {
         this.driver = view;
         this.follow(view);
       };
-      view.el.addEventListener("scroll", () => this.follow(view), { passive: true });
+      view.el.addEventListener("scroll", () => {
+        this.follow(view);
+        // The place within the page is remembered too.
+        if (view === this.left) this.scheduleSave();
+      }, { passive: true });
       // A right or control click keeps the selection that was there before
       // it; WebKit selects the word under the pointer as it opens a menu.
       let hadSelection = false;
@@ -188,8 +175,76 @@ export class Reader {
     document.addEventListener("visibilitychange", () => document.hidden && peek(false));
     // The toolbar folds as the reader narrows, and unfolds as it widens.
     new ResizeObserver(() => this.fitToolbar()).observe(this.toolbar);
+    // Quitting, or the window going away, keeps where the paper was left
+    // without waiting out the delay.
+    window.addEventListener("pagehide", () => this.flushSave());
+    document.addEventListener("visibilitychange", () => document.hidden && this.flushSave());
     tasks.on(() => this.tasksChanged());
     makingPDF.on(() => this.renderToolbar());
+  }
+
+  /** scheduleSave remembers how the open paper is shown, once the user
+   * has stayed a moment: its mode and the left view's zoom and place,
+   * here, and its page with the paper in the library, which syncs it. A
+   * view not yet put back where the paper was left (place) shows nothing
+   * to keep. */
+  private scheduleSave() {
+    const p = this.paper;
+    if (!p || !this.placed || this.away || !this.left.document) return;
+    const id = p.id;
+    const session = this.session;
+    clearTimeout(this.saveTimer);
+    const save = () => {
+      clearTimeout(this.saveTimer);
+      this.flushSave = () => {};
+      // Another paper came since (reset flushes first), or this one was
+      // deleted meanwhile: nothing to keep.
+      if (session !== this.session || !paperById(id)) return;
+      this.keepView(id);
+    };
+    this.flushSave = save;
+    this.saveTimer = setTimeout(save, 1500);
+  }
+
+  /** keepView remembers how the paper is shown now. The page is the
+   * paper's whose document the view shows: a load superseded by another
+   * never reaches the view (see PdfView.load). */
+  private keepView(id: string) {
+    const v = this.left;
+    if (!v.document) return;
+    // Out of the window, the view has lost its scroll position: its place
+    // is the one it was parked with.
+    const parked = this.parked.get(v);
+    const state = v.el.isConnected ? v.viewState : parked?.doc === v.document ? parked.state : null;
+    if (!state) return;
+    memory.remember(id, { mode: this.mode, ...state });
+    // The library keeps the same page, the one at the view's top edge: a
+    // different one there tells the paper was read on elsewhere since
+    // (see startPlace).
+    const page = state.page;
+    const known = paperById(id);
+    if (!known || known.lastPage === page) return;
+    for (const p of [known, this.paper]) if (p?.id === id) p.lastPage = page;
+    void LibraryService.opened(id, page).catch(() => {});
+    markOpened(id);
+  }
+
+  /** place puts the view back where the paper was left (startPlace),
+   * once its pages are laid out, then lets the reader remember where it
+   * goes from there. Away, the view takes the place as it comes back. */
+  private async place(p: LibraryPaper, view: PdfView, to: ReturnType<typeof startPlace>) {
+    const session = this.session;
+    const doc = view.document;
+    if (!doc) return;
+    // Until the pages are laid out, at the page the view opened at, the
+    // view is at none: nothing to keep.
+    await view.ready;
+    if (session !== this.session || view.document !== doc) return;
+    if (to) {
+      if (this.away) this.parked.set(view, { doc, state: to });
+      else await view.restore(to);
+    }
+    if (session === this.session && this.paper?.id === p.id) this.placed = true;
   }
 
   private get primary(): PdfView {
@@ -233,6 +288,9 @@ export class Reader {
     if (switching) {
       this.reset();
       this.paper = p;
+      // The paper shows as it was left: its mode, if its translation is
+      // still there; otherwise as the original (see layout).
+      this.mode = startMode(memory.view(p.id)?.mode, memory.lastMode, !!this.translation(p));
       const session = this.session;
       await this.closeViews();
       if (session !== this.session) return;
@@ -425,8 +483,10 @@ export class Reader {
     const retried = !!this.failure;
     this.failure = null;
     const seq = this.statusLeft.loading();
+    // The paper opens where it was left, zoomed as it was.
+    const to = startPlace(memory.view(p.id), p.lastPage);
     try {
-      const doc = await view.load(paperURL(p.id, p.file), p.lastPage ?? 1, (pr) => this.statusLeft.progress(seq, pr));
+      const doc = await view.load(paperURL(p.id, p.file), to?.page ?? p.lastPage ?? 1, (pr) => this.statusLeft.progress(seq, pr));
       // Null: a close, or another load, came after this one, and shows
       // what it is about itself.
       if (!doc || session !== this.session) return false;
@@ -437,6 +497,9 @@ export class Reader {
       return false;
     }
     this.statusLeft.done(seq);
+    // Put back before the right view, in split view, takes its place.
+    await this.place(p, view, to);
+    if (session !== this.session) return false;
     this.keepText(p, view, "original");
     if (retried) void this.layout();
     return true;
@@ -493,6 +556,9 @@ export class Reader {
   private setMode(m: Mode) {
     if (this.mode === m) return;
     this.mode = m;
+    // Papers not yet read here open in the mode last chosen.
+    memory.lastMode = m;
+    this.scheduleSave();
     this.renderToolbar();
     // The left view stays in the stage, where it is (see mount).
     void this.layout();
@@ -936,6 +1002,8 @@ export class Reader {
    * view's place, which open, for the same paper, shows again. */
   hide() {
     if (this.away) return;
+    // The place is kept while the view still has it.
+    this.flushSave();
     this.away = true;
     this.hidePopover();
     document.title = APP_TITLE;
@@ -963,6 +1031,7 @@ export class Reader {
     // The paper going keeps the page it was left at.
     this.flushSave();
     this.session++;
+    this.placed = false;
     this.paper = null;
     this.loadedFile = "";
     this.leftLoad = null;
