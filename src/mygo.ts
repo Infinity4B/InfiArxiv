@@ -122,6 +122,7 @@ export interface LibraryPaper {
   openedAt?: string;
   modifiedAt?: string;
   lastPage?: number;
+  pages?: number;
   translations: Translation[];
   tags?: string[];
 }
@@ -497,9 +498,12 @@ export const LibraryService = {
   openExternal(url: string): Promise<void> {
     return call("LibraryService.OpenExternal", url);
   },
-  /** Opened records that a paper was opened, and on which page. */
-  opened(id: string, page: number): Promise<void> {
-    return call("LibraryService.Opened", id, page);
+  /**
+   * Opened records that a paper was opened, and on which page; pages is
+   * how many pages it has, 0 when not known.
+   */
+  opened(id: string, page: number, pages: number): Promise<void> {
+    return call("LibraryService.Opened", id, page, pages);
   },
   /** Rename changes a paper's title. */
   rename(id: string, title: string): Promise<LibraryPaper> {

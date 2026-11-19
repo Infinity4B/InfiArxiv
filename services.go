@@ -505,13 +505,14 @@ func renamePaper(lib *library.Library, id, title string) (library.Paper, error) 
 	return lib.Update(id, func(p *library.Paper) { p.Title = title })
 }
 
-// Opened records that a paper was opened, and on which page.
-func (*LibraryService) Opened(id string, page int) error {
+// Opened records that a paper was opened, and on which page; pages is
+// how many pages it has, 0 when not known.
+func (*LibraryService) Opened(id string, page, pages int) error {
 	c, err := app.get()
 	if err != nil {
 		return err
 	}
-	return c.lib.MarkOpened(id, page)
+	return c.lib.MarkOpened(id, page, pages)
 }
 
 // SaveText stores the page texts the viewer extracted, for questions.

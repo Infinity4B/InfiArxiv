@@ -85,7 +85,7 @@ func TestIndexWithoutModifiedAtLoads(t *testing.T) {
 		t.Fatalf("paper %+v, %v", p, err)
 	}
 	// Opening keeps the paper unmodified; changing it does not.
-	if err := l.MarkOpened(p.ID, 4); err != nil {
+	if err := l.MarkOpened(p.ID, 4, 0); err != nil {
 		t.Fatal(err)
 	}
 	if p, _ = l.Get(p.ID); !p.ModifiedAt.IsZero() || p.LastPage != 4 {
@@ -112,5 +112,25 @@ func TestCommitRemovesFolders(t *testing.T) {
 	}
 	if l.Has(p.ID) {
 		t.Error("the paper is still in the library")
+	}
+}
+
+func TestMergeKeepsPageCountOfEarlierVersions(t *testing.T) {
+	// The remote index was last saved by an earlier version, which drops
+	// the page count but changed the paper later.
+	local := []Paper{{ID: "a", Version: "v1", ModifiedAt: at(1), OpenedAt: at(2), Pages: 30}}
+	remote := []Paper{{ID: "a", Version: "v1", ModifiedAt: at(5)}}
+	if got := MergeIndex(local, remote, nil)[0]; got.Pages != 30 {
+		t.Errorf("pages = %d, want 30", got.Pages)
+	}
+	// Another version of the paper has other pages.
+	remote[0].Version = "v2"
+	if got := MergeIndex(local, remote, nil)[0]; got.Pages != 0 {
+		t.Errorf("pages = %d, want none for another version", got.Pages)
+	}
+	// The winner's own count stays.
+	remote[0].Version, remote[0].Pages = "v1", 31
+	if got := MergeIndex(local, remote, nil)[0]; got.Pages != 31 {
+		t.Errorf("pages = %d, want 31", got.Pages)
 	}
 }
