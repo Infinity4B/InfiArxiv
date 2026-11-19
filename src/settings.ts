@@ -16,7 +16,7 @@ import {
   type SyncSettings,
   type TranslationSettings,
 } from "./mygo";
-import { openPaperId, papers, settings } from "./state";
+import { openPaperId, papers, setPapers, settings } from "./state";
 import { choose, clear, confirmDialog, errorMessage, h, icon, modal, relTime, run, toast } from "./ui";
 
 export type Tab = "providers" | "translation" | "ask" | "library" | "sync";
@@ -596,7 +596,7 @@ async function libraryPane(pane: HTMLElement) {
       if (r.result === "moved") toast("文库已移到新位置", "success");
       if (r.result === "switched") {
         // Another library: its papers replace the list.
-        papers.set(await LibraryService.list());
+        setPapers(await LibraryService.list());
         openPaperId.set(null);
         // Its finished translations without their PDF get one.
         papers.value.forEach(ensureAll);

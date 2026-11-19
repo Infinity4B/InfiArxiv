@@ -112,6 +112,11 @@ func mergePaper(local, remote Paper) Paper {
 	if other.OpenedAt.After(out.OpenedAt) {
 		out.OpenedAt, out.LastPage = other.OpenedAt, other.LastPage
 	}
+	// An index written by an earlier version lacks the page count, and
+	// counts the same pages in the same version of the paper.
+	if out.Pages == 0 && other.Version == win.Version {
+		out.Pages = other.Pages
+	}
 	if other.Version != win.Version {
 		// Translations of another version of the paper do not fit it.
 		return out

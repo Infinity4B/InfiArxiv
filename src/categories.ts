@@ -5,7 +5,7 @@ import { LibraryService, events, type LibraryPaper } from "./mygo";
 import { listAction, placeCategory } from "./listnav";
 import { promptText } from "./prompt";
 import { popupMenu } from "./reader";
-import { Signal, papers, upsertPaper } from "./state";
+import { Signal, papers, setPapers, upsertPaper } from "./state";
 import { texNode } from "./texmeta";
 import { clear, h, icon, isIME, modal, run, toast } from "./ui";
 
@@ -59,7 +59,7 @@ function setCategories(list: string[]) {
 // list is read again.
 events.categoriesChanged.on((list) => {
   setCategories(list);
-  void LibraryService.list().then((l) => papers.set(l));
+  void LibraryService.list().then(setPapers);
 });
 void LibraryService.categories().then(setCategories);
 

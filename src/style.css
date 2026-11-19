@@ -157,7 +157,7 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
   padding: 10px 12px 4px 18px; color: var(--muted); font-size: 12px; font-weight: 600;
 }
 .lib-actions { display: flex; }
-.filter-box { padding: 4px 12px 8px; }
+.filter-box { padding: 4px 12px 8px; display: flex; align-items: center; gap: 4px; }
 .filter { width: 100%; height: 28px; background: var(--panel); }
 .library-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
 .lib-item { padding: 8px 10px; border-radius: 6px; margin-bottom: 1px; }
@@ -884,3 +884,16 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
   .view-status { transition: none; }
   .view-status-box.loading .spinner { animation-duration: 2.4s; }
 }
+
+/* ------------------------------------------------------- library sorting */
+/* The sort button sits beside the filter box. */
+.filter-box .filter { flex: 1; min-width: 0; }
+.sort-btn { flex: none; width: 28px; height: 28px; }
+.sort-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* How far a paper was read: a thin line at the bottom of its row. */
+.lib-item { position: relative; }
+.lib-progress {
+  position: absolute; left: 10px; right: 10px; bottom: 2px; height: 2px; border-radius: 1px;
+  background: light-dark(rgba(0,0,0,0.07), rgba(255,255,255,0.09)); overflow: hidden; pointer-events: none;
+}
+.lib-progress-bar { height: 100%; background: var(--accent); opacity: 0.55; border-radius: inherit; }

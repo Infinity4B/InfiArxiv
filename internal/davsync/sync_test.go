@@ -97,7 +97,7 @@ func TestSamePaperEditedOnBothKeepsNewerAndMergesTranslations(t *testing.T) {
 	if _, err := b.lib.Update("2401.00001", func(p *library.Paper) { p.Title = "Renamed on B" }); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.lib.MarkOpened("2401.00001", 7); err != nil {
+	if err := b.lib.MarkOpened("2401.00001", 7, 0); err != nil {
 		t.Fatal(err)
 	}
 	a.sync(t)

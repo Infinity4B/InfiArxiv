@@ -1,5 +1,6 @@
 // Shared app state and small pub/sub, so views stay decoupled.
 import type { LibraryPaper, Settings, Task } from "./mygo";
+import { texPlain } from "./texmeta";
 
 type Listener<T> = (value: T) => void;
 
@@ -45,6 +46,50 @@ function compareInstants(a: Instant, b: Instant): number {
   return a[0] - b[0] || a[1] - b[1];
 }
 
+/** How the library orders its papers. */
+export type SortKey = "recent" | "added" | "title" | "published";
+
+/** The sort keys, in the order the sort menu lists them. */
+export const sortKeys: readonly { key: SortKey; label: string }[] = [
+  { key: "recent", label: "最近阅读" },
+  { key: "added", label: "添加时间" },
+  { key: "title", label: "标题" },
+  { key: "published", label: "发表日期" },
+];
+
+const SORT_KEY = "librarySort";
+
+export function parseSortKey(v: unknown): SortKey {
+  return sortKeys.find((k) => k.key === v)?.key ?? "recent";
+}
+
+/** savedSortKey reads the order the user chose last from a storage; any
+ * trouble with it, as with no storage at all, is the default order. */
+export function savedSortKey(storage: Pick<Storage, "getItem"> | null | undefined): SortKey {
+  try {
+    return parseSortKey(storage?.getItem(SORT_KEY));
+  } catch {
+    return "recent";
+  }
+}
+
+/** The order of the library's list. Changing it orders the papers again
+ * (setSortKey); drawing the list follows papers. */
+export const sortKey = new Signal<SortKey>(savedSortKey(globalThis.localStorage));
+
+/** setSortKey chooses the library's order, keeps it for the next launch
+ * and puts the papers in it. */
+export function setSortKey(key: SortKey) {
+  if (key === sortKey.value) return;
+  sortKey.set(key);
+  try {
+    globalThis.localStorage?.setItem(SORT_KEY, key);
+  } catch {
+    // Not kept: the next launch lists the papers as it did before.
+  }
+  papers.set(sortPapers(papers.value));
+}
+
 /** recent is when a paper was last opened, or added if later. */
 function recent(p: LibraryPaper): Instant {
   const added = instant(p.addedAt);
@@ -52,23 +97,71 @@ function recent(p: LibraryPaper): Instant {
   return compareInstants(opened, added) > 0 ? opened : added;
 }
 
-/** comparePapers orders papers as the library lists them (library.List in
- * internal/library/library.go): most recently opened or added first, and
- * of papers as recent, by ID. Change both together. */
-export function comparePapers(a: LibraryPaper, b: LibraryPaper): number {
-  return compareInstants(recent(b), recent(a)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+const byId = (a: LibraryPaper, b: LibraryPaper) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** Titles are compared for Chinese and English alike, digits by value
+ * ("2" before "10"), case and accents set aside, punctuation ignored. */
+const collator = new Intl.Collator(["zh", "en"], { numeric: true, sensitivity: "base", ignorePunctuation: true });
+
+/** publishedAt is when a paper came out, or null when it is not known, as
+ * for a local PDF. */
+function publishedAt(p: LibraryPaper): number | null {
+  const t = p.published ? Date.parse(p.published) : NaN;
+  return Number.isNaN(t) ? null : t;
+}
+
+/**
+ * comparePapers orders papers as the library lists them. The one place the
+ * order is defined, but for the "recent" order (the default), which
+ * library.List in internal/library/library.go also keeps: change both
+ * together. Papers equal in the key go by ID, so the order never depends
+ * on the order they were in.
+ *
+ * - recent: opened or added last first
+ * - added: added last first
+ * - title: A to Z, as it reads (TeX markup set aside)
+ * - published: newest first, papers without a date last
+ */
+export function comparePapers(a: LibraryPaper, b: LibraryPaper, key: SortKey = sortKey.value): number {
+  switch (key) {
+    case "added":
+      return compareInstants(instant(b.addedAt), instant(a.addedAt)) || byId(a, b);
+    case "title":
+      return collator.compare(texPlain(a.title), texPlain(b.title)) || byId(a, b);
+    case "published": {
+      const pa = publishedAt(a);
+      const pb = publishedAt(b);
+      if (pa !== pb) return pa === null ? 1 : pb === null ? -1 : pb - pa;
+      return byId(a, b);
+    }
+    default:
+      return compareInstants(recent(b), recent(a)) || byId(a, b);
+  }
 }
 
 /** sortPapers returns the papers in the library's order. */
-export function sortPapers(list: readonly LibraryPaper[]): LibraryPaper[] {
-  return list.slice().sort(comparePapers);
+export function sortPapers(list: readonly LibraryPaper[], key: SortKey = sortKey.value): LibraryPaper[] {
+  return list.slice().sort((a, b) => comparePapers(a, b, key));
+}
+
+/** readingProgress is how far a paper was read, 0 to 1, or null when its
+ * last page or its page count is not known. */
+export function readingProgress(p: LibraryPaper): number | null {
+  if (!p.lastPage || p.lastPage < 1 || !p.pages || p.pages < 1) return null;
+  return Math.min(1, p.lastPage / p.pages);
+}
+
+/** setPapers replaces the list with the library's, which the Go side lists
+ * as it orders the default way, in the order the user chose. */
+export function setPapers(list: readonly LibraryPaper[]) {
+  papers.set(sortPapers(list));
 }
 
 /**
  * upsertPaper puts a paper the Go side sent in the list. A changed paper
- * keeps its place unless it was opened since, which moves it where the
- * library lists it; so starring, translating or making its PDF leave the
- * list as it is after a restart.
+ * keeps its place unless what the list is ordered by changed, as being
+ * opened does for the default order; so starring, translating or making
+ * its PDF leave the list as it is after a restart.
  */
 export function upsertPaper(p: LibraryPaper) {
   papers.set(withPaper(papers.value, p));
@@ -79,14 +172,14 @@ export function withPaper(list: readonly LibraryPaper[], p: LibraryPaper): Libra
   const i = list.findIndex((x) => x.id === p.id);
   if (i < 0) return sortPapers([...list, p]);
   const out = list.slice();
-  const moved = compareInstants(recent(list[i]!), recent(p)) !== 0;
+  const moved = comparePapers(list[i]!, p) !== 0;
   out[i] = p;
   return moved ? sortPapers(out) : out;
 }
 
 /**
  * markOpened notes that a paper was opened now, as LibraryService.opened
- * does on disk, and moves it to the top as the library will list it. The
+ * does on disk, and, when the list is ordered by it, moves it to the top. The
  * paper changes in place, so the reader's copy stays the list's.
  */
 export function markOpened(id: string, at = new Date()) {
@@ -96,6 +189,20 @@ export function markOpened(id: string, at = new Date()) {
   const before = papers.value;
   const after = sortPapers(before);
   if (after.some((x, i) => x !== before[i])) papers.set(after);
+}
+
+/**
+ * markRead notes how far a paper was read and how many pages it has, as
+ * LibraryService.opened does on disk (page 0 and pages 0 leave them as
+ * they are), and draws the list again for its progress.
+ */
+export function markRead(id: string, page: number, pages: number, at = new Date()) {
+  const p = paperById(id);
+  if (!p) return;
+  if (page > 0) p.lastPage = page;
+  if (pages > 0) p.pages = pages;
+  p.openedAt = at.toISOString();
+  papers.set(sortPapers(papers.value));
 }
 
 /** isActive reports whether a task is queued or under way. */

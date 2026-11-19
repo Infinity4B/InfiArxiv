@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { LibraryPaper, Task } from "./mygo";
-import { busyPapers, comparePapers, markOpened, papers, sortPapers, taskShape, upsertPaper, withPaper } from "./state";
+import { afterEach } from "vitest";
+import { busyPapers, comparePapers, markOpened, markRead, papers, parseSortKey, readingProgress, savedSortKey, setPapers, setSortKey, sortKey, sortPapers, taskShape, upsertPaper, withPaper } from "./state";
 
 const paper = (id: string, addedAt: string, more: Partial<LibraryPaper> = {}): LibraryPaper => ({
   id,
@@ -114,6 +115,135 @@ describe("upsertPaper and markOpened", () => {
     off();
     expect(sets).toBe(0);
     expect(papers.value[0]!.openedAt).toBe("2026-11-15T10:00:00.000Z");
+  });
+});
+
+describe("sort keys", () => {
+  afterEach(() => {
+    sortKey.value = "recent";
+    papers.value = [];
+  });
+
+  it("orders by added time, newest first, ties by ID", () => {
+    const list = [
+      paper("b", "2026-11-03T10:00:00Z"),
+      paper("old", "2026-11-01T10:00:00Z", { openedAt: "2026-11-20T10:00:00Z" }),
+      paper("a", "2026-11-03T10:00:00Z"),
+      paper("new", "2026-11-05T10:00:00Z"),
+    ];
+    expect(ids(sortPapers(list, "added"))).toEqual(["new", "a", "b", "old"]);
+    // Opening does not move a paper by when it was added.
+    expect(ids(sortPapers(list, "recent"))).toEqual(["old", "new", "a", "b"]);
+  });
+
+  it("orders titles for Chinese and English alike, setting TeX and case aside", () => {
+    const t = (id: string, title: string) => paper(id, "2026-11-01T10:00:00Z", { title });
+    const list = [
+      t("zh2", "注意力机制"),
+      t("en-b", "bert: pre-training"),
+      t("tex", "$\\alpha$-entmax"),
+      t("en-A", "Attention Is All You Need"),
+      t("n10", "Paper 10"),
+      t("n2", "Paper 2"),
+    ];
+    const out = ids(sortPapers(list, "title"));
+    // Digits go by value, and case does not matter.
+    expect(out.indexOf("n2")).toBeLessThan(out.indexOf("n10"));
+    expect(out.indexOf("en-A")).toBeLessThan(out.indexOf("en-b"));
+    // The zh collation lists Chinese titles before Latin ones.
+    expect(out[0]).toBe("zh2");
+  });
+
+  it("reads TeX markup in titles as the text it stands for", () => {
+    const t = (id: string, title: string) => paper(id, "2026-11-01T10:00:00Z", { title });
+    // Alike but for the markup: told apart by ID only.
+    expect(ids(sortPapers([t("b", "H₂O sensors"), t("a", "H$_2$O sensors")], "title"))).toEqual(["a", "b"]);
+    expect(ids(sortPapers([t("a", "H₂O sensors"), t("b", "H$_2$O sensors")], "title"))).toEqual(["a", "b"]);
+  });
+
+  it("orders equal titles by ID", () => {
+    const t = (id: string) => paper(id, "2026-11-01T10:00:00Z", { title: "Same" });
+    expect(ids(sortPapers([t("b"), t("a")], "title"))).toEqual(["a", "b"]);
+    expect(ids(sortPapers([t("a"), t("b")], "title"))).toEqual(["a", "b"]);
+  });
+
+  it("orders by published date, newest first, undated papers last", () => {
+    const p = (id: string, published?: string) => paper(id, "2026-11-01T10:00:00Z", { published });
+    const list = [p("local"), p("old", "2019-05-01T00:00:00Z"), p("b", "2024-01-01T00:00:00Z"), p("bad", "n/a"), p("a", "2024-01-01T00:00:00Z"), p("new", "2025-06-01T00:00:00Z")];
+    expect(ids(sortPapers(list, "published"))).toEqual(["new", "a", "b", "old", "bad", "local"]);
+  });
+
+  it("does not depend on the order the papers come in", () => {
+    const list = [paper("a", "2026-11-01T10:00:00Z", { title: "X" }), paper("b", "2026-11-01T10:00:00Z", { title: "X" }), paper("c", "2026-11-01T10:00:00Z")];
+    for (const key of ["recent", "added", "title", "published"] as const) {
+      expect(ids(sortPapers(list, key))).toEqual(ids(sortPapers(list.slice().reverse(), key)));
+    }
+  });
+
+  it("orders the list again when the key changes", () => {
+    setPapers([paper("a", "2026-11-01T10:00:00Z", { title: "B" }), paper("b", "2026-11-02T10:00:00Z", { title: "A" })]);
+    expect(ids(papers.value)).toEqual(["b", "a"]);
+    setSortKey("title");
+    expect(sortKey.value).toBe("title");
+    expect(ids(papers.value)).toEqual(["b", "a"]);
+    setSortKey("added");
+    expect(ids(papers.value)).toEqual(["b", "a"]);
+    papers.value = [paper("a", "2026-11-02T10:00:00Z", { title: "B" }), paper("b", "2026-11-01T10:00:00Z", { title: "A" })];
+    setSortKey("title");
+    expect(ids(papers.value)).toEqual(["b", "a"]);
+  });
+
+  it("moves a renamed paper under the title order and leaves it under the others", () => {
+    const base = [paper("a", "2026-11-01T10:00:00Z", { title: "A" }), paper("b", "2026-11-02T10:00:00Z", { title: "B" })];
+    sortKey.value = "title";
+    const list = sortPapers(base);
+    expect(ids(withPaper(list, { ...list[0]!, title: "Z" }))).toEqual(["b", "a"]);
+    sortKey.value = "added";
+    const added = sortPapers(base);
+    expect(ids(withPaper(added, { ...added[1]!, title: "Z" }))).toEqual(ids(added));
+  });
+
+  it("does not move a paper opened under the other orders", () => {
+    sortKey.value = "title";
+    papers.value = sortPapers([paper("a", "2026-11-01T10:00:00Z", { title: "A" }), paper("b", "2026-11-02T10:00:00Z", { title: "B" })]);
+    markOpened("b", new Date("2026-11-15T10:00:00Z"));
+    expect(ids(papers.value)).toEqual(["a", "b"]);
+  });
+
+  it("keeps and reads the choice", () => {
+    expect(parseSortKey("title")).toBe("title");
+    expect(parseSortKey("nonsense")).toBe("recent");
+    expect(parseSortKey(null)).toBe("recent");
+    expect(savedSortKey({ getItem: () => "published" })).toBe("published");
+    expect(savedSortKey(null)).toBe("recent");
+    expect(savedSortKey({ getItem: () => { throw new Error("denied"); } })).toBe("recent");
+  });
+});
+
+describe("reading progress", () => {
+  const p = (more: Partial<LibraryPaper>) => paper("a", "2026-11-01T10:00:00Z", more);
+  afterEach(() => {
+    papers.value = [];
+  });
+
+  it("is known only with the page and the page count", () => {
+    expect(readingProgress(p({}))).toBeNull();
+    expect(readingProgress(p({ lastPage: 5 }))).toBeNull();
+    expect(readingProgress(p({ pages: 30 }))).toBeNull();
+    expect(readingProgress(p({ lastPage: 0, pages: 30 }))).toBeNull();
+    expect(readingProgress(p({ lastPage: 15, pages: 30 }))).toBe(0.5);
+    expect(readingProgress(p({ lastPage: 40, pages: 30 }))).toBe(1);
+  });
+
+  it("is noted for the paper in the list and draws the list again", () => {
+    papers.value = [p({})];
+    let sets = 0;
+    const off = papers.on(() => sets++);
+    markRead("a", 12, 30);
+    markRead("a", 0, 0);
+    off();
+    expect(sets).toBe(2);
+    expect(papers.value[0]).toMatchObject({ lastPage: 12, pages: 30 });
   });
 });
 

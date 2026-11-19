@@ -61,8 +61,11 @@ type Paper struct {
 	// ModifiedAt is when the paper last changed, other than being opened.
 	// Syncing keeps the version of a paper changed last; indexes of earlier
 	// versions lack it, see Modified.
-	ModifiedAt   time.Time     `json:"modifiedAt,omitzero"`
-	LastPage     int           `json:"lastPage,omitempty"`
+	ModifiedAt time.Time `json:"modifiedAt,omitzero"`
+	LastPage   int       `json:"lastPage,omitempty"`
+	// Pages is the PDF's page count, noted when the paper is opened. Earlier
+	// versions of the app neither write nor keep it: see mergePaper.
+	Pages        int           `json:"pages,omitempty"`
 	Translations []Translation `json:"translations"`
 	// Tags are the library categories the paper is in, in no set order.
 	Tags []string `json:"tags,omitempty"`
@@ -210,8 +213,10 @@ func clone(p *Paper) Paper {
 }
 
 // List returns the papers, most recently opened or added first, and of
-// papers as recent, by ID. The app's sidebar keeps the same order
-// (sortPapers in src/state.ts): change both together.
+// papers as recent, by ID. This is the app's default order, "最近阅读";
+// the sidebar orders the papers itself, by the key the user chose
+// (comparePapers in src/state.ts), and for this one the same: change both
+// together.
 func (l *Library) List() []Paper {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -315,6 +320,9 @@ func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
 		// Re-adding keeps translations and preferences.
 		p.Translations, p.Starred, p.AddedAt, p.OpenedAt, p.LastPage = old.Translations, old.Starred, old.AddedAt, old.OpenedAt, old.LastPage
 		p.Tags = old.Tags
+		if p.Version == old.Version {
+			p.Pages = old.Pages
+		}
 		if p.Version != old.Version {
 			// A new version invalidates translations and extracted text.
 			p.Translations = []Translation{}
@@ -360,9 +368,10 @@ func (l *Library) Update(id string, fn func(p *Paper)) (Paper, error) {
 }
 
 // MarkOpened records that a paper was opened, and on which page when page
-// is above 0. Opening does not count as modifying the paper: syncing keeps
-// the latest opening of each paper apart from its other changes.
-func (l *Library) MarkOpened(id string, page int) error {
+// is above 0, and how many pages it has when pages is above 0. Opening does
+// not count as modifying the paper: syncing keeps the latest opening of
+// each paper apart from its other changes.
+func (l *Library) MarkOpened(id string, page, pages int) error {
 	l.files.RLock()
 	defer l.files.RUnlock()
 	l.mu.Lock()
@@ -374,6 +383,9 @@ func (l *Library) MarkOpened(id string, page int) error {
 	p.OpenedAt = time.Now()
 	if page > 0 {
 		p.LastPage = page
+	}
+	if pages > 0 {
+		p.Pages = pages
 	}
 	return l.saveLocked()
 }

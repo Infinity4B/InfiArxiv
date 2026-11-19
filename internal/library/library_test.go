@@ -1,9 +1,11 @@
 package library
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -64,5 +66,47 @@ func TestListOrder(t *testing.T) {
 		if want := []string{"old", "new", "a", "b", "starred"}; !slices.Equal(got, want) {
 			t.Fatalf("List() = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestMarkOpenedKeepsPageCount(t *testing.T) {
+	l, p := sample(t)
+	if err := l.MarkOpened(p.ID, 4, 30); err != nil {
+		t.Fatal(err)
+	}
+	// Opened without knowing the pages (the paper is still loading): the
+	// count noted stays, as does the page.
+	if err := l.MarkOpened(p.ID, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(l.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := again.Get(p.ID); got.Pages != 30 || got.LastPage != 4 {
+		t.Errorf("after reopening: page %d of %d, want 4 of 30", got.LastPage, got.Pages)
+	}
+}
+
+// An index with page counts is read by earlier versions, which ignore the
+// field, and theirs lacks it: both must load.
+func TestPageCountIndexCompatible(t *testing.T) {
+	data, err := json.Marshal(Paper{ID: "a", Pages: 12, LastPage: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old struct {
+		ID       string `json:"id"`
+		LastPage int    `json:"lastPage"`
+	}
+	if err := json.Unmarshal(data, &old); err != nil || old.LastPage != 3 {
+		t.Errorf("earlier reader: %+v, %v", old, err)
+	}
+	var p Paper
+	if err := json.Unmarshal([]byte(`{"id":"a","lastPage":3}`), &p); err != nil || p.Pages != 0 || p.LastPage != 3 {
+		t.Errorf("index without pages: %+v, %v", p, err)
+	}
+	if out, _ := json.Marshal(Paper{ID: "a"}); strings.Contains(string(out), "pages") {
+		t.Errorf("unknown page count written: %s", out)
 	}
 }

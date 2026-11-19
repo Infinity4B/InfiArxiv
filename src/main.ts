@@ -11,7 +11,7 @@ import { LibraryService, SettingsService, SyncService, TranslatorService, events
 import { renamePaper } from "./prompt";
 import { Reader, popupMenu, type MenuItem } from "./reader";
 import { openSettings } from "./opensettings";
-import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, papers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
+import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, papers, readingProgress, setPapers, setSortKey, settings, sortKey, sortKeys, taskShape, tasks, upsertPaper, upsertTask } from "./state";
 import { clear, errorMessage, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
 import { syncClick, syncIndicator } from "./syncbadge";
@@ -36,6 +36,8 @@ filter.addEventListener("keydown", (e) => {
   e.preventDefault();
   focusRow(row);
 });
+const sortBtn = iconButton("sort", "", (e) => sortMenu(e.currentTarget as HTMLElement), "sort-btn");
+sortBtn.setAttribute("aria-haspopup", "menu");
 const libraryList = h("div.library-list", { role: "listbox", "aria-label": "文献库" });
 const tasksBtn = h("button.icon-btn.tasks-btn", { title: "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) }, icon("languages"));
 const discoverNav = h("button.nav-item", { onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
@@ -51,7 +53,7 @@ const sidebar = h(
     h("div.lib-actions", iconButton("upload", "导入 PDF", () => void importPDFs())),
   ),
   categoryList.el,
-  h("div.filter-box", filter),
+  h("div.filter-box", filter, sortBtn),
   libraryList,
   h("div.sidebar-foot", { hidden: true }),
 );
@@ -234,6 +236,28 @@ libraryList.addEventListener("keydown", (e) => {
   }
 });
 
+/** sortMenu lists the orders the library can take, the current one checked. */
+function sortMenu(at: HTMLElement) {
+  popupMenu(at, sortKeys.map(({ key, label }): MenuItem => [key === sortKey.value ? "check" : "", label, () => setSortKey(key)]));
+}
+
+/** drawSortButton names the sort button after the order in use. */
+function drawSortButton() {
+  const label = sortKeys.find((k) => k.key === sortKey.value)?.label ?? "";
+  const title = `排序：${label}`;
+  sortBtn.title = title;
+  sortBtn.setAttribute("aria-label", title);
+  sortBtn.classList.toggle("active", sortKey.value !== "recent");
+}
+sortKey.on(drawSortButton, true);
+
+/** rowTitle is a row's tooltip: its title whole, as long ones are cut to
+ * two lines, and how far it was read. */
+function rowTitle(p: LibraryPaper): string {
+  const title = texPlain(p.title);
+  return readingProgress(p) === null ? title : `${title}\n读到第 ${p.lastPage} / ${p.pages} 页`;
+}
+
 function renderLibrary() {
   const q = filter.value.trim().toLowerCase();
   const list = papers.value.filter(
@@ -253,8 +277,9 @@ function renderLibrary() {
   clear(
     libraryList,
     list.length === 0 ? (papers.value.length ? h("div.lib-empty", emptyText() ?? "没有匹配的论文") : emptyLibrary()) : null,
-    list.map((p, i) =>
-      h(
+    list.map((p, i) => {
+      const progress = readingProgress(p);
+      return h(
         "div.lib-item",
         {
           class: p.id === current ? "active" : "",
@@ -263,7 +288,7 @@ function renderLibrary() {
           tabindex: i === roving ? "0" : "-1",
           dataset: { id: p.id },
           // Long titles are cut to two lines; the tooltip has them whole.
-          title: texPlain(p.title),
+          title: rowTitle(p),
           draggable: "true",
           ondragstart: (e: DragEvent) => dragPaper(e, p),
           onclick: () => openPaperId.set(p.id),
@@ -286,8 +311,11 @@ function renderLibrary() {
                 )
               : null,
         ),
-      ),
-    ),
+        progress === null
+          ? null
+          : h("div.lib-progress", { "aria-hidden": "true" }, h("div.lib-progress-bar", { style: { width: `${Math.round(progress * 100)}%` } })),
+      );
+    }),
   );
   const rows = libraryRows();
   const keep = rows[roving];
@@ -611,7 +639,7 @@ events.syncStatus.on((s) => {
 });
 
 async function refreshLibrary() {
-  papers.set(await LibraryService.list());
+  setPapers(await LibraryService.list());
   if (openPaperId.value && !paperById(openPaperId.value)) openPaperId.set(null);
 }
 
@@ -678,7 +706,7 @@ void SyncService.status().then((s) => {
 (async () => {
   const [s, list, ts] = await Promise.all([SettingsService.get(), LibraryService.list(), TranslatorService.tasks()]);
   settings.set(s);
-  papers.set(list);
+  setPapers(list);
   tasks.set(ts);
   // The paper the app was left reading opens again, if it is still in the
   // library; otherwise the discover page shows.
