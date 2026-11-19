@@ -1,0 +1,177 @@
+// The colour a translation is set on: the page's own, under its paragraph,
+// read from the pixels pdf.js drew. A theorem box, an algorithm box or a
+// shaded table row is shaded in the original; a white block over it would
+// be a patch. Pure logic: the pixels come in, a colour goes out.
+
+export type RGB = readonly [number, number, number];
+
+/** A box in the units of the pixels sampled (see sampleBox). */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Pixels as ImageData has them: RGBA bytes, row by row. */
+export interface Pixels {
+  data: ArrayLike<number>;
+  width: number;
+  height: number;
+}
+
+/** What a translation is set on, as CSS colours. */
+export interface Backdrop {
+  bg: string;
+  fg: string;
+  /** The background is dark: light ink, and links lighter than the blue
+   * that reads on white. */
+  dark: boolean;
+}
+
+/** The ink on a light background (the one .tr-block has by default), and
+ * on a dark one. */
+const DARK_INK: RGB = [0x16, 0x16, 0x16];
+const LIGHT_INK: RGB = [0xf2, 0xf2, 0xf2];
+/** A colour whose every channel is at least this is white: the page's
+ * paper, with the white of an anti-aliased edge. */
+const WHITE_FROM = 252;
+/** Colours within this of each other, per channel, in 8 levels (a shift
+ * by 3 bits), vote together: JPEG noise and gradients in a shading. */
+const LEVELS_SHIFT = 3;
+/** The share of the samples the winning colour needs to count as the
+ * background: a box edge crossed by text is mostly background; a box over
+ * a figure is not. */
+const MIN_SHARE = 0.35;
+/** The share the samples inside the box need to be believed without those
+ * just outside it. */
+const SURE_SHARE = 0.5;
+/** Samples are taken at most this far apart along an edge. */
+const EDGE_STEP = 6;
+const EDGE_MIN = 3;
+const EDGE_MAX = 24;
+/** How far, in pixels, inside and outside the box's edge to sample. */
+const INSET = 1.5;
+const OUTSET = 2.5;
+
+const lin = (c: number) => {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+};
+
+/** luminance is the relative luminance of a colour, 0 (black) to 1 (white). */
+export function luminance([r, g, b]: RGB): number {
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+/** contrast is the WCAG contrast ratio of two colours, 1 to 21. */
+export function contrast(a: RGB, b: RGB): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const css = ([r, g, b]: RGB) => `rgb(${r} ${g} ${b})`;
+
+/** dominant returns the colour most samples are near, the mean of those
+ * samples, and their share of all; the lighter one if two tie, as the
+ * text on a page is darker than what it is set on. */
+export function dominant(samples: readonly RGB[]): { color: RGB; share: number } | null {
+  if (!samples.length) return null;
+  const votes = new Map<number, { n: number; sum: [number, number, number] }>();
+  for (const s of samples) {
+    const key = ((s[0] >> LEVELS_SHIFT) << 16) | ((s[1] >> LEVELS_SHIFT) << 8) | (s[2] >> LEVELS_SHIFT);
+    const v = votes.get(key) ?? { n: 0, sum: [0, 0, 0] };
+    v.n++;
+    v.sum[0] += s[0];
+    v.sum[1] += s[1];
+    v.sum[2] += s[2];
+    votes.set(key, v);
+  }
+  let best: { n: number; sum: [number, number, number] } | undefined;
+  let bestColor: RGB = [255, 255, 255];
+  for (const v of votes.values()) {
+    const color: RGB = [Math.round(v.sum[0] / v.n), Math.round(v.sum[1] / v.n), Math.round(v.sum[2] / v.n)];
+    if (!best || v.n > best.n || (v.n === best.n && luminance(color) > luminance(bestColor))) {
+      best = v;
+      bestColor = color;
+    }
+  }
+  return { color: bestColor, share: best!.n / samples.length };
+}
+
+/** pickColor finds the background of a box from pixels just inside its
+ * edge, and, if those are no clear answer (text along the edge, a figure),
+ * with those just outside it. It is null when there is none to be sure of. */
+export function pickColor(inside: readonly RGB[], outside: readonly RGB[] = []): RGB | null {
+  const a = dominant(inside);
+  if (a && a.share >= SURE_SHARE) return a.color;
+  const b = dominant([...inside, ...outside]);
+  return b && b.share >= MIN_SHARE ? b.color : null;
+}
+
+/** inkFor chooses the text colour with the better contrast on a background:
+ * the default dark ink on a light one, a light ink on a dark one. */
+export function inkFor(bg: RGB): { ink: RGB; dark: boolean } {
+  const dark = contrast(bg, LIGHT_INK) > contrast(bg, DARK_INK);
+  return dark ? { ink: LIGHT_INK, dark } : { ink: DARK_INK, dark };
+}
+
+/** backdropOf is what a translation is set on over the given pixels, or
+ * null for white paper, which the style already has. */
+export function backdropOf(inside: readonly RGB[], outside: readonly RGB[] = []): Backdrop | null {
+  const c = pickColor(inside, outside);
+  if (!c || c.every((v) => v >= WHITE_FROM)) return null;
+  const { ink, dark } = inkFor(c);
+  return { bg: css(c), fg: css(ink), dark };
+}
+
+/** edgePoints lists points along the rectangle that is box grown by d on
+ * each side (inward if d < 0), at most EDGE_STEP apart, corners included. */
+function edgePoints(box: Box, d: number): [number, number][] {
+  const x0 = box.x - d;
+  const y0 = box.y - d;
+  const w = box.w + 2 * d;
+  const h = box.h + 2 * d;
+  if (w <= 0 || h <= 0) return [];
+  const along = (len: number) => Math.min(EDGE_MAX, Math.max(EDGE_MIN, Math.ceil(len / EDGE_STEP)));
+  const pts: [number, number][] = [];
+  const nx = along(w);
+  for (let i = 0; i <= nx; i++) {
+    const x = x0 + (w * i) / nx;
+    pts.push([x, y0], [x, y0 + h]);
+  }
+  const ny = along(h);
+  for (let i = 1; i < ny; i++) {
+    const y = y0 + (h * i) / ny;
+    pts.push([x0, y], [x0 + w, y]);
+  }
+  return pts;
+}
+
+/** sampleBox reads the pixels just inside and just outside the edge of a
+ * box, in the pixels' own units; points off the image are left out. */
+export function sampleBox(img: Pixels, box: Box): { inside: RGB[]; outside: RGB[] } {
+  const read = (pts: [number, number][]) => {
+    const out: RGB[] = [];
+    for (const [px, py] of pts) {
+      const x = Math.floor(px);
+      const y = Math.floor(py);
+      if (x < 0 || y < 0 || x >= img.width || y >= img.height) continue;
+      const i = (y * img.width + x) * 4;
+      const a = img.data[i + 3]! / 255;
+      // Over white paper, as pdf.js draws it.
+      const over = (v: number) => Math.round(v * a + 255 * (1 - a));
+      out.push([over(img.data[i]!), over(img.data[i + 1]!), over(img.data[i + 2]!)]);
+    }
+    return out;
+  };
+  // A box too small to be inset by the full amount is sampled at its middle.
+  const inset = Math.min(INSET, Math.max(0, Math.min(box.w, box.h) / 2 - 0.01));
+  return { inside: read(edgePoints(box, -inset)), outside: read(edgePoints(box, OUTSET)) };
+}
+
+/** backdropAt is the backdrop of a box over a page's pixels, or null. */
+export function backdropAt(img: Pixels, box: Box): Backdrop | null {
+  const { inside, outside } = sampleBox(img, box);
+  return backdropOf(inside, outside);
+}
