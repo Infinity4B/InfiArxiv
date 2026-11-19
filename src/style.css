@@ -617,7 +617,7 @@ button.orphans-link:hover { color: var(--text); }
 .tr-layer { position: absolute; inset: 0; z-index: 50; pointer-events: none; }
 .tr-block {
   position: absolute; box-sizing: border-box; overflow: hidden; pointer-events: auto;
-  background: #fff; color: #161616; padding: 0 0.5px;
+  background: var(--tr-bg, #fff); color: var(--tr-fg, #161616); padding: 0 0.5px;
   font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
   line-height: 1.32; text-align: justify; text-justify: inter-character; word-break: break-word;
   user-select: text; -webkit-user-select: text; cursor: text;
@@ -656,6 +656,8 @@ button.orphans-link:hover { color: var(--text); }
    They select like the rest; a click that selects nothing follows them. */
 .tr-link { color: #1d4f91; cursor: pointer; }
 .tr-link:hover { text-decoration: underline; text-underline-offset: 0.15em; }
+/* On a dark page the blue of links that reads on white does not. */
+.tr-block.on-dark .tr-link:not(.boxed) { color: #9cc4ff; }
 /* With the box the original draws around it (hyperref's green around a
    citation, red around a reference, cyan around a URL), in its colour and
    width: one on each line it takes. Its four sides are backgrounds, which

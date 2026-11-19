@@ -3,6 +3,8 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { backdropAt, type Backdrop } from "./backdrop";
+import { pagePixels } from "./pagepixels";
 import { Slicer, fitAll, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
@@ -117,6 +119,10 @@ export class Overlay {
   private els = new Map<number, HTMLElement>();
   /** Each layer's scale probe. */
   private probes = new WeakMap<HTMLElement, HTMLElement>();
+  /** What each block's translation is set on, where the page under it is not
+   * white (sampleBackdrops), and the pages read. */
+  private backdrops = new Map<number, Backdrop>();
+  private sampled = new Set<number>();
   /** The blocks whose translation is yet to be fitted. */
   private pending = new Set<number>();
   private frame = 0;
@@ -202,6 +208,8 @@ export class Overlay {
     this.layers.clear();
     this.els.clear();
     this.pending.clear();
+    this.backdrops.clear();
+    this.sampled.clear();
     this.links.clear();
     this.blockLinks.clear();
     this.doc = doc;
@@ -216,8 +224,11 @@ export class Overlay {
     else this.hideNow();
   }
 
-  /** attach puts the page's layer into its div, after pdf.js drew it. */
-  attach(page: number, div: HTMLElement) {
+  /** attach puts the page's layer into its div, after pdf.js drew it.
+   * drawn tells that the page's canvas has just been drawn (again): the
+   * colours under the translations are read from it. If it is not told, they
+   * are read if they have not been. */
+  attach(page: number, div: HTMLElement, drawn?: boolean) {
     if (!this.doc || !this.visible) return;
     let layer = this.layers.get(page);
     if (!layer) {
@@ -248,8 +259,33 @@ export class Overlay {
     }
     layer.hidden = !this.visible;
     if (layer.parentElement !== div) div.appendChild(layer);
+    if (drawn === true || (drawn === undefined && !this.sampled.has(page))) this.sampleBackdrops(page, div, layer);
     this.schedule();
     this.rehover();
+  }
+
+  /** sampleBackdrops reads the colour under each block of a page from its
+   * canvas: the canvas is read once, scaled to the page's units, and the
+   * blocks are looked up in that. A page with no canvas to read keeps white,
+   * and is read again when pdf.js draws it. */
+  private sampleBackdrops(page: number, div: HTMLElement, layer: HTMLElement) {
+    const doc = this.doc;
+    const probe = this.probes.get(layer);
+    const canvas = div.querySelector<HTMLCanvasElement>(".canvasWrapper canvas");
+    if (!doc || !probe || !canvas) return;
+    const scale = probe.getBoundingClientRect().width / PROBE;
+    const r = layer.getBoundingClientRect();
+    const read = scale > 0 ? pagePixels(canvas, r.width / scale, r.height / scale) : null;
+    this.sampled.add(page);
+    for (const b of doc.byPage.get(page) ?? []) {
+      const was = this.backdrops.get(b.id);
+      const now = read && backdropAt(read.img, { x: b.x * read.k, y: b.y * read.k, w: b.w * read.k, h: b.h * read.k });
+      if (was?.bg === now?.bg) continue;
+      if (now) this.backdrops.set(b.id, now);
+      else this.backdrops.delete(b.id);
+      const el = this.els.get(b.id);
+      if (el) paintBackdrop(el, now);
+    }
   }
 
   /** refresh attaches the layers of the pages pdf.js has drawn. */
@@ -325,6 +361,7 @@ export class Overlay {
       }
       layer.insertBefore(el, next);
       this.els.set(b.id, el);
+      paintBackdrop(el, this.backdrops.get(b.id));
     }
     // The links go on words of the text, set as they are: the fit stays.
     const links = linksIn(b, this.links.get(b.page) ?? []);
@@ -535,6 +572,19 @@ export class Overlay {
     cancelAnimationFrame(this.hoverFrame);
     clearTimeout(this.holdTimer);
   }
+}
+
+/** paintBackdrop sets the colours a translation is set on, or lets it have
+ * the style's, white paper with dark ink. */
+function paintBackdrop(el: HTMLElement, bd?: Backdrop | null) {
+  if (bd) {
+    el.style.setProperty("--tr-bg", bd.bg);
+    el.style.setProperty("--tr-fg", bd.fg);
+  } else {
+    el.style.removeProperty("--tr-bg");
+    el.style.removeProperty("--tr-fg");
+  }
+  el.classList.toggle("on-dark", !!bd?.dark);
 }
 
 /** measure tells how a block's translation lays out at the size it is set
