@@ -5,7 +5,9 @@
 import * as pdfjs from "pdfjs-dist";
 import { TranslatorService, type LibraryPaper, type Translation } from "./mygo";
 import { pageLinks } from "./pagetext";
-import { exportPDF, toBase64, type ExportPage } from "./pdfexport";
+// pdf-lib and fontkit are the worker's; the page loads them only when no
+// worker starts (see inPage).
+import type { ExportPage } from "./pdfexport";
 import type { WorkerInput, WorkerOutput } from "./pdfworker";
 // pdfview sets up pdf.js's worker.
 import "./pdfview";
@@ -229,6 +231,7 @@ function render(inp: WorkerInput): Promise<{ translated: string; bilingual: stri
 }
 
 async function inPage(inp: WorkerInput) {
+  const { exportPDF, toBase64 } = await import("./pdfexport");
   const out = await exportPDF(inp);
   return { translated: toBase64(out.translated), bilingual: out.bilingual ? toBase64(out.bilingual) : "" };
 }

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { kept, splitBlocks, wait } from "./mdblocks";
-import { normalizeMath, parseNormalized } from "./markdown";
+import { markdownReady, normalizeMath, parseNormalized } from "./markdown";
+
+// The renderer loads apart; until then the text is not parsed as Markdown.
+beforeAll(() => markdownReady);
 
 /** Answers as models write them, each exercising blocks that may hold
  * blank lines or go on after one. */
