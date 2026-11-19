@@ -23,6 +23,15 @@ export function sideSlack(fontPx: number): number {
   return Math.max(3, 0.25 * fontPx);
 }
 
+/** A translation below this scale is hard to read in its box. */
+export const MAGNIFY_BELOW = 0.8;
+
+/** needsMagnifier tells whether a fitted translation is worth a magnifier:
+ * it is set small, below MAGNIFY_BELOW, or it is cut off in its box. */
+export function needsMagnifier(fit: Pick<Fit, "scale" | "over">): boolean {
+  return fit.over || fit.scale < MAGNIFY_BELOW;
+}
+
 /** One size to try a translation at: a font scale, in one line height. */
 export interface Try {
   scale: number;

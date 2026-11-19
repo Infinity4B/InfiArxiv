@@ -635,35 +635,77 @@ button.badge:hover { background: var(--accent-soft) !important; text-decoration:
   user-select: text; -webkit-user-select: text; cursor: text;
 }
 .tr-block.heading { font-weight: 600; line-height: 1.2; text-align: left; }
-.tr-block strong { font-weight: 600; }
+:is(.tr-block, .tr-pop) strong { font-weight: 600; }
 /* Chinese fonts have no italics: WebKit slants the glyphs, as the exported
    PDF does (see drawBlock in pdfexport.ts). */
-.tr-block em { font-style: italic; font-synthesis: style weight; }
+:is(.tr-block, .tr-pop) em { font-style: italic; font-synthesis: style weight; }
 /* Underlined text of the original, a thin rule set as far below the
    baseline as LaTeX's (\underline, ulem): about 0.2em, 0.05em thick, as the
    exported PDF draws it (see drawBlock in pdfexport.ts). It is a
    decoration, which takes no room, so the lines and the fit stay as they
    are, and a link's box (.tr-link.boxed, backgrounds) still shows. */
-.tr-block u {
+:is(.tr-block, .tr-pop) u {
   text-decoration: underline; text-decoration-thickness: 0.05em;
   text-underline-position: auto; text-underline-offset: 0.2em; text-decoration-skip-ink: none;
 }
-.tr-block u .tr-link:hover { text-decoration: none; }
+:is(.tr-block, .tr-pop) u .tr-link:hover { text-decoration: none; }
 .tr-block.caption { text-align: left; }
-.tr-block.overflow { max-height: none !important; overflow: visible; z-index: 1; box-shadow: 0 2px 6px rgba(0,0,0,0.12); }
 /* Each translation lays out and paints apart from the rest: setting one
    to a size while fitting it (fitPending in overlay.ts) lays out that one
-   alone. Paint containment clips as overflow: hidden does; one over its
-   box shows all of itself, past its sides too. */
+   alone. Paint containment clips as overflow: hidden does. */
 .tr-block { contain: layout paint; }
-.tr-block.overflow { contain: layout; }
-.tr-block .katex { font-size: 1em; }
+/* One too tall for its box even at the smallest size is cut off at the box,
+   not left to cover the text below it; it fades out at the bottom, with a
+   "…", and the magnifier shows all of it. The fade is in the colour the
+   block is set on (--tr-bg), as the magnifier is. */
+.tr-block.overflow::after {
+  content: "…"; position: absolute; left: 0; right: 0; bottom: 0; box-sizing: border-box;
+  height: min(100%, calc(var(--total-scale-factor, 1) * 18px)); padding: 0 calc(var(--total-scale-factor, 1) * 24px) 0 0;
+  display: flex; align-items: flex-end; justify-content: flex-end;
+  font-size: calc(var(--total-scale-factor, 1) * 13px); line-height: 1; font-weight: 600; text-align: right;
+  background: linear-gradient(to bottom, transparent, var(--tr-bg, #fff) 70%);
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+}
+/* The magnifier, in the top right corner of a block set small or cut off.
+   It shows with the pointer over the block (in hover mode, over the shown
+   paragraph) or when focused, in the block's own colours so that it reads
+   on a dark page too. */
+.tr-mag {
+  position: absolute; top: 2px; right: 2px; z-index: 1; box-sizing: border-box;
+  width: 20px; height: 20px; max-height: 100%; margin: 0; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: var(--tr-fg, #161616); background: var(--tr-bg, #fff);
+  border: 1px solid color-mix(in srgb, var(--tr-fg, #161616) 40%, transparent); border-radius: 5px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  opacity: 0; pointer-events: none; cursor: pointer;
+  user-select: none; -webkit-user-select: none;
+  transition: opacity 0.1s ease-out;
+}
+.tr-mag svg { flex: none; }
+.tr-layer:not(.hover) .tr-block:hover > .tr-mag,
+.tr-layer.hover .tr-block.shown > .tr-mag,
+.tr-mag:focus-visible, .tr-mag[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+.tr-mag:hover { background: color-mix(in srgb, var(--tr-fg, #161616) 14%, var(--tr-bg, #fff)); }
+.tr-mag:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* The whole translation, at the normal size, over the page. */
+.tr-pop {
+  position: fixed; z-index: 70; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain;
+  padding: 12px 16px; background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-size: 14.5px; line-height: 1.7; text-align: justify; text-justify: inter-character; word-break: break-word;
+  user-select: text; -webkit-user-select: text;
+}
+.tr-pop.heading { font-weight: 600; line-height: 1.4; text-align: left; }
+.tr-pop:focus-visible { outline: none; }
+.tr-pop .tr-link:not(.boxed) { color: light-dark(#1d4f91, #9cc4ff); }
+:is(.tr-block, .tr-pop) .katex { font-size: 1em; }
 /* A formula with the punctuation next to it, which may not start or end a
    line (see renderInline). The formula still breaks where KaTeX lets it,
    between its boxes after the first. */
 .tr-nobr { white-space: nowrap; }
 .tr-wrap { white-space: normal; }
-.tr-block ::selection { background: rgba(198, 40, 40, 0.28); }
+:is(.tr-block, .tr-pop) ::selection { background: rgba(198, 40, 40, 0.28); }
 /* The words a link of the original goes on: a citation, a figure, a URL.
    They select like the rest; a click that selects nothing follows them. */
 .tr-link { color: #1d4f91; cursor: pointer; }
@@ -769,7 +811,7 @@ button, .chip, .tag, .badge, .field-label, .discover-head {
    translation, the answers, what is typed, error text, and the settings'
    values. */
 input, textarea, [contenteditable]:not([contenteditable="false"]),
-.textLayer, .tr-block, .msg, .md, .sel-text, .confirm-text, .preview pre, .path-box,
+.textLayer, .tr-block, .tr-pop, .msg, .md, .sel-text, .confirm-text, .preview pre, .path-box,
 .toast-text, .msg-error > span, .task-msg, .test-out, .sync-status, .field-hint, .abstract {
   -webkit-user-select: text; user-select: text;
 }

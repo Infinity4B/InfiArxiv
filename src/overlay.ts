@@ -5,10 +5,12 @@ import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { backdropAt, type Backdrop } from "./backdrop";
 import { pagePixels } from "./pagepixels";
-import { Slicer, fitAll, sideSlack, type Measure } from "./fit";
+import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, type LinkState, type PageLink } from "./links";
+import { openLayer } from "./keys";
+import { placePopover } from "./magnify";
 import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
@@ -149,6 +151,11 @@ export class Overlay {
   private blockLinks = new Map<number, PageLink[]>();
   /** The marked text each block's HTML was made from (markLinks). */
   private made = new WeakMap<HTMLElement, string>();
+  /** The magnifier button of each block that has one (needsMagnifier). */
+  private mags = new WeakMap<HTMLElement, HTMLButtonElement>();
+  /** The popover that shows a block's translation whole, and the block. */
+  private popId: number | null = null;
+  private popOff: (() => void) | null = null;
 
   constructor(
     private pageDiv: (page: number) => HTMLElement | null,
@@ -173,7 +180,8 @@ export class Overlay {
     });
     // Pressing the button puts the original back, to select it.
     container.addEventListener("mousedown", (e) => {
-      if (e.button !== 0) return;
+      // A press on a magnifier is not the start of a selection.
+      if (e.button !== 0 || (e.target as Element).closest?.(".tr-mag")) return;
       this.pressed = true;
       this.hideNow();
     });
@@ -203,6 +211,7 @@ export class Overlay {
     if (doc === this.doc) return;
     this.offDoc?.();
     this.offDoc = null;
+    this.closeMagnifier();
     this.hideNow();
     for (const l of this.layers.values()) l.remove();
     this.layers.clear();
@@ -221,7 +230,7 @@ export class Overlay {
     this.visible = v;
     for (const l of this.layers.values()) l.hidden = !v;
     if (v) this.refresh();
-    else this.hideNow();
+    else (this.closeMagnifier(), this.hideNow());
   }
 
   /** attach puts the page's layer into its div, after pdf.js drew it.
@@ -244,7 +253,18 @@ export class Overlay {
       this.probes.set(layer, probe);
       // The links in the translation, followed by a click that selects
       // nothing.
+      // The magnifier opens the block's whole translation. Pressing it
+      // neither clears the selection nor takes focus.
+      layer.addEventListener("mousedown", (e) => {
+        if ((e.target as Element).closest?.(".tr-mag")) e.preventDefault();
+      });
       layer.addEventListener("click", (e) => {
+        const mag = (e.target as Element).closest?.<HTMLButtonElement>(".tr-mag");
+        if (mag) {
+          const id = Number(mag.parentElement?.dataset.id);
+          if (!Number.isNaN(id)) this.magnify(id, mag, e.detail === 0);
+          return;
+        }
         const a = (e.target as Element).closest?.<HTMLElement>(".tr-link");
         const el = a?.closest<HTMLElement>(".tr-block");
         if (!a || !el || !window.getSelection()?.isCollapsed) return;
@@ -374,6 +394,7 @@ export class Overlay {
     const fit = fitted.get(fitKey(doc, b, text));
     if (fit === undefined) {
       el.classList.remove("overflow");
+      this.setMagnifier(el, false);
       this.setFont(el, b, 1, false);
       this.pending.add(b.id);
     } else {
@@ -384,7 +405,95 @@ export class Overlay {
 
   private setFit(el: HTMLElement, b: Block, fit: Fitted) {
     this.setFont(el, b, fit.scale, fit.tight);
+    // Cut off at the box (.overflow), with a hint of it; the magnifier
+    // shows the rest. Both are set from the fit, with no layout read.
     el.classList.toggle("overflow", fit.over);
+    this.setMagnifier(el, needsMagnifier(fit));
+  }
+
+  /** setMagnifier gives a block its magnifier button, or takes it away. A
+   * new translation replaces the block's content, button and all, so it is
+   * put back when the block is fitted again. */
+  private setMagnifier(el: HTMLElement, on: boolean) {
+    el.classList.toggle("magnify", on);
+    let btn = this.mags.get(el);
+    if (!on) {
+      if (btn) (btn.remove(), this.mags.delete(el));
+      return;
+    }
+    if (!btn) this.mags.set(el, (btn = magnifierButton()));
+    if (btn.parentElement !== el) el.appendChild(btn);
+  }
+
+  /** magnify shows a block's whole translation, at the normal size, in a
+   * popover by its magnifier; the same again closes it. The popover is made
+   * of the block's own markup (renderInline), so formulas and links work as
+   * in the block. Esc, a press outside it, or a scroll closes it; Esc gives
+   * focus back to the magnifier. */
+  private magnify(id: number, button: HTMLButtonElement, byKey: boolean) {
+    const again = this.popId === id;
+    this.closeMagnifier();
+    const el = this.els.get(id);
+    const marked = el && this.made.get(el);
+    if (again || !this.doc || !el || marked === undefined) return;
+    const pop = document.createElement("div");
+    pop.className = "tr-pop";
+    pop.classList.toggle("heading", el.classList.contains("heading"));
+    pop.lang = this.doc.language;
+    pop.tabIndex = -1;
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "译文");
+    const links = this.blockLinks.get(id);
+    pop.innerHTML = renderInline(marked, links);
+    pop.addEventListener("click", (e) => {
+      const a = (e.target as Element).closest?.<HTMLElement>(".tr-link");
+      const link = a && links?.[Number(a.dataset.link)];
+      if (!link || !this.source || !window.getSelection()?.isCollapsed) return;
+      e.preventDefault();
+      this.closeMagnifier();
+      this.source.follow(link);
+    });
+    document.body.appendChild(pop);
+    const box = el.getBoundingClientRect();
+    const btn = button.getBoundingClientRect();
+    const w = Math.min(560, Math.max(340, box.width), innerWidth - 16);
+    pop.style.width = `${w}px`;
+    const at = placePopover({ left: box.left, top: btn.top, right: btn.right, bottom: btn.bottom }, { w, h: pop.offsetHeight }, { w: innerWidth, h: innerHeight });
+    pop.style.left = `${at.left}px`;
+    pop.style.top = `${at.top}px`;
+    pop.style.maxHeight = `${at.maxHeight}px`;
+    button.setAttribute("aria-expanded", "true");
+    // From the keyboard, focus goes in, to scroll it with the arrow keys.
+    if (byKey) pop.focus({ preventScroll: true });
+    const close = () => this.closeMagnifier();
+    // The magnifier's own press is left to its click, which toggles.
+    const pressed = (e: Event) => {
+      const t = e.target as Element;
+      if (!pop.contains(t) && !t.closest?.(".tr-mag")) close();
+    };
+    const scrolled = (e: Event) => {
+      if (!pop.contains(e.target as Node)) close();
+    };
+    const offLayer = openLayer(pop, close, button);
+    document.addEventListener("mousedown", pressed, true);
+    document.addEventListener("scroll", scrolled, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    this.popId = id;
+    this.popOff = () => {
+      offLayer();
+      document.removeEventListener("mousedown", pressed, true);
+      document.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", close);
+      button.removeAttribute("aria-expanded");
+      pop.remove();
+    };
+  }
+
+  private closeMagnifier() {
+    const off = this.popOff;
+    this.popOff = null;
+    this.popId = null;
+    off?.();
   }
 
   private setFont(el: HTMLElement, b: Block, f: number, tight: boolean) {
@@ -572,6 +681,22 @@ export class Overlay {
     cancelAnimationFrame(this.hoverFrame);
     clearTimeout(this.holdTimer);
   }
+}
+
+/** magnifierButton makes a block's magnifier button, from a template kept. */
+let magTemplate: HTMLButtonElement | undefined;
+function magnifierButton(): HTMLButtonElement {
+  if (!magTemplate) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tr-mag";
+    b.title = "放大查看译文";
+    b.setAttribute("aria-label", "放大查看译文");
+    b.innerHTML =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6M8 11h6"/></svg>';
+    magTemplate = b;
+  }
+  return magTemplate.cloneNode(true) as HTMLButtonElement;
 }
 
 /** paintBackdrop sets the colours a translation is set on, or lets it have
