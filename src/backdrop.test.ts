@@ -23,8 +23,8 @@ describe("dominant", () => {
   });
 
   it("takes the colour most samples are near, and the mean of those", () => {
-    const d = dominant([[200, 200, 250], [202, 201, 251], [198, 199, 249], BLACK])!;
-    expect(d.color).toEqual([200, 200, 250]);
+    const d = dominant([[200, 200, 250], [202, 201, 251], [204, 203, 252], BLACK])!;
+    expect(d.color).toEqual([202, 201, 251]);
     expect(d.share).toBe(0.75);
   });
 
