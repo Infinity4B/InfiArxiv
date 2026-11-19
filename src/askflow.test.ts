@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { Generation, excerpt, failedQuestion, placeholder, quickActions, shownText, textWidth, upsertThread, type InputState, type Outcome } from "./askflow";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Generation, excerpt, failedQuestion, placeholder, quickActions, shownText, textWidth, upsertThread, WaitTicker, waitingText, type InputState, type Outcome } from "./askflow";
 import type { Thread, Turn } from "./mygo";
 
 const at = "2026-11-15T00:00:00Z";
@@ -187,5 +187,55 @@ describe("textWidth", () => {
     expect(textWidth("ab")).toBe(2);
     expect(textWidth("论文")).toBe(4);
     expect(textWidth("a，b")).toBe(4);
+  });
+});
+
+describe("waitingText", () => {
+  it("counts the seconds waited", () => {
+    expect(waitingText(0)).toBe("等待回复… 已等待 0 秒");
+    expect(waitingText(7.9)).toBe("等待回复… 已等待 7 秒");
+    expect(waitingText(59)).toBe("等待回复… 已等待 59 秒");
+  });
+  it("says the answer can be stopped after a minute", () => {
+    expect(waitingText(60)).toBe("等待回复… 已等待 60 秒，可以点击停止");
+    expect(waitingText(125)).toBe("等待回复… 已等待 125 秒，可以点击停止");
+  });
+  it("never shows a negative wait", () => {
+    expect(waitingText(-3)).toBe("等待回复… 已等待 0 秒");
+  });
+});
+
+describe("WaitTicker", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("shows each second waited, and the hint after a minute", () => {
+    const shown: string[] = [];
+    const w = new WaitTicker((t) => shown.push(t));
+    w.start();
+    expect(w.text).toBe("等待回复… 已等待 0 秒");
+    vi.advanceTimersByTime(2000);
+    expect(shown.at(-1)).toBe("等待回复… 已等待 2 秒");
+    vi.advanceTimersByTime(58_000);
+    expect(shown.at(-1)).toBe("等待回复… 已等待 60 秒，可以点击停止");
+    expect(w.running).toBe(true);
+  });
+  it("shows nothing once stopped", () => {
+    const shown: string[] = [];
+    const w = new WaitTicker((t) => shown.push(t));
+    w.start();
+    vi.advanceTimersByTime(1000);
+    const n = shown.length;
+    w.stop();
+    vi.advanceTimersByTime(10_000);
+    expect(shown).toHaveLength(n);
+    expect(w.running).toBe(false);
+  });
+  it("counts from its latest start", () => {
+    const w = new WaitTicker(() => {});
+    w.start();
+    vi.advanceTimersByTime(5000);
+    w.start();
+    expect(w.text).toBe("等待回复… 已等待 0 秒");
   });
 });
