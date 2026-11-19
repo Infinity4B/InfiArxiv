@@ -423,13 +423,14 @@ func (a *Assistant) material(paperID string, sel Selection) (Material, error) {
 	return m, nil
 }
 
-// Ask streams an answer to req from ep's model m through onDelta and
+// Ask streams an answer to req from ep's model m through onDelta, and the
+// reasoning the model shows before it through onReasoning, if set, and
 // returns the thread with the new turns, the answer priced by price. The
 // thread keeps m for its next questions. thinkingMode is one of
 // llm.ThinkingModes. A stopped or failed answer is kept with its error: a
 // stopped one returns no error, and a failed one a *SavedError once it is
 // saved.
-func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxTokens int, thinkingMode string, price llm.Price, o Options, req Request, onDelta func(string) error) (Thread, error) {
+func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxTokens int, thinkingMode string, price llm.Price, o Options, req Request, onDelta func(string) error, onReasoning func(string)) (Thread, error) {
 	question := strings.TrimSpace(req.Question)
 	if question == "" {
 		return Thread{}, errors.New("请输入问题")
@@ -484,7 +485,7 @@ func (a *Assistant) Ask(ctx context.Context, ep llm.Endpoint, m Choice, maxToken
 
 	answer, tot, err := stream(ctx, ep, llm.Request{
 		Model: model, System: t.System, Messages: msgs, MaxTokens: maxTokens,
-	}, thinkingMode, onDelta)
+	}, thinkingMode, onDelta, onReasoning)
 	turn := Turn{Role: "assistant", Content: answer, At: time.Now(), Model: model}
 	if tot.Requests > 0 {
 		tot = tot.Priced(price)

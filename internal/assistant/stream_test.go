@@ -116,7 +116,7 @@ func ask(t *testing.T, m *mockModel, model string, maxTokens int, thinking strin
 	}
 	ep := llm.Endpoint{Format: llm.FormatOpenAI, BaseURL: m.URL}
 	req := Request{PaperID: saved.PaperID, ThreadID: saved.ID, Question: "Algorithm 1 再详细解释一下？"}
-	return a.Ask(context.Background(), ep, Choice{ProviderID: "p1", Model: model}, maxTokens, thinking, llm.Price{}, Options{}, req, func(string) error { return nil })
+	return a.Ask(context.Background(), ep, Choice{ProviderID: "p1", Model: model}, maxTokens, thinking, llm.Price{}, Options{}, req, func(string) error { return nil }, nil)
 }
 
 func last(th Thread) Turn { return th.Turns[len(th.Turns)-1] }

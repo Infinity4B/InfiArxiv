@@ -22,14 +22,17 @@ var cutRE = regexp.MustCompile(`(?i)length|max_(completion_)?tokens|reasoning|th
 // stream sends req with the request fields of thinkingMode and returns the
 // answer and the usage of every request it took. A service that rejects
 // those fields is asked again without them; an answer whose budget went
-// entirely to reasoning is asked again, once, with twice the budget.
-func stream(ctx context.Context, ep llm.Endpoint, req llm.Request, thinkingMode string, onDelta func(string) error) (string, llm.Totals, error) {
+// entirely to reasoning is asked again, once, with twice the budget. The
+// model's reasoning, where it streams it, goes to onReasoning, if set; an
+// answer asked again streams its reasoning again after the first's.
+func stream(ctx context.Context, ep llm.Endpoint, req llm.Request, thinkingMode string, onDelta func(string) error, onReasoning func(string)) (string, llm.Totals, error) {
 	if req.MaxTokens <= 0 {
 		req.MaxTokens = 4096
 	}
 	if ep.Format == llm.FormatOpenAI {
 		req.Extra = llm.ThinkingExtra(llm.ResolveThinking(thinkingMode, ep.BaseURL, req.Model))
 	}
+	req.OnReasoning = onReasoning
 	var tot llm.Totals
 	first := req.MaxTokens
 	for {

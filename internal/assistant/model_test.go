@@ -93,7 +93,7 @@ func TestAskSwitchesTheModelOfAnOldThread(t *testing.T) {
 	picked := ResolveModel(req, &old, def, all)
 	price := llm.Price{Input: 2, Output: 8, Currency: "CNY"}
 	ep := llm.Endpoint{Format: llm.FormatOpenAI, BaseURL: m.URL}
-	th, err := a.Ask(context.Background(), ep, picked, 4096, "service-default", price, Options{}, req, func(string) error { return nil })
+	th, err := a.Ask(context.Background(), ep, picked, 4096, "service-default", price, Options{}, req, func(string) error { return nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
