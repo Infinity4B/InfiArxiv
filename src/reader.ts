@@ -7,7 +7,7 @@ import { LibraryService, TranslatorService, type LibraryPaper, type Task, type T
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pdfview";
-import { isActive, languageNames, markOpened, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
+import { isActive, languageNames, markOpened, markRead, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, errorMessage, h, icon, iconButton, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
@@ -223,10 +223,14 @@ export class Reader {
     // (see startPlace).
     const page = state.page;
     const known = paperById(id);
-    if (!known || known.lastPage === page) return;
-    for (const p of [known, this.paper]) if (p?.id === id) p.lastPage = page;
-    void LibraryService.opened(id, page).catch(() => {});
-    markOpened(id);
+    const pages = v.document.numPages;
+    if (!known || (known.lastPage === page && known.pages === pages)) return;
+    if (this.paper?.id === id) {
+      this.paper.lastPage = page;
+      this.paper.pages = pages;
+    }
+    void LibraryService.opened(id, page, pages).catch(() => {});
+    markRead(id, page, pages);
   }
 
   /** place puts the view back where the paper was left (startPlace),
@@ -294,7 +298,7 @@ export class Reader {
       const session = this.session;
       await this.closeViews();
       if (session !== this.session) return;
-      void LibraryService.opened(p.id, 0);
+      void LibraryService.opened(p.id, 0, 0);
       markOpened(p.id);
     } else {
       this.paper = p;
@@ -501,6 +505,13 @@ export class Reader {
     await this.place(p, view, to);
     if (session !== this.session) return false;
     this.keepText(p, view, "original");
+    // The page count is noted once known, for the library's progress.
+    const pages = view.document?.numPages ?? 0;
+    if (pages > 0 && paperById(p.id)?.pages !== pages) {
+      if (this.paper?.id === p.id) this.paper.pages = pages;
+      void LibraryService.opened(p.id, 0, pages).catch(() => {});
+      markRead(p.id, 0, pages);
+    }
     if (retried) void this.layout();
     return true;
   }

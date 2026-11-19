@@ -213,8 +213,10 @@ func clone(p *Paper) Paper {
 }
 
 // List returns the papers, most recently opened or added first, and of
-// papers as recent, by ID. The app's sidebar keeps the same order
-// (sortPapers in src/state.ts): change both together.
+// papers as recent, by ID. This is the app's default order, "最近阅读";
+// the sidebar orders the papers itself, by the key the user chose
+// (comparePapers in src/state.ts), and for this one the same: change both
+// together.
 func (l *Library) List() []Paper {
 	l.mu.Lock()
 	defer l.mu.Unlock()
