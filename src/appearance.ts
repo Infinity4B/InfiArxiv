@@ -1,0 +1,77 @@
+// The app's appearance (#82): its theme, and the font translations are set
+// in, the same in the reader as in exported PDFs. Both are saved with the
+// settings; this puts them in force on the page whenever those change.
+import type { AppearanceSettings, Settings, Translation } from "./mygo";
+import { Signal, settings } from "./state";
+
+export type Theme = "system" | "light" | "dark";
+export type TranslationFont = "songti" | "heiti";
+
+/** The themes, as the settings offer them. */
+export const THEMES: readonly [Theme, string][] = [
+  ["system", "跟随系统"],
+  ["light", "浅色"],
+  ["dark", "深色"],
+];
+
+/** The fonts of translations, as the settings offer them. */
+export const TRANSLATION_FONTS: readonly [TranslationFont, string][] = [
+  ["songti", "宋体"],
+  ["heiti", "黑体"],
+];
+
+/** The font of translations, until the settings say otherwise: Songti, in
+ * which exported PDFs were set before the font could be chosen. */
+export const DEFAULT_FONT: TranslationFont = "songti";
+
+/** The CSS families of the fonts: the faces fonts.go embeds into exported
+ * PDFs, Songti SC (STSongti-SC-Regular and -Bold) and Heiti SC (STHeiti
+ * Light and Medium), with stand-ins for a system that lacks them. */
+export const FONT_FAMILIES: Record<TranslationFont, string> = {
+  songti: '"Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif',
+  heiti: '"Heiti SC", STHeiti, "PingFang SC", "Noto Sans CJK SC", sans-serif',
+};
+
+export function themeOf(a: Partial<AppearanceSettings> | undefined): Theme {
+  const t = a?.theme;
+  return t === "light" || t === "dark" ? t : "system";
+}
+
+export function fontOf(a: Partial<AppearanceSettings> | undefined): TranslationFont {
+  return a?.translationFont === "heiti" ? "heiti" : DEFAULT_FONT;
+}
+
+/** The font translations are set in now. The reader fits translations in
+ * it, and exported PDFs are set in it. */
+export const translationFont = new Signal<TranslationFont>(DEFAULT_FONT);
+
+/** pdfFontOf is the font of the PDFs kept with a translation: those made
+ * before the font could be chosen (no pdfFont) are in Songti. */
+export function pdfFontOf(tr: Pick<Translation, "pdfFont">): TranslationFont {
+  return tr.pdfFont === "heiti" ? "heiti" : "songti";
+}
+
+/** otherFont reports whether a translation has PDFs kept in a font other
+ * than font: an export remakes them in it. */
+export function otherFont(tr: Pick<Translation, "file" | "bilingual" | "pdfFont">, font: TranslationFont): boolean {
+  return !!(tr.file || tr.bilingual) && pdfFontOf(tr) !== font;
+}
+
+/** applyAppearance puts the theme and the font of s in force on the page.
+ * The native side follows the theme too (SettingsService.saveAppearance,
+ * and at start), which the page's prefers-color-scheme follows; the page
+ * also says it itself, as color-scheme, which light-dark() follows. */
+export function applyAppearance(s: Pick<Settings, "appearance"> | null, root?: HTMLElement) {
+  const a = s?.appearance;
+  const font = fontOf(a);
+  root ??= typeof document === "undefined" ? undefined : document.documentElement;
+  if (root) {
+    const theme = themeOf(a);
+    // The style sheet's color-scheme, light dark, follows the system.
+    root.style.colorScheme = theme === "system" ? "" : theme;
+    root.style.setProperty("--tr-font", FONT_FAMILIES[font]);
+  }
+  if (translationFont.value !== font) translationFont.set(font);
+}
+
+settings.on((s) => applyAppearance(s), true);

@@ -2,7 +2,7 @@
 // with a toolbar for selected text.
 import { AssistantPanel } from "./ask";
 import { quickActions } from "./askflow";
-import { ensureAll, ensurePDF, makingPDF, missing } from "./autopdf";
+import { ensureAll, ensurePDF, makingPDF, missing, remakes } from "./autopdf";
 import { LibraryService, TranslatorService, type LibraryPaper, type Task, type Translation } from "./mygo";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
@@ -929,7 +929,7 @@ export class Reader {
     const tr = this.translation();
     if (!p || !tr || tr.partial || this.saving) return;
     this.saving = true;
-    const note = missing(tr, bilingual) ? toast("正在生成 PDF…", "info", 60000) : () => {};
+    const note = missing(tr, bilingual) || remakes(tr) ? toast("正在生成 PDF…", "info", 60000) : () => {};
     try {
       const paper = await ensurePDF(p.id, tr.language, { bilingual, urgent: true });
       note();

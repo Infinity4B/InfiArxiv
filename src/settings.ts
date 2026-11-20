@@ -1,5 +1,6 @@
-// The settings dialog: model services, translation, questions, where the
-// library folder is, and syncing it.
+// The settings dialog: model services, translation, questions, the app's
+// appearance, where the library folder is, and syncing it.
+import { FONT_FAMILIES, THEMES, TRANSLATION_FONTS, fontOf, themeOf, type Theme, type TranslationFont } from "./appearance";
 import { ensureAll } from "./autopdf";
 import { autoFill, fillUses, presetFor, testModelFor, unset, usable } from "./firstsetup";
 import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate";
@@ -21,7 +22,7 @@ import {
 import { openPaperId, papers, setPapers, settings } from "./state";
 import { choose, clear, confirmDialog, errorMessage, h, icon, modal, relTime, run, toast } from "./ui";
 
-export type Tab = "providers" | "translation" | "ask" | "library" | "sync";
+export type Tab = "providers" | "translation" | "ask" | "appearance" | "library" | "sync";
 
 let presets: Preset[] = [];
 let languages: Language[] = [];
@@ -182,6 +183,7 @@ export async function openSettings(tab: Tab = "providers") {
     ["providers", "模型服务", "settings"],
     ["translation", "翻译", "languages"],
     ["ask", "提问", "message"],
+    ["appearance", "外观", "contrast"],
     ["library", "文库", "library"],
     ["sync", "同步", "cloud"],
   ];
@@ -239,6 +241,7 @@ export async function openSettings(tab: Tab = "providers") {
     if (t === "providers") use(providersPane(pane, ctx));
     if (t === "translation") use(translationPane(pane));
     if (t === "ask") use(askPane(pane));
+    if (t === "appearance") use(appearancePane(pane));
     if (t === "library") void libraryPane(pane);
     if (t === "sync") void syncPane(pane, ctx).then(use);
     changed();
@@ -690,6 +693,69 @@ function askPane(pane: HTMLElement): PaneForm {
     h("div.actions", h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
   );
   return { dirty: () => tracker.dirty, save };
+}
+
+// ---------------------------------------------------------- appearance
+
+/** A translation to show each font with. */
+const FONT_SAMPLE = "注意力机制让模型在生成每个词时关注输入中最相关的部分（Attention）。";
+
+/** appearancePane chooses the theme and the font of translations. A choice
+ * is saved and in force at once, as macOS's own appearance settings are:
+ * the pane never has unsaved changes. */
+function appearancePane(pane: HTMLElement): PaneForm {
+  const a = settings.value!.appearance;
+  const radios = <T extends string>(name: string, choices: readonly [T, string][], on: T, label: (v: T, text: string) => Node | string) =>
+    choices.map(([v, text]) =>
+      h("label.check.choice", h("input", { type: "radio", name, value: v, checked: v === on }), label(v, text)),
+    );
+  const themes = radios<Theme>("appearance-theme", THEMES, themeOf(a), (_, text) => ` ${text}`);
+  const fonts = radios<TranslationFont>("appearance-font", TRANSLATION_FONTS, fontOf(a), (v, text) =>
+    h("span.font-choice", h("span", text), h("span.font-sample", { style: { fontFamily: FONT_FAMILIES[v] } }, FONT_SAMPLE)),
+  );
+  const picked = <T extends string>(els: HTMLElement[]) => els.map((l) => l.querySelector("input")!).find((i) => i.checked)?.value as T;
+  const pick = (els: HTMLElement[], v: string) => {
+    for (const l of els) {
+      const i = l.querySelector("input")!;
+      i.checked = i.value === v;
+    }
+  };
+  // Saves go one after another, each of what is picked when it starts; one
+  // that fails puts the choices back to what was saved last.
+  let saving = Promise.resolve();
+  const save = () =>
+    (saving = saving.then(async () => {
+      const next = { theme: picked<Theme>(themes), translationFont: picked<TranslationFont>(fonts) };
+      const cur = settings.value!.appearance;
+      if (next.theme === themeOf(cur) && next.translationFont === fontOf(cur)) return;
+      const ok = await run(async () => {
+        await SettingsService.saveAppearance(next);
+        return true;
+      });
+      if (ok) await run(reload);
+      const now = settings.value!.appearance;
+      pick(themes, themeOf(now));
+      pick(fonts, fontOf(now));
+    }));
+  const group = (label: string, choices: HTMLElement[], hint: string) =>
+    h(
+      "fieldset.field.choices",
+      { onchange: () => void save() },
+      h("legend.field-label", label),
+      choices,
+      h("span.field-hint", hint),
+    );
+  clear(
+    pane,
+    h("p.pane-intro", "选择后立即生效并保存。"),
+    group("主题", themes, "“跟随系统”随 macOS 的浅色、深色外观切换。应用的菜单和系统对话框也会一起切换。"),
+    group(
+      "译文字体",
+      fonts,
+      "阅读器中的译文和导出的译文 PDF 都使用这种字体。换字体后，已经生成的 PDF 保持原样；在阅读器工具栏「导出 PDF」时，用其他字体生成的 PDF 会按新字体重新生成。",
+    ),
+  );
+  return { dirty: () => false, save: async () => (await saving, true) };
 }
 
 // ------------------------------------------------------------- library

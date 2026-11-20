@@ -22,6 +22,9 @@ type Face struct {
 
 // Pair is a regular face for body text and a bold one for headings.
 type Pair struct {
+	// Prefix names the pair's files in the folder they are written to,
+	// which keeps them: it changes whenever the faces do.
+	Prefix        string
 	Regular, Bold Face
 }
 
@@ -36,10 +39,16 @@ const (
 // the family asks for (order), and Arial Unicode as the last fallback. All
 // have TrueType outlines, which subset reliably.
 var candidates = []Pair{
-	{Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"}, Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"}},
-	{Face{"/System/Library/Fonts/STHeiti Light.ttc", ""}, Face{"/System/Library/Fonts/STHeiti Medium.ttc", ""}},
-	{Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}, Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}},
+	{"font0", Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"}, Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"}},
+	// The Simplified Chinese faces, Heiti SC's, as the reader shows: the
+	// collections' first are the Traditional ones.
+	{"heitisc", Face{"/System/Library/Fonts/STHeiti Light.ttc", "STHeitiSC-Light"}, Face{"/System/Library/Fonts/STHeiti Medium.ttc", "STHeitiSC-Medium"}},
+	{"font2", Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}, Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}},
 }
+
+// obsolete are files earlier versions wrote, of faces no longer used: the
+// Traditional Chinese faces of STHeiti.
+var obsolete = []string{"font1-regular.ttf", "font1-bold.ttf"}
 
 // order is the indexes of candidates in the order tried for family:
 // Songti first, unless STHeiti is asked for. An unknown family is Songti.
@@ -57,13 +66,16 @@ func Prepare(dir, family string) (regular, bold string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
+	for _, name := range obsolete {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
 	for _, i := range order(family) {
 		c := candidates[i]
 		if _, err := os.Stat(c.Regular.File); err != nil {
 			continue
 		}
-		regular = fmt.Sprintf("font%d-regular.ttf", i)
-		bold = fmt.Sprintf("font%d-bold.ttf", i)
+		regular = c.Prefix + "-regular.ttf"
+		bold = c.Prefix + "-bold.ttf"
 		if err := write(c.Regular, filepath.Join(dir, regular)); err != nil {
 			continue
 		}

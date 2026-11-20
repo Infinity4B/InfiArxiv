@@ -98,21 +98,29 @@ func TestPrepareHeiti(t *testing.T) {
 		t.Skip("no STHeiti on this system")
 	}
 	dir := t.TempDir()
+	// A Traditional Chinese face an earlier version wrote goes.
+	if err := os.WriteFile(filepath.Join(dir, "font1-regular.ttf"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r, b, err := Prepare(dir, Heiti)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r != "font1-regular.ttf" || b != "font1-bold.ttf" {
+	if r != "heitisc-regular.ttf" || b != "heitisc-bold.ttf" {
 		t.Fatalf("prepared %q %q", r, b)
 	}
-	for _, name := range []string{r, b} {
+	// The Simplified Chinese faces, which the reader's Heiti SC is.
+	for name, want := range map[string]string{r: "STHeitiSC-Light", b: "STHeitiSC-Medium"} {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ps := postScriptName(data, 0); !strings.HasPrefix(ps, "STHeiti") {
-			t.Fatalf("%s is %q", name, ps)
+		if ps := postScriptName(data, 0); ps != want {
+			t.Fatalf("%s is %q, want %q", name, ps, want)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "font1-regular.ttf")); !os.IsNotExist(err) {
+		t.Fatalf("obsolete face kept: %v", err)
 	}
 	// Songti's files are apart from STHeiti's: switching back and forth
 	// never mixes them up.

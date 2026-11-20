@@ -2,7 +2,14 @@
 // done, and kept with the paper in the library folder, so they can be read
 // without the app. One PDF is made at a time, in the background; a PDF the
 // user is waiting for goes first.
+//
+// PDFs are set in the font translations are set in (appearance.ts). Those
+// kept in another font, made before it was changed, stay as they are until
+// the user exports one: the export makes them again in the font chosen. The
+// background never remakes them, which for a whole library would be long
+// and unasked for.
 import * as pdfjs from "pdfjs-dist";
+import { otherFont, translationFont } from "./appearance";
 import { TranslatorService, type LibraryPaper, type Translation } from "./mygo";
 import { pageLinks } from "./pagetext";
 // pdf-lib and fontkit are the worker's; the page loads them only when no
@@ -45,11 +52,19 @@ export function missing(tr: Translation | undefined, bilingual = false): boolean
   return !!tr && !tr.partial && (!tr.file || (bilingual && !tr.bilingual));
 }
 
+/** remakes reports whether an export of a finished translation makes its
+ * PDFs again, as they are in another font than the one chosen. */
+export function remakes(tr: Translation | undefined): boolean {
+  return !!tr && !tr.partial && otherFont(tr, translationFont.value);
+}
+
 /**
  * ensurePDF makes the PDFs of a paper's finished translation into language
  * unless they exist, and resolves with the paper, or undefined when there
  * is no finished translation. urgent puts the job before background ones
- * and reports its failure to the caller.
+ * and reports its failure to the caller; it is the user's export, which
+ * also makes again the PDFs kept in another font (remakes), the bilingual
+ * one as well when there is one, so that both are in the same font.
  */
 export function ensurePDF(
   paperId: string,
@@ -73,12 +88,13 @@ export function ensurePDF(
   }
   const p = paperById(paperId);
   const tr = p?.translations.find((t) => t.language === language);
-  if (!p || !missing(tr, bilingual)) return Promise.resolve(tr && !tr.partial ? p : undefined);
+  const remake = urgent && remakes(tr);
+  if (!p || (!missing(tr, bilingual) && !remake)) return Promise.resolve(tr && !tr.partial ? p : undefined);
   if (!urgent && failed.has(`${key}\n${tr!.createdAt}`)) return Promise.resolve(undefined);
   let resolve!: Job["resolve"];
   let reject!: Job["reject"];
   const promise = new Promise<LibraryPaper | undefined>((res, rej) => ((resolve = res), (reject = rej)));
-  const job: Job = { key, paperId, language, bilingual, urgent, createdAt: tr!.createdAt, promise, resolve, reject };
+  const job: Job = { key, paperId, language, bilingual: bilingual || (remake && !!tr!.bilingual), urgent, createdAt: tr!.createdAt, promise, resolve, reject };
   enqueue(job);
   void pump();
   return promise;
@@ -155,7 +171,9 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
   // Only a finished translation becomes a PDF, never one without text.
   if (!doc.complete || !doc.items.length) return undefined;
   const items = new Map(doc.items.map((s) => [s.id, s.text] as [number, string]));
-  const fonts = await TranslatorService.prepareFonts();
+  // The font chosen now, which the PDFs are recorded with.
+  const font = translationFont.value;
+  const fonts = await TranslatorService.prepareFonts(font);
   const [original, regular, bold, symbols] = await Promise.all([
     bytes(paperURL(p.id, p.file)),
     bytes(fontURL(fonts.regular)),
@@ -194,7 +212,7 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
     original, pages, blocks: doc.blocks, items, regular, bold, symbols, bilingual,
     title: `${texPlain(p.title)}（${languageNames[language] ?? language}）`,
   });
-  return TranslatorService.saveExport(p.id, language, tr.createdAt, out.translated, out.bilingual);
+  return TranslatorService.saveExport(p.id, language, tr.createdAt, font, out.translated, out.bilingual);
 }
 
 /** render makes the PDFs in a worker, or in the page when no worker starts. */

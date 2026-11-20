@@ -3,6 +3,7 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { translationFont } from "./appearance";
 import { backdropAt, type Backdrop } from "./backdrop";
 import { pagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
@@ -208,7 +209,19 @@ export class Overlay {
   constructor(
     private pageDiv: (page: number) => HTMLElement | null,
     private source: Links | null = null,
-  ) {}
+  ) {
+    translationFont.on(() => this.refit());
+  }
+
+  /** refit fits the translations again, after the font changed: their fits
+   * are of the font they were found in (fitKey). Each is set at full size
+   * in the new font until it is fitted, those on screen first. */
+  private refit() {
+    const doc = this.doc;
+    if (!doc) return;
+    for (const [page, layer] of this.layers) for (const b of doc.byPage.get(page) ?? []) if (this.els.has(b.id)) this.render(layer, b);
+    this.schedule();
+  }
 
   /** track follows the pointer over the view the overlay lies on, for
    * hover mode. The hidden translations take no pointer events, so the
@@ -902,10 +915,11 @@ function measure(el: HTMLElement): Measure {
   };
 }
 
-/** The fits found, by paper, language, block, its box and its text: kept
- * across overlays and documents, as both views of a paper lay out the same
- * translations, and a paper opened again, or a language shown again, has
- * the same. A fit holds at any scale (setFont), so a zoom keeps them. */
+/** The fits found, by paper, language, block, its box, its text and the
+ * font: kept across overlays and documents, as both views of a paper lay
+ * out the same translations, and a paper opened again, a language shown
+ * again, or a font chosen again, has the same. A fit holds at any scale
+ * (setFont), so a zoom keeps them. */
 const fitted = new Map<string, Fitted>();
 
 /** A translation's font scale and line height in its room, and whether it
@@ -918,7 +932,7 @@ interface Fitted {
 
 function fitKey(doc: TranslationDoc, b: Block, text: string): string {
   const r = doc.room(b);
-  return [doc.paperId, doc.language, b.id, b.kind, b.size, b.x, b.y, b.w, b.h, r.w, r.h, text].join("\n");
+  return [doc.paperId, doc.language, translationFont.value, b.id, b.kind, b.size, b.x, b.y, b.w, b.h, r.w, r.h, text].join("\n");
 }
 
 /** keepFit keeps a fit, dropping the oldest past FITTED_MAX. */

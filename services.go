@@ -901,11 +901,6 @@ func exportFamily(font string) string {
 	return fonts.Songti
 }
 
-// SaveExport stores in the paper's folder the PDFs the page made of the
-// translation into language created at createdAt, set in font: the
-// translated PDF and, when not empty, the bilingual one. A bilingual PDF
-// made earlier of the same translation is kept when none is given, if it
-// is in the same font.
 // keptFont is the font of PDFs recorded with font: those made before the
 // font could be chosen are in Songti.
 func keptFont(font string) string {
@@ -915,6 +910,11 @@ func keptFont(font string) string {
 	return font
 }
 
+// SaveExport stores in the paper's folder the PDFs the page made of the
+// translation into language created at createdAt, set in font: the
+// translated PDF and, when not empty, the bilingual one. A bilingual PDF
+// made earlier of the same translation is kept when none is given, if it
+// is in the same font.
 func (TranslatorService) SaveExport(paperID, language, createdAt, font string, translated, bilingual []byte) (library.Paper, error) {
 	c, err := app.get()
 	if err != nil {
