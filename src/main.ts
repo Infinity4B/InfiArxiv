@@ -14,6 +14,7 @@ import { openSettings } from "./opensettings";
 import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, papers, readingProgress, setPapers, setSortKey, settings, sortKey, sortKeys, taskShape, tasks, upsertPaper, upsertTask } from "./state";
 import { clear, errorMessage, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
+import { interruptedText, taskNotice, tasksBadge } from "./taskflow";
 import { syncClick, syncIndicator } from "./syncbadge";
 import { texNode, texPlain, titleMatches } from "./texmeta";
 import { ASSISTANT_WIDTH, CHROME_KEY, SIDEBAR_WIDTH, clampWidth, memory, parseChrome } from "./viewmemory";
@@ -39,7 +40,11 @@ filter.addEventListener("keydown", (e) => {
 const sortBtn = iconButton("sort", "", (e) => sortMenu(e.currentTarget as HTMLElement), "sort-btn");
 sortBtn.setAttribute("aria-haspopup", "menu");
 const libraryList = h("div.library-list", { role: "listbox", "aria-label": "文献库" });
-const tasksBtn = h("button.icon-btn.tasks-btn", { title: "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) }, icon("languages"));
+const tasksBtn = h(
+  "button.icon-btn.tasks-btn",
+  { title: "翻译任务", "aria-label": "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) },
+  icon("tasks"),
+);
 const discoverNav = h("button.nav-item", { onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
 const categoryList = new CategoryList();
 
@@ -436,12 +441,31 @@ const statusText: Record<string, string> = {
   interrupted: "已中断",
 };
 
+/** renderTasksBadge shows on the tasks button how many tasks are under
+ * way, and, apart, that some were interrupted and wait to go on. */
 function renderTasksBadge() {
-  const n = tasks.value.filter(isActive).length;
-  const badge = tasksBtn.querySelector<HTMLElement>(".badge-dot");
-  if (!n) badge?.remove();
-  else if (badge) setText(badge, "textContent", String(n));
-  else tasksBtn.appendChild(h("span.badge-dot", String(n)));
+  const b = tasksBadge(tasks.value);
+  setText(tasksBtn, "title", b.title);
+  if (tasksBtn.getAttribute("aria-label") !== b.title) tasksBtn.setAttribute("aria-label", b.title);
+  let badge = tasksBtn.querySelector<HTMLElement>(".badge-dot");
+  if (!b.shown) return badge?.remove();
+  badge ??= tasksBtn.appendChild(h("span.badge-dot", { "aria-hidden": "true" }));
+  setText(badge, "textContent", b.text);
+  badge.classList.toggle("warn", b.warn);
+  badge.classList.toggle("dot", !b.text);
+}
+
+/** copyError puts a failed task's error on the clipboard. */
+function copyError(t: Task) {
+  void navigator.clipboard.writeText(t.message).then(
+    () => toast("已复制错误信息", "success", 1500),
+    (err) => toast(`复制失败：${errorMessage(err)}`, "error", 6000),
+  );
+}
+
+/** revealLog shows the translation log of a task's paper in Finder. */
+function revealLog(t: Task) {
+  void run(() => TranslatorService.revealLog(t.paperId));
 }
 
 /** Closes the tasks popover while it is open. */
@@ -532,6 +556,12 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
       h(
         "div",
         active ? h("button.link", { onclick: () => void run(() => TranslatorService.cancel(t.id)) }, "取消") : null,
+        // A failure's error can be copied, as to report it, and its log
+        // shown; so can the log of one that left paragraphs untranslated.
+        t.status === "failed" ? h("button.link", { title: "复制完整的错误信息", onclick: () => copyError(t) }, "复制错误") : null,
+        t.status === "failed" || t.status === "review"
+          ? h("button.link", { title: "在访达中显示这篇论文的翻译日志", onclick: () => revealLog(t) }, "显示日志")
+          : null,
         ["failed", "cancelled", "interrupted"].includes(t.status) ? h("button.link", { onclick: () => void run(() => TranslatorService.retry(t.id)) }, "重试") : null,
         t.status === "review" ? h("button.link", { title: "只翻译缺少的段落", onclick: () => void run(() => TranslatorService.retry(t.id)) }, "补译") : null,
         !active ? h("button.link", { onclick: () => void run(async () => {
@@ -572,20 +602,65 @@ async function showView(id: string | null) {
   renderLibrary();
 }
 
+/** The prompt to go on with the tasks interrupted when the app last quit. */
+let interruptedToast: Toast | null = null;
+/** Whether the library was read, and the paper to open once it is. */
+let booted = false;
+let openOnBoot: string | null = null;
+
 openPaperId.on((id) => void showView(id));
 papers.on(() => renderLibrary());
 libraryView.on(() => renderLibrary());
 tasks.on((list) => {
   renderTasksBadge();
   if (busyPapers(list) !== libraryBusy) renderLibrary();
+  // The prompt to go on with interrupted tasks goes once none are left,
+  // as when they were retried or removed from the tasks.
+  if (interruptedToast && !list.some((t) => t.status === "interrupted")) {
+    interruptedToast();
+    interruptedToast = null;
+  }
 });
 
 events.taskChanged.on((t) => {
   const prev = tasks.value.find((x) => x.id === t.id);
   upsertTask(t);
-  if (prev && prev.status !== t.status) {
-    if (t.status === "failed") toast(`翻译失败：${t.message}`, "error", 8000);
+  // A task that ends is told of wherever the user is, once, as its status
+  // changes; its progress tells nothing. With the window in the
+  // background, the Go side also sends a system notification.
+  const note = taskNotice(prev, t, texPlain(paperById(t.paperId)?.title ?? t.title), usageText(t.usage));
+  if (!note) return;
+  const away = !document.hasFocus();
+  if (note.action === "log") {
+    toast(note.message, note.kind, Infinity, { label: "显示日志", run: () => revealLog(t) });
+    return;
   }
+  // The paper on show needs no button to open it.
+  const shown = openPaperId.value === t.paperId;
+  const open = shown || !paperById(t.paperId) ? undefined : { label: "打开", run: () => openPaperId.set(t.paperId) };
+  // Missed while away, it waits for the user's return.
+  toast(note.message, note.kind, away ? Infinity : t.usage ? 8000 : 5000, open);
+});
+
+/** offerResume asks, at start, to go on with the interrupted tasks. */
+function offerResume() {
+  const ids = tasks.value.filter((t) => t.status === "interrupted").map((t) => t.id);
+  if (!ids.length) return;
+  interruptedToast = toast(interruptedText(ids.length), "info", Infinity, {
+    label: "继续",
+    run: () =>
+      void (async () => {
+        interruptedToast = null;
+        for (const id of ids) await run(() => TranslatorService.retry(id));
+      })(),
+  });
+}
+
+// A click on a translation's notification opens its paper; one that comes
+// before the library is read opens once it is.
+events.paperOpen.on((id) => {
+  if (!booted) openOnBoot = id;
+  else if (paperById(id)) openPaperId.set(id);
 });
 // Settings: ⌘, from the app menu, and Ctrl+, in the window.
 events.settingsOpen.on(() => void openSettings());
@@ -710,8 +785,11 @@ void SyncService.status().then((s) => {
   tasks.set(ts);
   // The paper the app was left reading opens again, if it is still in the
   // library; otherwise the discover page shows.
-  if (bootPaper && paperById(bootPaper)) openPaperId.set(bootPaper);
+  booted = true;
+  const first = [openOnBoot, bootPaper].find((id) => id && paperById(id));
+  if (first) openPaperId.set(first);
   else await showView(null);
+  offerResume();
   // Translations finished before PDFs were made on their own get theirs,
   // one at a time in the background.
   setTimeout(() => papers.value.forEach(ensureAll), 5000);

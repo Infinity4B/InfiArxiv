@@ -143,8 +143,8 @@ func menu() *mygo.Menu {
 
 func main() {
 	mygo.App.SetMenu(menu())
-	// A click on the notification of a finished translation opens its
-	// paper, also one of an earlier run whose click launched the app.
+	// A click on the notification of a translation that ended brings the
+	// window forward on its paper, also one left from an earlier run.
 	mygo.App.OnNotificationClick(openNoted)
 	mygo.Bind(&SettingsService{})
 	mygo.Bind(libraryService)

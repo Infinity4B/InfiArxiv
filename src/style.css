@@ -813,6 +813,10 @@ body.peek-original .tr-layer { visibility: hidden; }
 .task-pill { background: color-mix(in srgb, var(--progress) 12%, var(--panel)); color: var(--text); }
 .task-pill-bar { background: color-mix(in srgb, var(--progress) 16%, transparent); }
 .badge-dot { background: var(--progress); color: var(--panel); }
+/* Interrupted tasks wait to go on (#73): a dot in the warning colour, or a
+   ring of it round the count of those under way. */
+.badge-dot.dot { top: 4px; right: 3px; min-width: 0; width: 8px; height: 8px; padding: 0; border-radius: 50%; background: var(--warn); }
+.badge-dot.warn:not(.dot) { color: var(--panel); box-shadow: 0 0 0 1.5px var(--warn); }
 /* Text on the danger colour: white on the light crimson, ink on the dark
    theme's lighter rose. */
 .toast.error, button.primary.danger { color: var(--on-danger); }
