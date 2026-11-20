@@ -22,9 +22,9 @@ export default defineConfig({
     icon: "resources/icon.icns",
     infoPlist: {
       // PDFs are listed as fileAssociations below, but mygo ranks them
-      // Default, which could make InfiArxiv the app PDFs open with. It is
-      // only offered: in Finder’s 打开方式 menu, and to PDFs dropped on its
-      // Dock icon. This entry replaces the one mygo writes.
+      // Default, which could make InfiArxiv the app PDFs open with. This
+      // entry replaces mygo’s: InfiArxiv is only offered, in Finder’s 打开方式
+      // menu and for PDFs dropped on its Dock icon.
       CFBundleDocumentTypes: [
         {
           CFBundleTypeName: "PDF 文稿",
