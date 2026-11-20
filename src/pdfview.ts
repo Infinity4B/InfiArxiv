@@ -2,7 +2,7 @@
 // layer, zoom, and text extraction for the assistant.
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { EventBus, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
+import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import "pdfjs-dist/web/pdf_viewer.css";
 import { unwrapLines } from "./copytext";
 import type { PageLink } from "./links";
@@ -41,6 +41,24 @@ interface GestureEvent extends UIEvent {
   clientY: number;
 }
 
+/** How far a search of the view's text has got (PdfView.find): the
+ * match shown, of how many found so far, and whether pdf.js is still
+ * reading pages. */
+export interface FindProgress {
+  current: number;
+  total: number;
+  pending: boolean;
+}
+
+/** A box on a page, in the page's units, as the paragraphs are found (the
+ * page at scale 1, top left at 0). */
+export interface PageBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 /** What a view shows: its zoom and the place it is scrolled to, in terms
  * that another view of the same PDF can show too. */
 export interface ViewState {
@@ -59,6 +77,8 @@ export class PdfView {
   private viewerEl: HTMLDivElement;
   private eventBus = new EventBus();
   private linkService: PDFLinkService;
+  /** Finds text in the document, and has pdf.js mark it on the pages. */
+  private finder: PDFFindController;
   private viewer: PDFViewer;
   private doc: pdfjs.PDFDocumentProxy | null = null;
   private loadingTask: pdfjs.PDFDocumentLoadingTask | null = null;
@@ -84,6 +104,12 @@ export class PdfView {
   /** The pages are stretched to a new scale, and pdf.js draws them at it
    * in ms, unless another stretch comes first. */
   onStretch: ((ms: number) => void) | null = null;
+  /** Told how far a search of the view's text has got (find). */
+  onFind: ((p: FindProgress) => void) | null = null;
+  /** The query the view last searched for, and in which document. */
+  private findQuery = "";
+  private findDoc: pdfjs.PDFDocumentProxy | null = null;
+  private findProgress: FindProgress = { current: 0, total: 0, pending: false };
   /** The width the view last fitted the page to. */
   private lastWidth = 0;
   /** A resize came while a panel was being dragged: the view fits once
@@ -104,11 +130,13 @@ export class PdfView {
     this.viewerEl = h("div.pdfViewer");
     this.el = h("div.pdf-container", { lang: "en" }, this.viewerEl);
     this.linkService = new PDFLinkService({ eventBus: this.eventBus });
+    this.finder = new PDFFindController({ linkService: this.linkService, eventBus: this.eventBus, updateMatchesCountOnProgress: true });
     this.viewer = new PDFViewer({
       container: this.el,
       viewer: this.viewerEl,
       eventBus: this.eventBus,
       linkService: this.linkService,
+      findController: this.finder,
       // The page CSS has no border; pdf.js must not offset by one.
       removePageBorders: true,
       textLayerMode: 1,
@@ -132,6 +160,14 @@ export class PdfView {
     this.eventBus.on("textlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) =>
       this.onPageRendered?.(e.pageNumber, e.source.div, false),
     );
+    // The matches found so far, as pdf.js reads the pages, and the one shown.
+    this.eventBus.on("updatefindmatchescount", (e: { matchesCount: { current: number; total: number } }) => {
+      this.tellFind({ ...this.findProgress, current: e.matchesCount.current, total: e.matchesCount.total });
+    });
+    this.eventBus.on("updatefindcontrolstate", (e: { state: number; matchesCount: { current: number; total: number } }) => {
+      const { current, total } = e.matchesCount;
+      this.tellFind({ current, total, pending: e.state === FindState.PENDING });
+    });
     const input = () => this.onUserInput?.();
     for (const ev of ["wheel", "pointerdown", "touchstart", "keydown"]) this.el.addEventListener(ev, input, { passive: true });
     // A pinch, or the wheel with ⌘ or ctrl held, zooms about the pointer:
@@ -439,6 +475,97 @@ export class PdfView {
       if (p.offsetTop + p.offsetHeight > y) return p;
     }
     return null;
+  }
+
+  /** find searches the document's text for a query, as pdf.js's own find
+   * bar does: all matches marked on the pages, the one shown scrolled to.
+   * A new query, or the same in another document, starts from the page
+   * shown, going on or back; the same again steps to the next or previous
+   * match. How far it gets is told to onFind. */
+  find(query: string, previous = false) {
+    const again = query === this.findQuery && this.findDoc === this.doc && !!this.doc;
+    this.findQuery = query;
+    this.findDoc = this.doc;
+    this.eventBus.dispatch("find", {
+      source: this,
+      type: again ? "again" : "",
+      query,
+      caseSensitive: false,
+      entireWord: false,
+      highlightAll: true,
+      findPrevious: previous,
+      matchDiacritics: false,
+    });
+  }
+
+  /** endFind takes the marks of the search off the pages. The next find
+   * starts afresh, from the page shown then. */
+  endFind() {
+    if (!this.findQuery) return;
+    this.findQuery = "";
+    this.findDoc = null;
+    this.findProgress = { current: 0, total: 0, pending: false };
+    this.eventBus.dispatch("findbarclose", { source: this });
+  }
+
+  private tellFind(p: FindProgress) {
+    // What comes after the search ended, as pdf.js closes it, is not news.
+    if (!this.findQuery) return;
+    this.findProgress = p;
+    this.onFind?.(p);
+  }
+
+  /** The scale of a page's units in its div: the --total-scale-factor its
+   * layers are laid out in. */
+  private unitScale(n: number): number {
+    const vp = (this.viewer.getPageView(n - 1) as { viewport?: { scale: number; userUnit?: number } } | undefined)?.viewport;
+    return vp ? vp.scale * (vp.userUnit || 1) : 0;
+  }
+
+  /** top is the place at the view's top edge: the page, and how far down
+   * it, in its units. */
+  get top(): { page: number; y: number } {
+    const c = this.el;
+    const p = this.pageAt(c.scrollTop);
+    const page = Number(p?.dataset.pageNumber ?? this.page);
+    const f = this.unitScale(page);
+    return { page, y: p && f ? Math.max(0, (c.scrollTop - p.offsetTop) / f) : 0 };
+  }
+
+  /** revealRect scrolls the view, if it must, to show a box given in the
+   * window's coordinates, a third of the way down and, if it is cut off
+   * at a side, across in the middle; one that shows, away from the edges,
+   * stays where it is. */
+  revealRect(r: { left: number; top: number; width: number; height: number }) {
+    const c = this.el;
+    const box = c.getBoundingClientRect();
+    const top = box.top + c.clientTop;
+    const left = box.left + c.clientLeft;
+    const margin = Math.min(48, c.clientHeight / 6);
+    if (r.top < top + margin || r.top + r.height > top + c.clientHeight - margin) {
+      const to = c.scrollTop + r.top - top - Math.max(margin, c.clientHeight / 3 - r.height / 2);
+      c.scrollTop = Math.max(0, Math.min(to, c.scrollHeight - c.clientHeight));
+    }
+    if (r.left < left || r.left + r.width > left + c.clientWidth) {
+      const to = c.scrollLeft + r.left - left - (c.clientWidth - r.width) / 2;
+      c.scrollLeft = Math.max(0, Math.min(to, c.scrollWidth - c.clientWidth));
+    }
+  }
+
+  /** revealBox scrolls the view, if it must, to show a box of page n, as
+   * revealRect does, whether or not pdf.js has drawn the page. */
+  revealBox(n: number, b: PageBox) {
+    const p = this.pageDiv(n);
+    const f = this.unitScale(n);
+    if (!p || !f) return;
+    const c = this.el;
+    const box = c.getBoundingClientRect();
+    this.revealRect({
+      left: box.left + c.clientLeft + p.offsetLeft + b.x * f - c.scrollLeft,
+      top: box.top + c.clientTop + p.offsetTop + b.y * f - c.scrollTop,
+      width: b.w * f,
+      height: b.h * f,
+    });
   }
 
   /** ready settles once the pages of the open document are laid out. */

@@ -15,6 +15,7 @@ import { texNode, texPlain } from "./texmeta";
 import { ZOOM_STEP } from "./zoom";
 import { preparingShare, preparingText, type Preparing } from "./loading";
 import { ViewStatus, type StatusAction } from "./viewstatus";
+import { FindBar, type FindScope, type FindSide } from "./find";
 import { memory, startMode, startPlace, type Mode } from "./viewmemory";
 import { jumpTop, nextUntranslated, untranslatedTitle } from "./untranslated";
 import { translating } from "./waiting";
@@ -75,7 +76,18 @@ export class Reader {
     iconButton("plus", "放大 (⌘+)", () => this.zoom(ZOOM_STEP)),
     iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
     this.pageLabel,
+    iconButton("search", "查找 (⌘F)", () => this.openFind(), "find-btn"),
   );
+  /** The find bar under the toolbar (⌘F), and the side it searches in
+   * split view: the one the user was in as it opened, or picked. */
+  private find = new FindBar({
+    moved: (view) => (this.driver = view),
+    pick: (side) => {
+      this.findSide = side;
+      this.find.setScope(this.findScope());
+    },
+  });
+  private findSide: FindSide = "original";
   private openSettings: () => void;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** Saves the view the reader waits to save, at once. */
@@ -113,7 +125,7 @@ export class Reader {
     this.notice = h("div.reader-notice", { hidden: true });
     this.stage = h("div.reader-stage");
     this.popover = h("div.sel-popover", { hidden: true });
-    this.el = h("section.reader", this.toolbar, this.notice, this.stage, this.popover);
+    this.el = h("section.reader", this.toolbar, this.find.el, this.notice, this.stage, this.popover);
     this.left.el.append(this.statusLeft.el);
     this.right.el.append(this.statusRight.el);
 
@@ -169,6 +181,7 @@ export class Reader {
       if (mod && (e.key === "=" || e.key === "+")) (e.preventDefault(), this.zoom(ZOOM_STEP));
       else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / ZOOM_STEP));
       else if (mod && e.key === "0") (e.preventDefault(), this.fit());
+      else if (mod && !e.altKey) this.findKey(e);
     });
     // Holding ⌥ shows the original under the translation, except while
     // typing, where ⌥ composes characters. Losing the window or the key
@@ -366,6 +379,7 @@ export class Reader {
     this.ovRight.setDoc(doc);
     if (doc) this.offDoc = doc.on(() => this.showFailedCount());
     this.showFailedCount();
+    this.find.setScope(this.findScope());
   }
 
   /** showFailedCount updates the toolbar's count of the paragraphs left
@@ -405,6 +419,48 @@ export class Reader {
     );
     this.ovLeft.flash(id);
     this.ovRight.flash(id);
+  }
+
+  /** findKey opens the find bar for ⌘F, and steps through its matches for
+   * ⌘G and ⇧⌘G. They are the reader's wherever focus is, the assistant's
+   * input among them, as nothing else in the window finds text; but not
+   * under a dialog, such as the settings, nor with the reader away. */
+  private findKey(e: KeyboardEvent) {
+    if (this.away || document.querySelector(".overlay")) return;
+    // A layout without Latin letters still has them under ⌘.
+    const key = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code === "KeyF" ? "f" : e.code === "KeyG" ? "g" : "";
+    if (key === "f" && !e.shiftKey) {
+      e.preventDefault();
+      this.openFind();
+    } else if (key === "g") {
+      e.preventDefault();
+      this.find.again(e.shiftKey ? -1 : 1, this.findScope());
+    }
+  }
+
+  /** openFind shows the find bar, or goes back to it, with the text the
+   * user selected, if it is short, to find: in split view, on the side it
+   * was selected in, or else the one the user was in. */
+  private openFind() {
+    if (!this.paper) return;
+    const sel = this.left.selection() ?? this.right.selection();
+    const text = sel && sel.text.length <= 120 && !sel.text.includes("\n") ? sel.text : undefined;
+    if (this.mode === "split") {
+      if (text !== undefined) this.findSide = sel!.translated ? "translation" : "original";
+      else if (this.driver) this.findSide = this.driver === this.right ? "translation" : "original";
+    }
+    this.find.open(this.findScope(), text);
+  }
+
+  /** findScope is what the find bar searches as the paper shows now: the
+   * translation in "translated" mode, and in split view the side picked;
+   * else the original, which the page shows. */
+  private findScope(): FindScope | null {
+    if (!this.paper || this.failure) return null;
+    const split = this.mode === "split";
+    if (split ? this.findSide === "original" : this.mode !== "translated") return { side: "original", view: this.left, switchable: split };
+    const [view, overlay] = split ? [this.right, this.ovRight] : [this.left, this.ovLeft];
+    return { side: "translation", view, overlay, doc: this.doc, switchable: split };
   }
 
   /** ensureDoc loads the translation of the open paper. */
@@ -477,6 +533,7 @@ export class Reader {
     const v = this.primary;
     this.pageLabel.textContent = v.pages ? `${v.page} / ${v.pages}` : "–";
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
+    this.find.setScope(this.findScope());
   }
 
   /** mountViews puts the left view in the stage, and the right one beside
@@ -868,6 +925,7 @@ export class Reader {
       items.push(["minus", `缩小 (⌘-)`, () => this.zoom(1 / ZOOM_STEP)]);
       items.push(["plus", `放大 (⌘+)`, () => this.zoom(ZOOM_STEP)]);
       items.push(["fit", "适合宽度 (⌘0)", () => this.fit()]);
+      items.push(["search", "查找… (⌘F)", () => this.openFind()]);
       items.push(null);
     }
     // ... and its notice of untranslated paragraphs.
@@ -1110,6 +1168,7 @@ export class Reader {
     this.flushSave();
     this.away = true;
     this.hidePopover();
+    this.find.close();
     document.title = APP_TITLE;
     this.mount([]);
   }
@@ -1135,6 +1194,7 @@ export class Reader {
     // The paper going keeps the page it was left at.
     this.flushSave();
     this.session++;
+    this.find.close();
     this.placed = false;
     this.paper = null;
     this.loadedFile = "";

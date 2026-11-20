@@ -39,6 +39,13 @@ interface FakeViewer {
   currentScale: number;
 }
 const viewerDocs: unknown[] = [];
+/** The find controllers made, newest last: what each was asked, as
+ * "<type> <query>[ back]", or "close", and its bus. */
+interface FakeFinder {
+  log: string[];
+  bus: { dispatch(name: string, e: unknown): void };
+}
+const finders: FakeFinder[] = [];
 const linkDocs: unknown[] = [];
 
 vi.mock("pdfjs-dist", () => ({
@@ -118,7 +125,21 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
       return { width: PAGE_W * this.scale, scale: this.scale };
     }
   }
-  return { EventBus, PDFLinkService, PDFViewer };
+  class PDFFindController {
+    log: string[] = [];
+    bus: EventBus;
+    constructor({ eventBus }: { eventBus: EventBus }) {
+      this.bus = eventBus;
+      finders.push(this);
+      eventBus.on("find", (e) => {
+        const f = e as { type: string; query: string; findPrevious: boolean; highlightAll: boolean };
+        this.log.push(`${f.type || "new"} ${f.query}${f.findPrevious ? " back" : ""}`);
+      });
+      eventBus.on("findbarclose", () => this.log.push("close"));
+    }
+  }
+  const FindState = { FOUND: 0, NOT_FOUND: 1, WRAPPED: 2, PENDING: 3 };
+  return { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer };
 });
 vi.mock("./mygo", () => ({ LibraryService: { openExternal: async () => {} } }));
 vi.mock("./pagetext", () => ({ pageLinks: async () => [] }));
@@ -409,5 +430,55 @@ describe("PdfView fitting the width as it resizes", () => {
     vi.advanceTimersByTime(1000);
     expect(viewer.log).toEqual([]);
     expect(viewer.currentScale).toBe(2);
+  });
+});
+
+describe("PdfView.find", () => {
+  /** A view with a document open, and its find controller. */
+  async function opened() {
+    const view = new PdfView();
+    const finder = finders[finders.length - 1]!;
+    const load = view.load("doc");
+    await flush();
+    fetches.get("doc")!.resolve();
+    await flush();
+    task("doc").open();
+    await load;
+    return { view, finder };
+  }
+
+  it("searches a new query afresh, and the same again for the next match", async () => {
+    const { view, finder } = await opened();
+    view.find("attention");
+    view.find("attention");
+    view.find("attention", true);
+    view.find("transformer", true);
+    expect(finder.log).toEqual(["new attention", "again attention", "again attention back", "new transformer back"]);
+  });
+
+  it("ends the search, and starts the next one afresh", async () => {
+    const { view, finder } = await opened();
+    view.find("attention");
+    view.endFind();
+    view.endFind();
+    view.find("attention");
+    expect(finder.log).toEqual(["new attention", "close", "new attention"]);
+  });
+
+  it("tells how far the search got, until it ends", async () => {
+    const { view, finder } = await opened();
+    const told: unknown[] = [];
+    view.onFind = (p) => told.push(p);
+    view.find("x");
+    finder.bus.dispatch("updatefindcontrolstate", { state: 3, matchesCount: { current: 0, total: 0 } });
+    finder.bus.dispatch("updatefindmatchescount", { matchesCount: { current: 0, total: 4 } });
+    finder.bus.dispatch("updatefindcontrolstate", { state: 0, matchesCount: { current: 1, total: 9 } });
+    view.endFind();
+    finder.bus.dispatch("updatefindcontrolstate", { state: 0, matchesCount: { current: 0, total: 0 } });
+    expect(told).toEqual([
+      { current: 0, total: 0, pending: true },
+      { current: 0, total: 4, pending: true },
+      { current: 1, total: 9, pending: false },
+    ]);
   });
 });
