@@ -735,6 +735,24 @@ button.review-note:hover:not(:disabled) { background: var(--panel-2); color: var
 @keyframes tr-failed-flash {
   0%, 35% { background: color-mix(in srgb, var(--tr-warn) 16%, transparent); outline-width: 2px; outline-style: solid; }
 }
+/* While a translation runs, a paragraph still waiting for it pulses faintly
+   (Overlay.setWaiting), never hiding the original; the pulse is of opacity
+   alone, which the compositor animates, and in step across the page
+   (pulseDelay). Without motion it is a still tint. */
+.tr-wait {
+  --tr-wait: #55565c;
+  position: absolute; pointer-events: none; border-radius: 3px;
+  background: color-mix(in srgb, var(--tr-wait) 9%, transparent);
+  animation: tr-wait 1.6s ease-in-out infinite;
+}
+.tr-wait.on-dark { --tr-wait: #e8e8ea; }
+@keyframes tr-wait {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tr-wait { animation: none; opacity: 0.7; }
+}
 /* The whole translation, at the normal size, over the page. */
 .tr-pop {
   position: fixed; z-index: 70; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain;

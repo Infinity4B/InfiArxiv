@@ -306,6 +306,7 @@ export interface Task {
   createdAt: string;
   updatedAt: string;
   usage?: Totals;
+  startPage?: number;
 }
 
 export interface Thread {
@@ -621,10 +622,11 @@ export const TranslatorService = {
   },
   /**
    * Resume translates only the paragraphs a paper's translation lacks, as
-   * 补译 and 继续翻译 do, whether or not the task that made it is still listed.
+   * 补译 and 继续翻译 do, whether or not the task that made it is still listed,
+   * from page startPage on (0: where the task started before).
    */
-  resume(paperID: string): Promise<Task> {
-    return call("TranslatorService.Resume", paperID);
+  resume(paperID: string, startPage: number): Promise<Task> {
+    return call("TranslatorService.Resume", paperID, startPage);
   },
   /** Retry queues a failed or cancelled task again. */
   retry(id: string): Promise<void> {
@@ -650,9 +652,13 @@ export const TranslatorService = {
   saveLayout(paperID: string, layout: Layout): Promise<void> {
     return call("TranslatorService.SaveLayout", paperID, layout);
   },
-  /** Start queues a translation of a paper with the current settings. */
-  start(paperID: string): Promise<Task> {
-    return call("TranslatorService.Start", paperID);
+  /**
+   * Start queues a translation of a paper with the current settings,
+   * starting at page startPage, the one the reader shows (0: the first), and
+   * going round to the beginning after the last.
+   */
+  start(paperID: string, startPage: number): Promise<Task> {
+    return call("TranslatorService.Start", paperID, startPage);
   },
   /** Tasks lists translation tasks, newest first. */
   tasks(): Promise<Task[]> {

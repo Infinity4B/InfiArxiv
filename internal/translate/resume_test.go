@@ -137,7 +137,7 @@ func TestResumeWithoutTaskTranslatesOnlyMissing(t *testing.T) {
 	f := newResumeFixture(t)
 	f.translated(t)
 	f.q.Start()
-	task, err := f.q.Resume(f.paperID)
+	task, err := f.q.Resume(f.paperID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,14 +172,14 @@ func TestResumeRetriesTheLastTask(t *testing.T) {
 		{ID: "review", PaperID: f.paperID, Target: "zh-Hans", Status: StatusReview},
 		{ID: "other", PaperID: f.paperID, Target: "en", Status: StatusReview},
 	}
-	task, err := f.q.Resume(f.paperID)
+	task, err := f.q.Resume(f.paperID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if task.ID != "review" || task.Status != StatusQueued || len(f.q.tasks) != 3 || !f.q.tasks[1].resume {
 		t.Fatalf("task %+v, %d tasks", task, len(f.q.tasks))
 	}
-	if _, err := f.q.Resume(f.paperID); err == nil {
+	if _, err := f.q.Resume(f.paperID, 0); err == nil {
 		t.Error("resumed a paper whose translation is queued")
 	}
 }
@@ -190,7 +190,7 @@ func TestAddStartsOver(t *testing.T) {
 	f := newResumeFixture(t)
 	f.translated(t)
 	f.q.Start()
-	task, err := f.q.Add(f.paperID)
+	task, err := f.q.Add(f.paperID, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

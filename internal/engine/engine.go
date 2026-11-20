@@ -161,6 +161,10 @@ type Settings struct {
 	CustomPrompt string
 	Title        string
 	Abstract     string
+	// StartPage is the page (1-based) translating starts at, the one the
+	// reader shows, going round to the first page after the last; 0 starts
+	// at the beginning.
+	StartPage int
 }
 
 // Segment is a translated block.
@@ -289,6 +293,45 @@ func plan(blocks []Block, todo []int, max int) []*batch {
 	}
 	if len(cur.ids) > 0 {
 		out = append(out, cur)
+	}
+	return out
+}
+
+// fromPage splits ids, in reading order, into the runs they are sent in
+// when translating starts at page start: from the first paragraph with a
+// block on that page or after it to the end, then from the beginning. The
+// blocks of a broken paragraph stay in one run, so one that goes on onto
+// the page leads. With start before the first page, or after the last
+// paragraph's, it is ids alone.
+func fromPage(blocks []Block, ids []int, start int) [][]int {
+	if len(ids) == 0 {
+		return nil
+	}
+	us := units(blocks, ids)
+	k := slices.IndexFunc(us, func(u []int) bool {
+		return slices.ContainsFunc(u, func(id int) bool { return blocks[id].Page >= start })
+	})
+	if start <= 1 || k <= 0 {
+		return [][]int{ids}
+	}
+	var lead, rest []int
+	for i, u := range us {
+		if i < k {
+			rest = append(rest, u...)
+		} else {
+			lead = append(lead, u...)
+		}
+	}
+	return [][]int{lead, rest}
+}
+
+// planFrom plans the runs of fromPage one after the other: no batch takes
+// the end of the paper and its beginning together, as the model is told it
+// reads on.
+func planFrom(blocks []Block, ids []int, max, start int) []*batch {
+	var out []*batch
+	for _, run := range fromPage(blocks, ids, start) {
+		out = append(out, plan(blocks, run, max)...)
 	}
 	return out
 }
@@ -469,7 +512,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 		wg.Wait()
 	}
 
-	pass(plan(l.Blocks, todo, s.BatchChars), s.Concurrency)
+	pass(planFrom(l.Blocks, todo, s.BatchChars, s.StartPage), s.Concurrency)
 	// What still failed gets one more, gentler pass: small requests, one at
 	// a time, after a pause.
 	if left := missing(); len(left) > 0 && fatal == nil && ctx.Err() == nil {
@@ -478,7 +521,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 		case <-time.After(rescuePause):
 		case <-ctx.Done():
 		}
-		pass(plan(l.Blocks, left, max(s.BatchChars/3, 1500)), 1)
+		pass(planFrom(l.Blocks, left, max(s.BatchChars/3, 1500), s.StartPage), 1)
 	}
 	res.Failed = missing()
 	if len(res.Failed) > 0 {
