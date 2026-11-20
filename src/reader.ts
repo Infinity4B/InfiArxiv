@@ -17,6 +17,7 @@ import { preparingShare, preparingText, type Preparing } from "./loading";
 import { ViewStatus, type StatusAction } from "./viewstatus";
 import { memory, startMode, startPlace, type Mode } from "./viewmemory";
 import { jumpTop, nextUntranslated, untranslatedTitle } from "./untranslated";
+import { translating } from "./waiting";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -454,6 +455,7 @@ export class Reader {
     // show once it is done.
     this.ovLeft.setMarks(!!tr && !tr.partial);
     this.ovRight.setMarks(!!tr && !tr.partial);
+    this.showWaiting();
     this.ovLeft.setHover(this.mode === "hover");
     this.ovLeft.setVisible(!!tr && (this.mode === "translated" || this.mode === "hover"));
     this.ovRight.setVisible(!!tr && this.mode === "split");
@@ -651,10 +653,22 @@ export class Reader {
   /** tasksChanged draws the toolbar again when the paper's task starts or
    * ends; its progress only updates the pill. */
   private tasksChanged() {
+    this.showWaiting();
     const task = this.activeTask();
     if (task && task.id === this.pill?.id) return this.pill.update(task);
     if (!task && !this.pill) return;
     this.renderToolbar();
+  }
+
+  /** showWaiting shows placeholders on the paragraphs still to be
+   * translated while the translation shown is being made, and takes them
+   * away once its task ends (waiting.ts). */
+  private showWaiting() {
+    const p = this.paper;
+    const on = !!p && !!this.doc && translating(p.id, this.translation(), tasks.value);
+    const refs = on ? !!settings.value?.translation.references : null;
+    this.ovLeft.setWaiting(refs);
+    this.ovRight.setWaiting(refs);
   }
 
   /** taskPill shows a task's progress, with a button to cancel it. */
@@ -952,13 +966,16 @@ export class Reader {
     try {
       if (!(await this.ensureLayout(p))) return;
       if (session === this.session) this.setPreparing({ stage: "queue", done: 0, total: 0 });
+      // From the page the reader shows, then on round to the beginning:
+      // what the user reads is translated first.
+      const page = session === this.session && this.left.document ? this.left.page : 0;
       // Only what the translation lacks, even with its task no longer
       // listed (TranslatorService.resume).
       if (resume) {
-        await run(() => TranslatorService.resume(p.id));
+        await run(() => TranslatorService.resume(p.id, page));
         return;
       }
-      const t = await run(() => TranslatorService.start(p.id));
+      const t = await run(() => TranslatorService.start(p.id, page));
       if (t) toast("已加入翻译队列");
     } finally {
       if (session === this.session) this.setPreparing(null);

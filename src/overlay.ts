@@ -14,6 +14,7 @@ import { placePopover } from "./magnify";
 import { pageText } from "./pagetext";
 import { TranslatorService, events, type Block, type Page, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
+import { pulseDelay, waitable } from "./waiting";
 
 /** extractLayout finds the paragraphs of a loaded PDF, telling as each
  * page is read. */
@@ -198,6 +199,11 @@ export class Overlay {
   /** The block a jump went to, whose mark flashes once it is drawn, until
    * the time given. */
   private flashing: { id: number; until: number } | null = null;
+  /** While a translation runs (setWaiting), whether it translates the
+   * references, else null; and the placeholder of each block still waiting
+   * for its translation, in the layer of its page (.tr-wait). */
+  private waitRefs: boolean | null = null;
+  private waits = new Map<number, HTMLElement>();
 
   constructor(
     private pageDiv: (page: number) => HTMLElement | null,
@@ -259,6 +265,7 @@ export class Overlay {
     this.layers.clear();
     this.els.clear();
     this.marks.clear();
+    this.waits.clear();
     this.flashing = null;
     this.pending.clear();
     this.backdrops.clear();
@@ -293,6 +300,45 @@ export class Overlay {
       const layer = b && this.layers.get(b.page);
       if (layer) this.renderMark(layer, b);
     }
+  }
+
+  /** setWaiting shows a placeholder on each block the running translation
+   * has yet to translate, given whether it translates the references, or
+   * takes them all away, given null, when it ends. Each goes as its block's
+   * translation arrives (render). Only the pages drawn have them; the rest
+   * get theirs as they are drawn (attach). */
+  setWaiting(references: boolean | null) {
+    if (this.waitRefs === references) return;
+    this.waitRefs = references;
+    if (references === null) {
+      for (const w of this.waits.values()) w.remove();
+      this.waits.clear();
+      return;
+    }
+    const doc = this.doc;
+    if (!doc) return;
+    for (const [page, layer] of this.layers) for (const b of doc.byPage.get(page) ?? []) this.renderWait(layer, b);
+  }
+
+  /** renderWait gives a block still waiting for its translation its
+   * placeholder, or takes it away: a faint pulse over the original, which
+   * neither hides it nor takes pointer events, light on a dark page. */
+  private renderWait(layer: HTMLElement, b: Block) {
+    const doc = this.doc!;
+    let w = this.waits.get(b.id);
+    if (this.waitRefs === null || doc.items.has(b.id) || !waitable(b, this.waitRefs)) {
+      if (w) (w.remove(), this.waits.delete(b.id));
+      return;
+    }
+    if (!w) {
+      w = document.createElement("div");
+      w.className = "tr-wait";
+      const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
+      Object.assign(w.style, { left: px(b.x), top: px(b.y), width: px(b.w), height: px(b.h), animationDelay: pulseDelay(performance.now()) });
+      w.classList.toggle("on-dark", !!this.backdrops.get(b.id)?.dark);
+      this.waits.set(b.id, w);
+    }
+    if (w.parentElement !== layer) layer.appendChild(w);
   }
 
   /** flash draws the eye to a block's mark, after a jump to it: at once if
@@ -402,6 +448,7 @@ export class Overlay {
       const el = this.els.get(b.id);
       if (el) paintBackdrop(el, now);
       this.marks.get(b.id)?.classList.toggle("on-dark", !!now?.dark);
+      this.waits.get(b.id)?.classList.toggle("on-dark", !!now?.dark);
     }
   }
 
@@ -450,6 +497,7 @@ export class Overlay {
     const doc = this.doc!;
     const text = doc.items.get(b.id);
     this.renderMark(layer, b);
+    this.renderWait(layer, b);
     let el = this.els.get(b.id);
     if (!text) {
       el?.remove();
