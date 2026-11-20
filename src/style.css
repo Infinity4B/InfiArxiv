@@ -302,7 +302,14 @@ button.badge:hover { background: var(--accent-soft) !important; text-decoration:
 .task-pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .task-pill .icon-btn { width: 24px; height: 24px; color: inherit; }
 .task-pill-usage { flex: none; font-size: 11.5px; opacity: 0.75; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.review-note { white-space: nowrap; cursor: default; }
+/* The notice of paragraphs left untranslated: quiet, as a note is, but a
+   button, which jumps to the next one (#68). */
+button.review-note {
+  white-space: nowrap; gap: 4px; padding: 0 6px; border-color: transparent; background: transparent;
+  color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+button.review-note:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
+.review-icon { color: var(--warn); }
 .making-pdf { white-space: nowrap; cursor: default; }
 .reader-notice {
   flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 8px 6px 16px;
@@ -700,6 +707,34 @@ button.badge:hover { background: var(--accent-soft) !important; text-decoration:
 .tr-mag:focus-visible, .tr-mag[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
 .tr-mag:hover { background: color-mix(in srgb, var(--tr-fg, #161616) 14%, var(--tr-bg, #fff)); }
 .tr-mag:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* A paragraph the translation left in the original (#68): a dashed frame
+   just outside the original's box, which neither covers it nor takes the
+   pointer from it, and a small badge in the margin to its left whose
+   tooltip tells why. Both are in the warning colour, the side of --warn
+   that reads on the page under them (.on-dark, as sampled for the
+   translations), whatever the app's own theme: a PDF page is white in
+   both. Quiet enough to read past. */
+.tr-failed {
+  --tr-warn: #b45309;
+  position: absolute; box-sizing: border-box; pointer-events: none; border-radius: 2px;
+  outline: 1px dashed color-mix(in srgb, var(--tr-warn) 65%, transparent); outline-offset: 2px;
+}
+.tr-failed.on-dark { --tr-warn: #fbbf24; }
+.tr-failed-badge {
+  position: absolute; top: 0; right: calc(100% + 5px); box-sizing: border-box;
+  width: 14px; height: 14px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font: 700 10px/1 -apple-system, system-ui, sans-serif; color: var(--tr-warn);
+  background: color-mix(in srgb, var(--tr-warn) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tr-warn) 55%, transparent);
+  pointer-events: auto; cursor: help; -webkit-user-select: none; user-select: none;
+}
+/* After a jump to it from the toolbar, the mark lights up and fades back,
+   tinting the original under it a little, never hiding it. */
+.tr-failed.flash { animation: tr-failed-flash 1.6s ease-out; }
+@keyframes tr-failed-flash {
+  0%, 35% { background: color-mix(in srgb, var(--tr-warn) 16%, transparent); outline-width: 2px; outline-style: solid; }
+}
 /* The whole translation, at the normal size, over the page. */
 .tr-pop {
   position: fixed; z-index: 70; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain;

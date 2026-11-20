@@ -39,6 +39,11 @@ func (s Status) active() bool {
 	return s == StatusQueued || s == StatusPreparing || s == StatusRunning
 }
 
+// retryable reports whether a task in s can be queued again (Retry).
+func (s Status) retryable() bool {
+	return s == StatusFailed || s == StatusCancelled || s == StatusInterrupted || s == StatusReview
+}
+
 // Task is one translation of one paper.
 type Task struct {
 	ID      string `json:"id"`
@@ -173,7 +178,39 @@ func newID() string {
 }
 
 // Add queues a translation of a paper with the current settings.
-func (q *Queue) Add(paperID string) (Task, error) {
+func (q *Queue) Add(paperID string) (Task, error) { return q.add(paperID, false) }
+
+// Resume translates only what the paper's translation into the current
+// target language lacks: the paragraphs a finished translation left
+// untranslated, or the rest of an interrupted one. The paper's last task
+// of that language is retried if it can be; with no record of it left,
+// a new task keeps what was translated.
+func (q *Queue) Resume(paperID string) (Task, error) {
+	target := q.settings.Get().Translation.TargetLanguage
+	q.mu.Lock()
+	var last *Task
+	for _, t := range q.tasks {
+		if t.PaperID == paperID && t.Target == target {
+			last = t
+		}
+	}
+	if last != nil && last.Status.active() {
+		q.mu.Unlock()
+		return Task{}, errors.New("这篇论文的同语言翻译已在队列中")
+	}
+	if last != nil && last.Status.retryable() {
+		q.requeueLocked(last)
+		cp := *last
+		q.mu.Unlock()
+		q.changed(last, true)
+		q.poke()
+		return cp, nil
+	}
+	q.mu.Unlock()
+	return q.add(paperID, true)
+}
+
+func (q *Queue) add(paperID string, resume bool) (Task, error) {
 	p, err := q.lib.Get(paperID)
 	if err != nil {
 		return Task{}, err
@@ -196,7 +233,7 @@ func (q *Queue) Add(paperID string) (Task, error) {
 		ID: newID(), PaperID: paperID, Title: p.Title,
 		Source: s.SourceLanguage, Target: s.TargetLanguage,
 		Status: StatusQueued, Message: "等待翻译", Percent: -1,
-		CreatedAt: time.Now(),
+		CreatedAt: time.Now(), resume: resume,
 	}
 	q.tasks = append(q.tasks, t)
 	q.mu.Unlock()
@@ -246,16 +283,21 @@ func (q *Queue) Cancel(id string) {
 func (q *Queue) Retry(id string) error {
 	q.mu.Lock()
 	t := q.find(id)
-	if t == nil || !slices.Contains([]Status{StatusFailed, StatusCancelled, StatusInterrupted, StatusReview}, t.Status) {
+	if t == nil || !t.Status.retryable() {
 		q.mu.Unlock()
 		return nil
 	}
-	t.Status, t.Message, t.Percent = StatusQueued, "等待翻译", -1
-	t.resume = true
+	q.requeueLocked(t)
 	q.mu.Unlock()
 	q.changed(t, true)
 	q.poke()
 	return nil
+}
+
+// requeueLocked queues a task again, keeping what it translated.
+func (q *Queue) requeueLocked(t *Task) {
+	t.Status, t.Message, t.Percent = StatusQueued, "等待翻译", -1
+	t.resume = true
 }
 
 // Remove deletes a finished task's record.
