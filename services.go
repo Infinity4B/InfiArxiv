@@ -79,6 +79,10 @@ type Preset struct {
 	Format  llm.Format `json:"format"`
 	BaseURL string     `json:"baseURL"`
 	Hint    string     `json:"hint"`
+	// Model is the model recommended to start with: fast and cheap enough
+	// to translate with, and to ask with until another is chosen. Empty
+	// where it depends on the user, as for local models.
+	Model string `json:"model"`
 }
 
 // Language is a translation target.
@@ -193,20 +197,21 @@ func (SettingsService) TestModel(ctx context.Context, providerID, model string) 
 	return strings.TrimSpace(reply), nil
 }
 
-// Presets lists well-known services to start from.
+// Presets lists well-known services to start from, each with the model
+// recommended for it, which the settings fill in and the user may change.
 func (SettingsService) Presets() []Preset {
 	return []Preset{
-		{"OpenAI", llm.FormatOpenAI, "https://api.openai.com/v1", ""},
-		{"Anthropic", llm.FormatAnthropic, "https://api.anthropic.com", ""},
-		{"DeepSeek", llm.FormatOpenAI, "https://api.deepseek.com/v1", "翻译推荐，性价比高"},
-		{"阿里云百炼", llm.FormatOpenAI, "https://dashscope.aliyuncs.com/compatible-mode/v1", "Qwen 系列"},
-		{"硅基流动", llm.FormatOpenAI, "https://api.siliconflow.cn/v1", ""},
-		{"智谱", llm.FormatOpenAI, "https://open.bigmodel.cn/api/paas/v4", ""},
-		{"Moonshot", llm.FormatOpenAI, "https://api.moonshot.cn/v1", ""},
-		{"火山引擎", llm.FormatOpenAI, "https://ark.cn-beijing.volces.com/api/v3", ""},
-		{"Gemini", llm.FormatOpenAI, "https://generativelanguage.googleapis.com/v1beta/openai", ""},
-		{"OpenRouter", llm.FormatOpenAI, "https://openrouter.ai/api/v1", ""},
-		{"Ollama（本地）", llm.FormatOpenAI, "http://localhost:11434/v1", "本地模型无需 API Key"},
+		{Name: "OpenAI", Format: llm.FormatOpenAI, BaseURL: "https://api.openai.com/v1", Model: "gpt-5.1"},
+		{Name: "Anthropic", Format: llm.FormatAnthropic, BaseURL: "https://api.anthropic.com", Model: "claude-haiku-5-5"},
+		{Name: "DeepSeek", Format: llm.FormatOpenAI, BaseURL: "https://api.deepseek.com/v1", Hint: "翻译推荐，性价比高", Model: "deepseek-v4-flash"},
+		{Name: "阿里云百炼", Format: llm.FormatOpenAI, BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", Hint: "Qwen 系列", Model: "qwen-plus"},
+		{Name: "硅基流动", Format: llm.FormatOpenAI, BaseURL: "https://api.siliconflow.cn/v1", Model: "Pro/deepseek-ai/DeepSeek-V3.2"},
+		{Name: "智谱", Format: llm.FormatOpenAI, BaseURL: "https://open.bigmodel.cn/api/paas/v4", Model: "glm-5.2"},
+		{Name: "Moonshot", Format: llm.FormatOpenAI, BaseURL: "https://api.moonshot.cn/v1", Model: "kimi-k2.6"},
+		{Name: "火山引擎", Format: llm.FormatOpenAI, BaseURL: "https://ark.cn-beijing.volces.com/api/v3", Model: "doubao-seed-2-1-pro-260915"},
+		{Name: "Gemini", Format: llm.FormatOpenAI, BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai", Model: "gemini-2.5-flash"},
+		{Name: "OpenRouter", Format: llm.FormatOpenAI, BaseURL: "https://openrouter.ai/api/v1", Model: "google/gemini-2.5-flash"},
+		{Name: "Ollama（本地）", Format: llm.FormatOpenAI, BaseURL: "http://localhost:11434/v1", Hint: "本地模型无需 API Key"},
 	}
 }
 
