@@ -16,6 +16,7 @@ import { ZOOM_STEP } from "./zoom";
 import { preparingShare, preparingText, type Preparing } from "./loading";
 import { ViewStatus, type StatusAction } from "./viewstatus";
 import { memory, startMode, startPlace, type Mode } from "./viewmemory";
+import { jumpTop, nextUntranslated, untranslatedTitle } from "./untranslated";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -31,6 +32,13 @@ export class Reader {
   private ovRight = new Overlay((n) => this.right.pageDiv(n), this.right.links);
   private doc: TranslationDoc | null = null;
   private docKey = "";
+  /** Stops following the doc's changes, for the toolbar's count of the
+   * paragraphs left untranslated. */
+  private offDoc: (() => void) | null = null;
+  /** The toolbar's count of the paragraphs left untranslated, when it
+   * shows; and the block its notice last jumped to. */
+  private failedCount: HTMLElement | null = null;
+  private lastJump: number | undefined;
   private popover: HTMLElement;
   /** Takes the selection popover off the Esc layers while it shows. */
   private popoverLayer: (() => void) | null = null;
@@ -342,16 +350,65 @@ export class Reader {
         usage ? 8000 : 3200,
       );
     }
+    // A run of the same translation ended (补译 or 继续翻译): which
+    // paragraphs it left untranslated is known now.
+    if (after && before && before.createdAt === after.createdAt && (before.partial !== after.partial || before.review !== after.review)) {
+      void this.doc?.sync().catch(() => {});
+    }
     this.renderToolbar();
     void this.checkLayout(p);
     await this.layout();
   }
 
   private setDoc(doc: TranslationDoc | null) {
+    this.offDoc?.();
+    this.offDoc = null;
     this.doc?.dispose();
     this.doc = doc;
+    this.lastJump = undefined;
     this.ovLeft.setDoc(doc);
     this.ovRight.setDoc(doc);
+    if (doc) this.offDoc = doc.on(() => this.showFailedCount());
+    this.showFailedCount();
+  }
+
+  /** showFailedCount updates the toolbar's count of the paragraphs left
+   * untranslated, in place, as the doc loads or a segment arrives: "3 段未翻译",
+   * folded to "3" (.tb-label); before the doc says how many, "部分段落未翻译". */
+  private showFailedCount() {
+    const el = this.failedCount;
+    if (!el) return;
+    const n = this.doc?.failed.size ?? 0;
+    const key = String(n);
+    if (el.dataset.count === key) return;
+    el.dataset.count = key;
+    el.replaceChildren(...(n ? [String(n), h("span.tb-label", " 段未翻译")] : [h("span.tb-label", "部分段落未翻译")]));
+    if (el.isConnected) this.fitToolbar();
+  }
+
+  /** jumpToUntranslated scrolls to the next paragraph the translation left
+   * in the original (nextUntranslated), going round after the last, and
+   * makes its mark flash. From the original alone, the translation shows
+   * over it, as the marks are drawn on that. */
+  private jumpToUntranslated() {
+    const doc = this.doc;
+    const id = doc ? nextUntranslated(doc.failed, doc.blocks, { page: this.left.page, last: this.lastJump }) : undefined;
+    if (!doc || id === undefined) {
+      toast("这份译文中没有找到未翻译的段落，可以试试“补译”或重新翻译", "info");
+      return;
+    }
+    this.lastJump = id;
+    if (this.mode === "original") this.setMode("translated");
+    const b = doc.blocks[id]!;
+    const page = doc.pages[b.page - 1];
+    // The left view leads; in split view the right one follows it.
+    this.driver = this.left;
+    void this.left.setViewState(
+      { ...this.left.viewState, page: b.page, top: jumpTop(b.y, page?.h ?? 0), x: page?.w ? (b.x + b.w / 2) / page.w : 0.5 },
+      false,
+    );
+    this.ovLeft.flash(id);
+    this.ovRight.flash(id);
   }
 
   /** ensureDoc loads the translation of the open paper. */
@@ -398,6 +455,10 @@ export class Reader {
 
     await this.ensureDoc(tr);
     if (!current()) return;
+    // A translation under way may yet translate what is left: the marks
+    // show once it is done.
+    this.ovLeft.setMarks(!!tr && !tr.partial);
+    this.ovRight.setMarks(!!tr && !tr.partial);
     this.ovLeft.setHover(this.mode === "hover");
     this.ovLeft.setVisible(!!tr && (this.mode === "translated" || this.mode === "hover"));
     this.ovRight.setVisible(!!tr && this.mode === "split");
@@ -651,6 +712,7 @@ export class Reader {
   private renderToolbar() {
     const p = this.paper;
     this.pill = null;
+    this.failedCount = null;
     this.renderNotice();
     if (!this.away) document.title = p ? texPlain(p.title) || APP_TITLE : APP_TITLE;
     if (!p) return clear(this.toolbar);
@@ -693,7 +755,7 @@ export class Reader {
       translateArea = h(
         "div.row-tight.tb-actions",
         usage ? h("span.muted.small.usage-chip.tb-extra", { title: `翻译用量：${usageText(tr.usage)}` }, usage) : null,
-        tr.review ? h("span.muted.small.review-note", { title: tr.message }, "⚠", h("span.tb-label", " 部分段落未翻译")) : null,
+        tr.review ? this.reviewNote(tr) : null,
         tr.review
           ? h("button", { title: `补译：${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "补译"))
           : null,
@@ -704,6 +766,7 @@ export class Reader {
       );
     }
 
+    this.showFailedCount();
     const peekHint = "按住 ⌥ 键可临时查看原文";
     clear(
       this.toolbar,
@@ -725,6 +788,20 @@ export class Reader {
       iconButton("more", "更多", (e) => this.moreMenu(e)),
     );
     this.fitToolbar();
+  }
+
+  /** reviewNote is the toolbar's notice of the paragraphs a translation
+   * left in the original: how many, and a click jumps to the next. Folded
+   * (.fit1), it keeps its count; at the last level (.fit5) it goes, and
+   * the "更多" menu offers the jump. */
+  private reviewNote(tr: Translation): HTMLElement {
+    this.failedCount = h("span.review-count");
+    return h(
+      "button.review-note",
+      { title: untranslatedTitle(tr.message), "aria-label": "跳到下一处未翻译的段落", onclick: () => this.jumpToUntranslated() },
+      h("span.review-icon", { "aria-hidden": "true" }, "⚠"),
+      this.failedCount,
+    );
   }
 
   /** fitToolbar folds the toolbar as little as it can while all of it
@@ -783,6 +860,11 @@ export class Reader {
       items.push(["plus", `放大 (⌘+)`, () => this.zoom(ZOOM_STEP)]);
       items.push(["fit", "适合宽度 (⌘0)", () => this.fit()]);
       items.push(null);
+    }
+    // ... and its notice of untranslated paragraphs.
+    const note = this.failedCount?.parentElement;
+    if (note?.isConnected && getComputedStyle(note).display === "none") {
+      items.push(["alert", "跳到下一处未翻译的段落", () => this.jumpToUntranslated()], null);
     }
     if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
     items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
@@ -875,12 +957,11 @@ export class Reader {
     try {
       if (!(await this.ensureLayout(p))) return;
       if (session === this.session) this.setPreparing({ stage: "queue", done: 0, total: 0 });
+      // Only what the translation lacks, even with its task no longer
+      // listed (TranslatorService.resume).
       if (resume) {
-        const t = tasks.value.find((x) => x.paperId === p.id && ["failed", "cancelled", "interrupted", "review"].includes(x.status));
-        if (t) {
-          await run(() => TranslatorService.retry(t.id));
-          return;
-        }
+        await run(() => TranslatorService.resume(p.id));
+        return;
       }
       const t = await run(() => TranslatorService.start(p.id));
       if (t) toast("已加入翻译队列");

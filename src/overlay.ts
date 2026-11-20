@@ -12,7 +12,7 @@ import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, ty
 import { openLayer } from "./keys";
 import { placePopover } from "./magnify";
 import { pageText } from "./pagetext";
-import { TranslatorService, events, type Block, type Paragraphs as DocData } from "./mygo";
+import { TranslatorService, events, type Block, type Page, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
 
 /** extractLayout finds the paragraphs of a loaded PDF, telling as each
@@ -34,16 +34,23 @@ type Listener = (ids: number[]) => void;
  * language, kept up to date as segments arrive. */
 export class TranslationDoc {
   readonly blocks: Block[];
+  /** The size of each page, in page units; pages[0] is page 1. */
+  readonly pages: Page[];
   readonly byPage = new Map<number, Block[]>();
   readonly items = new Map<number, string>();
+  /** The blocks the translation left in the original, after every try
+   * (Paragraphs.failed), less those translated since. */
+  readonly failed = new Set<number>();
   /** The block a paragraph broken across blocks comes from (Block.next reversed). */
   readonly prev = new Map<number, number>();
   private listeners = new Set<Listener>();
   private rooms = new Map<number, Map<number, Room>>();
   private off: () => void;
+  private disposed = false;
 
   private constructor(readonly paperId: string, readonly language: string, data: DocData) {
     this.blocks = data.blocks;
+    this.pages = data.pages;
     for (const b of data.blocks) {
       const list = this.byPage.get(b.page) ?? [];
       list.push(b);
@@ -51,12 +58,39 @@ export class TranslationDoc {
       if (b.next) this.prev.set(b.next, b.id);
     }
     for (const s of data.items) this.items.set(s.id, s.text);
+    for (const id of data.failed ?? []) if (!this.items.has(id)) this.failed.add(id);
     this.off = events.translationSegments.on((e) => {
       if (e.paperId !== this.paperId || e.language !== this.language) return;
-      for (const s of e.items) this.items.set(s.id, s.text);
-      const ids = e.items.map((s) => s.id);
-      for (const l of this.listeners) l(ids);
+      for (const s of e.items) (this.items.set(s.id, s.text), this.failed.delete(s.id));
+      this.emit(e.items.map((s) => s.id));
     });
+  }
+
+  private emit(ids: number[]) {
+    for (const l of this.listeners) l(ids);
+  }
+
+  /** sync reads the translation again, once its run ended: which blocks it
+   * left untranslated is known only then, and a segment the page missed
+   * comes in too. The blocks that changed go to the listeners. */
+  async sync() {
+    const data = await TranslatorService.paragraphs(this.paperId, this.language);
+    if (this.disposed || data.blocks.length !== this.blocks.length) return;
+    this.apply(data);
+  }
+
+  /** apply takes the items and failed blocks of data (see sync). */
+  apply(data: Pick<DocData, "items" | "failed">) {
+    const ids = new Set<number>();
+    for (const s of data.items) {
+      if (this.items.get(s.id) === s.text) continue;
+      this.items.set(s.id, s.text);
+      ids.add(s.id);
+    }
+    const failed = new Set((data.failed ?? []).filter((id) => !this.items.has(id) && this.blocks[id]));
+    for (const id of this.failed) if (!failed.has(id)) (this.failed.delete(id), ids.add(id));
+    for (const id of failed) if (!this.failed.has(id)) (this.failed.add(id), ids.add(id));
+    if (ids.size) this.emit([...ids]);
   }
 
   static async load(paperId: string, language: string): Promise<TranslationDoc> {
@@ -79,6 +113,7 @@ export class TranslationDoc {
   }
 
   dispose() {
+    this.disposed = true;
     this.off();
     this.listeners.clear();
   }
@@ -156,6 +191,13 @@ export class Overlay {
   /** The popover that shows a block's translation whole, and the block. */
   private popId: number | null = null;
   private popOff: (() => void) | null = null;
+  /** Whether the blocks left untranslated are marked (setMarks), and the
+   * mark of each, in the layer of its page (.tr-failed). */
+  private marking = false;
+  private marks = new Map<number, HTMLElement>();
+  /** The block a jump went to, whose mark flashes once it is drawn, until
+   * the time given. */
+  private flashing: { id: number; until: number } | null = null;
 
   constructor(
     private pageDiv: (page: number) => HTMLElement | null,
@@ -216,6 +258,8 @@ export class Overlay {
     for (const l of this.layers.values()) l.remove();
     this.layers.clear();
     this.els.clear();
+    this.marks.clear();
+    this.flashing = null;
     this.pending.clear();
     this.backdrops.clear();
     this.sampled.clear();
@@ -231,6 +275,58 @@ export class Overlay {
     for (const l of this.layers.values()) l.hidden = !v;
     if (v) this.refresh();
     else (this.closeMagnifier(), this.hideNow());
+  }
+
+  /** setMarks shows or hides the marks on the blocks the translation left
+   * in the original: shown once the translation is done, not while one is
+   * under way, which may yet translate them. */
+  setMarks(on: boolean) {
+    if (this.marking === on) return;
+    this.marking = on;
+    if (!on) {
+      for (const m of this.marks.values()) m.remove();
+      this.marks.clear();
+      return;
+    }
+    for (const id of this.doc?.failed ?? []) {
+      const b = this.doc!.blocks[id];
+      const layer = b && this.layers.get(b.page);
+      if (layer) this.renderMark(layer, b);
+    }
+  }
+
+  /** flash draws the eye to a block's mark, after a jump to it: at once if
+   * its page is drawn, else as soon as it is. */
+  flash(id: number) {
+    const m = this.marks.get(id);
+    if (m) return (this.flashing = null, flashMark(m));
+    this.flashing = { id, until: performance.now() + FLASH_WAIT_MS };
+  }
+
+  /** renderMark gives a block left untranslated its mark, or takes it
+   * away: a dashed frame around the original, drawn outside its box so as
+   * not to cover it, which takes no pointer events, and a small badge in
+   * the margin by it, which tells why. Both are in the warning colour of
+   * the page under them, light or dark (see .tr-failed in style.css). */
+  private renderMark(layer: HTMLElement, b: Block) {
+    const doc = this.doc!;
+    let m = this.marks.get(b.id);
+    if (!this.marking || !doc.failed.has(b.id) || doc.items.has(b.id)) {
+      if (m) (m.remove(), this.marks.delete(b.id));
+      return;
+    }
+    if (!m) {
+      m = failedMark();
+      const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
+      Object.assign(m.style, { left: px(b.x), top: px(b.y), width: px(b.w), height: px(b.h) });
+      m.classList.toggle("on-dark", !!this.backdrops.get(b.id)?.dark);
+      this.marks.set(b.id, m);
+    }
+    if (m.parentElement !== layer) layer.appendChild(m);
+    if (this.flashing?.id === b.id) {
+      if (performance.now() < this.flashing.until) flashMark(m);
+      this.flashing = null;
+    }
   }
 
   /** attach puts the page's layer into its div, after pdf.js drew it.
@@ -305,6 +401,7 @@ export class Overlay {
       else this.backdrops.delete(b.id);
       const el = this.els.get(b.id);
       if (el) paintBackdrop(el, now);
+      this.marks.get(b.id)?.classList.toggle("on-dark", !!now?.dark);
     }
   }
 
@@ -352,6 +449,7 @@ export class Overlay {
   private render(layer: HTMLElement, b: Block) {
     const doc = this.doc!;
     const text = doc.items.get(b.id);
+    this.renderMark(layer, b);
     let el = this.els.get(b.id);
     if (!text) {
       el?.remove();
@@ -697,6 +795,40 @@ function magnifierButton(): HTMLButtonElement {
     magTemplate = b;
   }
   return magTemplate.cloneNode(true) as HTMLButtonElement;
+}
+
+/** The tooltip of an untranslated block's badge. */
+const FAILED_TITLE = "未翻译，保留原文。可点工具栏的“补译”只翻译这些段落。";
+/** How long, in ms, a jump waits for its block's page to be drawn to flash
+ * its mark. */
+const FLASH_WAIT_MS = 3000;
+
+/** failedMark makes the mark of an untranslated block, from a template
+ * kept. */
+let markTemplate: HTMLElement | undefined;
+function failedMark(): HTMLElement {
+  if (!markTemplate) {
+    const m = document.createElement("div");
+    m.className = "tr-failed";
+    const badge = document.createElement("span");
+    badge.className = "tr-failed-badge";
+    badge.title = FAILED_TITLE;
+    badge.setAttribute("role", "img");
+    badge.setAttribute("aria-label", FAILED_TITLE);
+    badge.textContent = "!";
+    m.appendChild(badge);
+    markTemplate = m;
+  }
+  return markTemplate.cloneNode(true) as HTMLElement;
+}
+
+/** flashMark plays a mark's flash (.flash) from its start: the class is
+ * taken off and its style read, so that putting it back starts it again. */
+function flashMark(m: HTMLElement) {
+  m.classList.remove("flash");
+  void m.offsetWidth;
+  m.classList.add("flash");
+  m.addEventListener("animationend", () => m.classList.remove("flash"), { once: true });
 }
 
 /** paintBackdrop sets the colours a translation is set on, or lets it have
