@@ -82,3 +82,17 @@ func TestEndpointReturnsTheKey(t *testing.T) {
 		t.Errorf("endpoint = %+v, %v; want the key", ep, err)
 	}
 }
+
+func TestActiveCount(t *testing.T) {
+	q := &Queue{tasks: []*Task{
+		{ID: "a", Status: StatusQueued},
+		{ID: "b", Status: StatusPreparing},
+		{ID: "c", Status: StatusRunning},
+		{ID: "d", Status: StatusCompleted},
+		{ID: "e", Status: StatusInterrupted},
+		{ID: "f", Status: StatusFailed},
+	}}
+	if n := q.ActiveCount(); n != 3 {
+		t.Errorf("ActiveCount = %d, want 3", n)
+	}
+}

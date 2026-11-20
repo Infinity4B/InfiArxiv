@@ -153,6 +153,19 @@ func (q *Queue) Active() bool {
 	return slices.ContainsFunc(q.tasks, func(t *Task) bool { return t.Status.active() })
 }
 
+// ActiveCount is how many tasks are queued or running.
+func (q *Queue) ActiveCount() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := 0
+	for _, t := range q.tasks {
+		if t.Status.active() {
+			n++
+		}
+	}
+	return n
+}
+
 // ActiveFor reports whether a task of a paper is queued or running.
 func (q *Queue) ActiveFor(paperID string) bool {
 	q.mu.Lock()

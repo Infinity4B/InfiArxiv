@@ -341,14 +341,9 @@ export class Reader {
       this.docKey = "";
       if (this.mode === "original") this.mode = "split";
     } else if (after && before?.partial && !after.partial) {
-      // The translated PDF is made and kept with the paper.
+      // The translated PDF is made and kept with the paper. That it is
+      // done is told wherever the user is (main.ts, taskChanged).
       ensureAll(p);
-      const usage = usageText(after.usage);
-      toast(
-        `${after.review ? `翻译完成：${after.message}` : "翻译完成"}${usage ? `\n${usage}` : ""}`,
-        after.review ? "info" : "success",
-        usage ? 8000 : 3200,
-      );
     }
     // A run of the same translation ended (补译 or 继续翻译): which
     // paragraphs it left untranslated is known now.

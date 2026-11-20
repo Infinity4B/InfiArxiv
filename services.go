@@ -1024,7 +1024,11 @@ func (TranslatorService) Remove(id string) error {
 	if err != nil {
 		return err
 	}
-	return q.Remove(id)
+	if err := q.Remove(id); err != nil {
+		return err
+	}
+	notifier.forget(q.List())
+	return nil
 }
 
 // ClearFinished deletes the records of finished tasks.
@@ -1034,7 +1038,25 @@ func (TranslatorService) ClearFinished() error {
 		return err
 	}
 	q.ClearFinished()
+	notifier.forget(q.List())
 	return nil
+}
+
+// RevealLog shows a paper's translation log in Finder, or the folder of
+// the logs when the paper has none.
+func (TranslatorService) RevealLog(paperID string) error {
+	c, err := app.get()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(c.paths.Logs, 0o700); err != nil {
+		return err
+	}
+	if f := logTarget(c.paths.Logs, paperID); f != c.paths.Logs {
+		mygo.Shell.ShowItemInFolder(f)
+		return nil
+	}
+	return mygo.Shell.OpenPath(c.paths.Logs)
 }
 
 // --------------------------------------------------------------- assistant

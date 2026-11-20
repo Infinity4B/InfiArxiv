@@ -90,7 +90,12 @@ func (c *core) init() error {
 	if err != nil {
 		return err
 	}
-	c.queue.OnChange = func(t translate.Task) { _ = TaskChanged.Broadcast(t) }
+	notifier.seed(c.queue.List())
+	q := c.queue
+	c.queue.OnChange = func(t translate.Task) {
+		_ = TaskChanged.Broadcast(t)
+		notifier.changed(t, q.ActiveCount())
+	}
 	c.queue.OnPaper = func(p library.Paper) { _ = PaperChanged.Broadcast(p) }
 	c.queue.OnSegments = func(paperID, language string, segs []engine.Segment) {
 		_ = TranslationSegments.Broadcast(SegmentsInfo{PaperID: paperID, Language: language, Items: segs})
@@ -138,6 +143,9 @@ func menu() *mygo.Menu {
 
 func main() {
 	mygo.App.SetMenu(menu())
+	// A click on the notification of a translation that ended brings the
+	// window forward on its paper, also one left from an earlier run.
+	mygo.App.OnNotificationClick(openNoted)
 	mygo.Bind(&SettingsService{})
 	mygo.Bind(libraryService)
 	mygo.Bind(&ArxivService{})
@@ -174,6 +182,7 @@ func main() {
 			StateKey:        "main",
 			URL:             "/",
 		})
+		notifier.setWindow(win)
 		keepOnApp(win)
 		startDebugServer(win)
 	})
