@@ -59,6 +59,8 @@ func (c *core) init() error {
 	if c.settings, err = store.Open(filepath.Join(data, "settings.json"), newKeyStore(data)); err != nil {
 		return err
 	}
+	// The saved theme, before the window opens, so that it opens in it.
+	mygo.Theme.SetSource(themeSource(c.settings.Get().Appearance.Theme))
 	c.paths = storage.New(data, c.settings.Get().LibraryDir)
 	if !c.paths.LibraryExists() && c.settings.Get().LibraryDir != "" {
 		// A library on a disk that is not connected: never make an empty

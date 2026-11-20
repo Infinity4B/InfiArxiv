@@ -143,6 +143,32 @@ func (SettingsService) SaveAsk(a store.AskSettings) error {
 	return c.settings.SaveAsk(a)
 }
 
+// SaveAppearance saves the theme and the font of translations, and puts
+// the theme in force: the window, its page, and the native menus and
+// dialogs follow it.
+func (SettingsService) SaveAppearance(a store.AppearanceSettings) error {
+	c, err := app.get()
+	if err != nil {
+		return err
+	}
+	if err := c.settings.SaveAppearance(a); err != nil {
+		return err
+	}
+	mygo.Theme.SetSource(themeSource(a.Theme))
+	return nil
+}
+
+// themeSource is the appearance of a store theme.
+func themeSource(theme string) mygo.ThemeSource {
+	switch theme {
+	case store.ThemeLight:
+		return mygo.ThemeLight
+	case store.ThemeDark:
+		return mygo.ThemeDark
+	}
+	return mygo.ThemeSystem
+}
+
 // SaveAskModel makes a provider's model the default of new question
 // threads; the assistant panel saves the model the user picks here.
 func (SettingsService) SaveAskModel(providerID, model string) error {
@@ -850,24 +876,46 @@ type ExportFonts struct {
 	Symbols string `json:"symbols"`
 }
 
-// PrepareFonts readies the fonts the page embeds into translated PDFs.
-func (TranslatorService) PrepareFonts() (ExportFonts, error) {
+// PrepareFonts readies the fonts the page embeds into translated PDFs set
+// in font, one of store.TranslationFonts.
+func (TranslatorService) PrepareFonts(font string) (ExportFonts, error) {
 	c, err := app.get()
 	if err != nil {
 		return ExportFonts{}, err
 	}
-	r, b, err := fonts.Prepare(c.fontsDir)
+	if !slices.Contains(store.TranslationFonts, font) {
+		return ExportFonts{}, errors.New("译文字体无效")
+	}
+	r, b, err := fonts.Prepare(c.fontsDir, exportFamily(font))
 	if err != nil {
 		return ExportFonts{}, err
 	}
 	return ExportFonts{Regular: r, Bold: b, Symbols: fonts.PrepareSymbols(c.fontsDir)}, nil
 }
 
+// exportFamily is the fonts package's family of a store font.
+func exportFamily(font string) string {
+	if font == store.FontHeiti {
+		return fonts.Heiti
+	}
+	return fonts.Songti
+}
+
 // SaveExport stores in the paper's folder the PDFs the page made of the
-// translation into language created at createdAt: the translated PDF and,
-// when not empty, the bilingual one. A bilingual PDF made earlier of the
-// same translation is kept when none is given.
-func (TranslatorService) SaveExport(paperID, language, createdAt string, translated, bilingual []byte) (library.Paper, error) {
+// translation into language created at createdAt, set in font: the
+// translated PDF and, when not empty, the bilingual one. A bilingual PDF
+// made earlier of the same translation is kept when none is given, if it
+// is in the same font.
+// keptFont is the font of PDFs recorded with font: those made before the
+// font could be chosen are in Songti.
+func keptFont(font string) string {
+	if font == "" {
+		return store.FontSongti
+	}
+	return font
+}
+
+func (TranslatorService) SaveExport(paperID, language, createdAt, font string, translated, bilingual []byte) (library.Paper, error) {
 	c, err := app.get()
 	if err != nil {
 		return library.Paper{}, err
@@ -887,7 +935,15 @@ func (TranslatorService) SaveExport(paperID, language, createdAt string, transla
 	if len(translated) < 5 || string(translated[:5]) != "%PDF-" || len(bilingual) > 0 && string(bilingual[:min(5, len(bilingual))]) != "%PDF-" {
 		return library.Paper{}, errors.New("生成的 PDF 无效")
 	}
+	if !slices.Contains(store.TranslationFonts, font) {
+		return library.Paper{}, errors.New("译文字体无效")
+	}
 	file, both := "translated."+language+".pdf", tr.Bilingual
+	if keptFont(tr.PDFFont) != font {
+		// The bilingual PDF made earlier is in another font: the record
+		// keeps one font for both.
+		both = ""
+	}
 	var written []string
 	err = c.lib.Files(paperID, func(dir string) error {
 		write := func(name string, data []byte) error {
@@ -915,7 +971,7 @@ func (TranslatorService) SaveExport(paperID, language, createdAt string, transla
 	if err != nil {
 		return library.Paper{}, err
 	}
-	paper, err := c.lib.SetPDFs(paperID, language, tr.CreatedAt, file, both)
+	paper, err := c.lib.SetPDFs(paperID, language, tr.CreatedAt, file, both, font)
 	if errors.Is(err, library.ErrStale) {
 		// The translation was redone meanwhile: these PDFs are of the old
 		// one, and the page makes new ones when the new one is done.

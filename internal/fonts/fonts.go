@@ -25,22 +25,40 @@ type Pair struct {
 	Regular, Bold Face
 }
 
-// candidates are the fonts tried in order. Songti suits papers, which are
-// set in serif type; STHeiti and Arial Unicode are fallbacks. All have
-// TrueType outlines, which subset reliably.
+// The families translations may be set in: Songti, a serif face that
+// suits papers, and STHeiti, a sans-serif one.
+const (
+	Songti = "songti"
+	Heiti  = "heiti"
+)
+
+// candidates are the fonts tried, Songti and STHeiti first in the order
+// the family asks for (order), and Arial Unicode as the last fallback. All
+// have TrueType outlines, which subset reliably.
 var candidates = []Pair{
 	{Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"}, Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"}},
 	{Face{"/System/Library/Fonts/STHeiti Light.ttc", ""}, Face{"/System/Library/Fonts/STHeiti Medium.ttc", ""}},
 	{Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}, Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}},
 }
 
-// Prepare writes the regular and bold faces into dir, unless there
-// already, and returns their file names in dir.
-func Prepare(dir string) (regular, bold string, err error) {
+// order is the indexes of candidates in the order tried for family:
+// Songti first, unless STHeiti is asked for. An unknown family is Songti.
+func order(family string) []int {
+	if family == Heiti {
+		return []int{1, 0, 2}
+	}
+	return []int{0, 1, 2}
+}
+
+// Prepare writes the regular and bold faces of family (Songti or Heiti)
+// into dir, unless there already, and returns their file names in dir.
+// Where the system lacks the family's fonts, another is used.
+func Prepare(dir, family string) (regular, bold string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
-	for i, c := range candidates {
+	for _, i := range order(family) {
+		c := candidates[i]
 		if _, err := os.Stat(c.Regular.File); err != nil {
 			continue
 		}

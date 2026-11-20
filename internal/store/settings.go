@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -73,7 +74,35 @@ type Settings struct {
 	LibraryDir string `json:"libraryDir,omitempty"`
 	// Sync configures syncing the library folder.
 	Sync SyncSettings `json:"sync"`
+	// Appearance is the app's theme and the font of translations.
+	Appearance AppearanceSettings `json:"appearance"`
 }
+
+// AppearanceSettings choose how the app looks.
+type AppearanceSettings struct {
+	// Theme is one of Themes: follow the system, or always light or dark.
+	Theme string `json:"theme"`
+	// TranslationFont is one of TranslationFonts, the face translations
+	// are set in, both in the reader and in exported PDFs.
+	TranslationFont string `json:"translationFont"`
+}
+
+// The themes, and the fonts translations may be set in.
+const (
+	ThemeSystem = "system"
+	ThemeLight  = "light"
+	ThemeDark   = "dark"
+
+	FontSongti = "songti"
+	FontHeiti  = "heiti"
+)
+
+var (
+	// Themes are the values of AppearanceSettings.Theme.
+	Themes = []string{ThemeSystem, ThemeLight, ThemeDark}
+	// TranslationFonts are the values of AppearanceSettings.TranslationFont.
+	TranslationFonts = []string{FontSongti, FontHeiti}
+)
 
 // PriceKey is the key of a provider's model in Settings.Prices. Provider
 // IDs are hex, so the first slash ends one; model names may hold more.
@@ -111,6 +140,9 @@ func defaults() Settings {
 		// with explanations; the budget leaves room for it.
 		Ask:  AskSettings{ThinkingMode: "service-default", MaxTokens: 8192, ContextChars: 60000},
 		Sync: SyncSettings{Folder: DefaultSyncFolder, OnStart: true, OnQuit: true, Interval: 30},
+		// Songti, which suits papers, as exported PDFs were set in before
+		// the font could be chosen.
+		Appearance: AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti},
 	}
 }
 
@@ -167,6 +199,12 @@ func (s *Store) normalize() {
 		st.Ask.ContextChars = d.Ask.ContextChars
 	}
 	normalizeSync(&st.Sync)
+	if !slices.Contains(Themes, st.Appearance.Theme) {
+		st.Appearance.Theme = d.Appearance.Theme
+	}
+	if !slices.Contains(TranslationFonts, st.Appearance.TranslationFont) {
+		st.Appearance.TranslationFont = d.Appearance.TranslationFont
+	}
 }
 
 func keyName(providerID string) string { return "provider-key:" + providerID }
@@ -316,6 +354,25 @@ func (s *Store) SaveLibraryDir(dir string) error {
 	s.settings.LibraryDir = dir
 	if err := s.save(); err != nil {
 		s.settings.LibraryDir = prev
+		return err
+	}
+	return nil
+}
+
+// SaveAppearance replaces the appearance settings.
+func (s *Store) SaveAppearance(a AppearanceSettings) error {
+	if !slices.Contains(Themes, a.Theme) {
+		return errors.New("主题无效")
+	}
+	if !slices.Contains(TranslationFonts, a.TranslationFont) {
+		return errors.New("译文字体无效")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev := s.settings.Appearance
+	s.settings.Appearance = a
+	if err := s.save(); err != nil {
+		s.settings.Appearance = prev
 		return err
 	}
 	return nil

@@ -3,6 +3,7 @@ package fonts
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -29,7 +30,7 @@ func TestExtractSongti(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	r, b, err := Prepare(dir)
+	r, b, err := Prepare(dir, Songti)
 	if err != nil || r == "" || b == "" {
 		t.Fatalf("prepare: %v %q %q", err, r, b)
 	}
@@ -65,5 +66,60 @@ func TestPrepareSymbols(t *testing.T) {
 	}
 	if again := PrepareSymbols(dir); again != name {
 		t.Fatalf("prepared again %q", again)
+	}
+}
+
+func TestOrderTriesEveryCandidateOnce(t *testing.T) {
+	for _, family := range []string{Songti, Heiti, ""} {
+		seen := map[int]bool{}
+		for _, i := range order(family) {
+			if i < 0 || i >= len(candidates) || seen[i] {
+				t.Fatalf("%q: order %v", family, order(family))
+			}
+			seen[i] = true
+		}
+		if len(seen) != len(candidates) {
+			t.Fatalf("%q: order %v misses candidates", family, order(family))
+		}
+	}
+	if !strings.Contains(candidates[order(Songti)[0]].Regular.File, "Songti") {
+		t.Fatal("Songti does not come first for Songti")
+	}
+	if !strings.Contains(candidates[order(Heiti)[0]].Regular.File, "STHeiti") {
+		t.Fatal("STHeiti does not come first for Heiti")
+	}
+	if order("")[0] != order(Songti)[0] {
+		t.Fatal("an unknown family is not Songti")
+	}
+}
+
+func TestPrepareHeiti(t *testing.T) {
+	if _, err := os.Stat(candidates[1].Regular.File); err != nil {
+		t.Skip("no STHeiti on this system")
+	}
+	dir := t.TempDir()
+	r, b, err := Prepare(dir, Heiti)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r != "font1-regular.ttf" || b != "font1-bold.ttf" {
+		t.Fatalf("prepared %q %q", r, b)
+	}
+	for _, name := range []string{r, b} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ps := postScriptName(data, 0); !strings.HasPrefix(ps, "STHeiti") {
+			t.Fatalf("%s is %q", name, ps)
+		}
+	}
+	// Songti's files are apart from STHeiti's: switching back and forth
+	// never mixes them up.
+	if _, err := os.Stat(candidates[0].Regular.File); err == nil {
+		rs, _, err := Prepare(dir, Songti)
+		if err != nil || rs == r {
+			t.Fatalf("songti: %v %q", err, rs)
+		}
 	}
 }

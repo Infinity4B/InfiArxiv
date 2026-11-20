@@ -105,3 +105,73 @@ func TestSyncPasswordStaysOutOfTheSettingsFile(t *testing.T) {
 		t.Error("ftp URL accepted")
 	}
 }
+
+func TestAppearanceDefaultsForAnOlderSettingsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	// Written before the appearance could be set.
+	old := `{"providers":[],"translation":{"targetLanguage":"en"},"ask":{},"sync":{}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := s.Get()
+	if want := (AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti}); got.Appearance != want {
+		t.Fatalf("appearance %+v, want %+v", got.Appearance, want)
+	}
+	if got.Translation.TargetLanguage != "en" {
+		t.Fatalf("translation settings lost: %+v", got.Translation)
+	}
+}
+
+func TestAppearancePersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AppearanceSettings{Theme: ThemeDark, TranslationFont: FontHeiti}
+	if err := s.SaveAppearance(want); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Get().Appearance; got != want {
+		t.Fatalf("reopened with %+v, want %+v", got, want)
+	}
+}
+
+func TestAppearanceRejectsUnknownValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	s, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []AppearanceSettings{
+		{Theme: "sepia", TranslationFont: FontSongti},
+		{Theme: ThemeLight, TranslationFont: "kaiti"},
+		{},
+	} {
+		if err := s.SaveAppearance(a); err == nil {
+			t.Fatalf("saved %+v", a)
+		}
+	}
+	if got := s.Get().Appearance; got.Theme != ThemeSystem || got.TranslationFont != FontSongti {
+		t.Fatalf("appearance changed to %+v", got)
+	}
+	// A file edited by hand to an unknown value falls back to the default.
+	if err := os.WriteFile(path, []byte(`{"appearance":{"theme":"sepia","translationFont":"heiti"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Get().Appearance; got.Theme != ThemeSystem || got.TranslationFont != FontHeiti {
+		t.Fatalf("reopened with %+v", got)
+	}
+}
