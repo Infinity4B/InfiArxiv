@@ -1008,6 +1008,16 @@ func (TranslatorService) Retry(id string) error {
 	return q.Retry(id)
 }
 
+// Resume translates only the paragraphs a paper's translation lacks, as
+// 补译 and 继续翻译 do, whether or not the task that made it is still listed.
+func (TranslatorService) Resume(paperID string) (translate.Task, error) {
+	q, err := queue()
+	if err != nil {
+		return translate.Task{}, err
+	}
+	return q.Resume(paperID)
+}
+
 // Remove deletes a finished task's record.
 func (TranslatorService) Remove(id string) error {
 	q, err := queue()

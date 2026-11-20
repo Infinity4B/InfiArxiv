@@ -619,6 +619,13 @@ export const TranslatorService = {
   remove(id: string): Promise<void> {
     return call("TranslatorService.Remove", id);
   },
+  /**
+   * Resume translates only the paragraphs a paper's translation lacks, as
+   * 补译 and 继续翻译 do, whether or not the task that made it is still listed.
+   */
+  resume(paperID: string): Promise<Task> {
+    return call("TranslatorService.Resume", paperID);
+  },
   /** Retry queues a failed or cancelled task again. */
   retry(id: string): Promise<void> {
     return call("TranslatorService.Retry", id);
