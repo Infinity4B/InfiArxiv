@@ -732,7 +732,11 @@ function appearancePane(pane: HTMLElement): PaneForm {
         await SettingsService.saveAppearance(next);
         return true;
       });
-      if (ok) await run(reload);
+      if (ok) {
+        await run(reload);
+        return;
+      }
+      // Only on failure: a choice made meanwhile is for the next save.
       const now = settings.value!.appearance;
       pick(themes, themeOf(now));
       pick(fonts, fontOf(now));
