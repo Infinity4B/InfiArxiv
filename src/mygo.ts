@@ -177,6 +177,12 @@ export interface Preset {
   format: Format;
   baseURL: string;
   hint: string;
+  /**
+   * Model is the model recommended to start with: fast and cheap enough
+   * to translate with, and to ask with until another is chosen. Empty
+   * where it depends on the user, as for local models.
+   */
+  model: string;
 }
 
 export interface Price {
@@ -381,7 +387,10 @@ export const SettingsService = {
   listModels(providerID: string): Promise<string[]> {
     return call("SettingsService.ListModels", providerID);
   },
-  /** Presets lists well-known services to start from. */
+  /**
+   * Presets lists well-known services to start from, each with the model
+   * recommended for it, which the settings fill in and the user may change.
+   */
   presets(): Promise<Preset[]> {
     return call("SettingsService.Presets");
   },

@@ -1,7 +1,9 @@
 // The settings dialog: model services, translation, questions, where the
 // library folder is, and syncing it.
 import { ensureAll } from "./autopdf";
+import { autoFill, fillUses, presetFor, testModelFor, unset, usable } from "./firstsetup";
 import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate";
+import { openModelMenu, type ModelChoice } from "./modelpick";
 import {
   LibraryService,
   SettingsService,
@@ -32,6 +34,99 @@ async function reload() {
 
 function field(label: string, control: Node, hint?: string) {
   return h("label.field", h("span.field-label", label), control, hint ? h("span.field-hint", hint) : null);
+}
+
+let fieldIds = 0;
+
+/** secretField is a field for a key or password, hidden as typed, with a
+ * button that shows it, to check what was pasted. The button sits beside
+ * the input, outside its label, so it is no part of the input's name. */
+function secretField(label: string, input: HTMLInputElement, what: string, hint?: string) {
+  input.id ||= `secret-${++fieldIds}`;
+  input.spellcheck = false;
+  input.setAttribute("autocapitalize", "off");
+  const toggle: HTMLButtonElement = h(
+    "button.icon-btn.secret-toggle",
+    {
+      type: "button",
+      title: `显示${what}`,
+      "aria-label": `显示${what}`,
+      "aria-pressed": "false",
+      "aria-controls": input.id,
+      onclick: () => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        toggle.setAttribute("aria-pressed", String(show));
+        toggle.title = show ? `隐藏${what}` : `显示${what}`;
+        clear(toggle, icon(show ? "eyeOff" : "eye", 15));
+      },
+    },
+    icon("eye", 15),
+  );
+  return h("div.field", h("label.field-label", { for: input.id }, label), h("div.secret", input, toggle), hint ? h("span.field-hint", hint) : null);
+}
+
+/**
+ * modelPicker is a button showing a model, with its service, that opens the
+ * assistant panel's model menu: search, the models of each service, each
+ * service's full list on request, and any name typed. only keeps to one
+ * service; extra adds models to offer; onChange runs after each pick, and
+ * the button sends a change event for the pane's unsaved mark.
+ */
+function modelPicker(
+  initial: ModelChoice,
+  opts: { label: string; empty: string; only?: string; extra?: () => ModelChoice[]; onChange?: (c: ModelChoice) => void },
+) {
+  let cur: ModelChoice = { providerId: initial.providerId, model: initial.model.trim() };
+  let closeMenu: (() => void) | null = null;
+  const button: HTMLButtonElement = h("button.model-field", { type: "button", "aria-haspopup": "true", "aria-expanded": "false", onclick: () => toggle() });
+  const render = () => {
+    const prov = cur.model ? settings.value!.providers.find((p) => p.id === cur.providerId) : undefined;
+    const via = prov && !opts.only ? `${prov.name} · ` : "";
+    const shown = prov ? via + cur.model : "";
+    clear(
+      button,
+      prov ? h("span.model-field-name", via ? h("span.model-pick-prov", via) : null, cur.model) : h("span.model-field-name.muted", opts.empty),
+      icon("chevronDown", 14),
+    );
+    button.title = shown;
+    button.setAttribute("aria-label", `${opts.label}：${shown || opts.empty}`);
+  };
+  const open = () => {
+    if (closeMenu) return;
+    const close = openModelMenu(
+      button,
+      usable(settings.value!, cur.providerId, cur.model) ? cur : null,
+      opts.extra?.() ?? [],
+      (c) => {
+        cur = c;
+        render();
+        opts.onChange?.(c);
+        button.dispatchEvent(new Event("change", { bubbles: true }));
+        button.focus();
+      },
+      {
+        only: opts.only,
+        foot: false,
+        onClose: () => {
+          closeMenu = null;
+          button.setAttribute("aria-expanded", "false");
+        },
+      },
+    );
+    if (!close) return;
+    closeMenu = close;
+    button.setAttribute("aria-expanded", "true");
+  };
+  const toggle = () => (closeMenu ? closeMenu() : open());
+  render();
+  return { button, open, value: (): ModelChoice => cur };
+}
+
+/** pickerField is a field for a modelPicker: a div, not field()'s label,
+ * so a click on its text doesn't open the menu. */
+function pickerField(label: string, picker: { button: HTMLElement }, hint?: string) {
+  return h("div.field", h("span.field-label", label), picker.button, hint ? h("span.field-hint", hint) : null);
 }
 
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -236,10 +331,67 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
       h("option", { value: "" }, "从预设填充…"),
       presets.map((pr, i) => h("option", { value: String(i) }, `${pr.name}${pr.hint ? ` — ${pr.hint}` : ""}`)),
     );
-    const testModel = h("input", { placeholder: "测试用模型名，如 deepseek-chat" });
-    const testOut = h("div.test-out");
-    const models = h("datalist#provider-models");
-    testModel.setAttribute("list", "provider-models");
+    const testOut = h("div.test-out", { "aria-live": "polite" });
+    const testHint = h("span.field-hint");
+    /** The test starts with the translation model, or the preset's. */
+    const testPick = p
+      ? modelPicker(
+          { providerId: p.id, model: testModelFor(settings.value!, p, presets) },
+          {
+            label: "测试用模型",
+            empty: "选择测试用的模型…",
+            only: p.id,
+            extra: () => {
+              const m = presetFor(presets, p)?.model;
+              return m ? [{ providerId: p.id, model: m }] : [];
+            },
+          },
+        )
+      : null;
+    /** A test that passes sets up what has no model yet. */
+    const showTestHint = () => {
+      const uses = fillUses(unset(settings.value!));
+      testHint.textContent = uses
+        ? `测试通过后，这个模型会直接用于${uses}，之后可以在对应的设置页中更换。`
+        : "默认使用翻译所用的模型，也可以换一个。";
+    };
+    showTestHint();
+    const test = async () => {
+      if (!p || !testPick) return;
+      const c = testPick.value();
+      if (!c.model) {
+        toast("请先选择测试用的模型");
+        testPick.open();
+        return;
+      }
+      clear(testOut, h("span.spinner"), " 测试中…");
+      let reply: string;
+      try {
+        reply = await SettingsService.testModel(p.id, c.model);
+      } catch (err) {
+        clear(testOut, h("span.error", errorMessage(err)));
+        return;
+      }
+      clear(testOut, h("span.ok", icon("check", 14), ` 连接成功，模型回复：${reply.slice(0, 80)}`));
+      await adopt(c);
+    };
+    /** adopt puts a model that passed its test to use where none is set. */
+    const adopt = async (c: ModelChoice) => {
+      const cur = settings.value!;
+      const fill = autoFill(cur, c);
+      const uses = fillUses(fill);
+      if (!uses) return;
+      const done = await run(async () => {
+        if (fill.translation) await SettingsService.saveTranslation({ ...cur.translation, providerId: c.providerId, model: c.model });
+        if (fill.ask) await SettingsService.saveAskModel(c.providerId, c.model);
+        return true;
+      });
+      await reload();
+      showTestHint();
+      if (!done) return;
+      testOut.append(h("span.ok", `已用于${uses}。`));
+      toast(`已用于${uses}：${c.model}`, "success", 6000);
+    };
     // The preset and the test fields aren't saved.
     const read = () => readControls({ name, format, base, key });
     tracker = new Tracker(read);
@@ -258,6 +410,8 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
       toast("已保存", "success");
       renderList();
       renderForm();
+      // A new service is tested next: the one click left before using it.
+      if (!p) form.querySelector<HTMLElement>(".test-run")?.focus();
       return true;
     };
     saveForm = save;
@@ -289,7 +443,7 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
       field("名称", name),
       field("API 格式", format, "OpenAI 格式适用于大多数服务（DeepSeek、Qwen、Kimi、Gemini、OpenRouter、Ollama…）。"),
       h("label.field", h("span.field-label", "Base URL"), base, baseHint),
-      field("API Key", key, "保存在系统钥匙串中，不会写入设置文件。"),
+      secretField("API Key", key, " API Key", "保存在系统钥匙串中，不会写入设置文件。"),
       h(
         "div.actions",
         p ? h("button.danger", { onclick: () => void remove(p) }, "删除") : null,
@@ -298,30 +452,12 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
         unsavedNote(),
         h("button.primary", { onclick: () => void save() }, "保存"),
       ),
-      p
+      p && testPick
         ? h(
             "div.test-box",
             h("h4", "连接测试"),
-            h(
-              "div.row",
-              testModel,
-              models,
-              h("button", { onclick: async () => {
-                const ids = await run(() => SettingsService.listModels(p.id));
-                if (!ids) return;
-                clear(models, ids.map((id) => h("option", { value: id })));
-                toast(`获取到 ${ids.length} 个模型`, "success");
-              } }, "获取模型列表"),
-              h("button", { onclick: async () => {
-                clear(testOut, h("span.spinner"), " 测试中…");
-                try {
-                  const reply = await SettingsService.testModel(p.id, testModel.value);
-                  clear(testOut, h("span.ok", icon("check", 14), ` 连接成功，模型回复：${reply.slice(0, 80)}`));
-                } catch (err) {
-                  clear(testOut, h("span.error", errorMessage(err)));
-                }
-              } }, "测试"),
-            ),
+            h("div.row", testPick.button, h("button.test-run", { onclick: () => void test() }, "测试")),
+            testHint,
             testOut,
           )
         : null,
@@ -342,50 +478,37 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
   return { dirty: () => tracker?.dirty ?? false, save: () => saveForm() };
 }
 
-function providerSelect(value: string) {
+/** paneModel is the model picker of the translation and question panes:
+ * it picks the service and the model together. */
+function paneModel(value: ModelChoice, onChange: () => void) {
   const s = settings.value!;
-  return h(
-    "select",
-    h("option", { value: "" }, s.providers.length ? "选择服务…" : "请先在“模型服务”中添加"),
-    s.providers.map((p) => h("option", { value: p.id, selected: p.id === value }, `${p.name}（${p.format === "anthropic" ? "Anthropic" : "OpenAI"}）`)),
-  );
-}
-
-/** modelInput is a text input with suggestions fetched from the provider. */
-function modelInput(value: string, provider: () => string, id: string) {
-  const input = h("input", { value, placeholder: "模型名称" });
-  const list = h("datalist", { id });
-  input.setAttribute("list", id);
-  const fetchBtn = h("button", { onclick: async () => {
-    if (!provider()) return toast("请先选择服务");
-    const ids = await run(() => SettingsService.listModels(provider()));
-    if (!ids) return;
-    clear(list, ids.map((m) => h("option", { value: m })));
-    toast(`获取到 ${ids.length} 个模型，可在输入框中选择`, "success");
-    input.focus();
-  } }, "获取列表");
-  return { input, el: h("div.row", input, list, fetchBtn) };
+  // A service deleted since is no choice to keep.
+  const initial = s.providers.some((p) => p.id === value.providerId) ? value : { providerId: "", model: value.model };
+  return modelPicker(initial, {
+    label: "模型",
+    empty: s.providers.length ? "选择服务和模型…" : "请先在“模型服务”中添加服务",
+    onChange,
+  });
 }
 
 /** priceField edits what the chosen service's model costs, to estimate the
  * cost of translations and answers. Each model keeps its own price. check
  * reads the price typed, or points out what's wrong and returns null; save
  * saves what check read. */
-function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
+function priceField(choice: () => ModelChoice) {
   const num = (placeholder: string) => h("input", { type: "number", min: 0, step: "any", placeholder });
   const input = num("0");
   const cached = num("同输入");
   const output = num("0");
   const currency = h("select", h("option", { value: "CNY" }, "人民币 ¥"), h("option", { value: "USD" }, "美元 $"));
   const load = () => {
-    const p = settings.value!.prices?.[`${prov.value}/${model.value.trim()}`];
+    const c = choice();
+    const p = settings.value!.prices?.[`${c.providerId}/${c.model.trim()}`];
     input.value = p?.input ? String(p.input) : "";
     cached.value = p?.cachedInput ? String(p.cachedInput) : "";
     output.value = p?.output ? String(p.output) : "";
     currency.value = p?.currency || "CNY";
   };
-  prov.addEventListener("change", load);
-  model.addEventListener("input", load);
   load();
   type Price = { input: number; cachedInput: number; output: number; currency: string };
   const check = (): Price | null => {
@@ -402,9 +525,10 @@ function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
     return out;
   };
   const save = async (price: Price) => {
-    const m = model.value.trim();
-    if (!prov.value || !m) return;
-    await SettingsService.savePrice(prov.value, m, price);
+    const c = choice();
+    const m = c.model.trim();
+    if (!c.providerId || !m) return;
+    await SettingsService.savePrice(c.providerId, m, price);
   };
   // A div, not field()'s label, as each input has its own label.
   const el = h(
@@ -416,7 +540,7 @@ function priceField(prov: HTMLSelectElement, model: HTMLInputElement) {
       "按服务和模型分别保存，用于估算翻译和回答的费用。留空则只统计 tokens；缓存命中价格留空时按输入价格计算。服务自己报告费用时（如 OpenRouter）以服务报告为准。",
     ),
   );
-  return { el, check, save, controls: { priceInput: input, priceCached: cached, priceOutput: output, priceCurrency: currency } };
+  return { el, check, save, load, controls: { priceInput: input, priceCached: cached, priceOutput: output, priceCurrency: currency } };
 }
 
 // --------------------------------------------------------- translation
@@ -437,8 +561,8 @@ function thinkingSelect(value: string, recommended: string) {
 
 function translationPane(pane: HTMLElement): PaneForm {
   const t = settings.value!.translation;
-  const prov = providerSelect(t.providerId);
-  const model = modelInput(t.model, () => prov.value, "tr-models");
+  // The price shown is the picked model's.
+  const model = paneModel({ providerId: t.providerId, model: t.model }, () => price.load());
   const thinking = thinkingSelect(t.thinkingMode, "auto");
   const source = h(
     "select",
@@ -449,11 +573,12 @@ function translationPane(pane: HTMLElement): PaneForm {
   const batch = h("input", { type: "number", min: 1000, max: 30000, step: 1000, value: String(t.batchChars) });
   const concurrency = h("input", { type: "number", min: 1, max: 16, step: 1, value: String(t.concurrency) });
   const refs = h("input", { type: "checkbox", checked: t.references });
-  const price = priceField(prov, model.input);
+  const price = priceField(model.value);
   const custom = h("textarea", { rows: 3, placeholder: "例如：术语表 attention → 注意力；token → 词元。译文使用书面语。" }, t.customPrompt);
-  const tracker = new Tracker(() =>
-    readControls({ prov, model: model.input, thinking, source, target, batch, concurrency, refs, custom, ...price.controls }),
-  );
+  const tracker = new Tracker(() => ({
+    ...readControls({ thinking, source, target, batch, concurrency, refs, custom, ...price.controls }),
+    ...model.value(),
+  }));
   const save = async () => {
     const batchChars = integer(batch, "每个请求的最大字符数", 1000, 30000);
     if (batchChars === null) return false;
@@ -462,8 +587,7 @@ function translationPane(pane: HTMLElement): PaneForm {
     const pr = price.check();
     if (!pr) return false;
     const next: TranslationSettings = {
-      providerId: prov.value,
-      model: model.input.value.trim(),
+      ...model.value(),
       thinkingMode: thinking.value,
       sourceLanguage: source.value,
       targetLanguage: target.value,
@@ -489,8 +613,7 @@ function translationPane(pane: HTMLElement): PaneForm {
       "p.pane-intro",
       "阅读器识别论文段落后，把多个段落合并成一个请求发给模型，译文直接覆盖在原文对应位置，边翻译边显示（按住 ⌥ 键临时查看原文）。翻译完成后会自动生成译文 PDF，保存在文库文件夹中，也可以在阅读器工具栏的「导出 PDF」中导出译文 PDF 或对照版 PDF。",
     ),
-    field("服务", prov),
-    field("模型", model.el, "建议选择快速、便宜的非推理模型，如 deepseek-chat、qwen-plus、gpt-4.1-mini、claude-haiku 系列。"),
+    pickerField("模型", model, "建议选择快速、便宜的非推理模型，如 deepseek-v4-flash、qwen-plus、gemini-2.5-flash、claude-haiku 系列。"),
     price.el,
     field("思考模式", thinking, "“自动匹配”会对已知支持的模型关闭思考，以提高速度、降低成本。"),
     h("div.grid2", field("源语言", source), field("目标语言", target)),
@@ -510,17 +633,17 @@ function translationPane(pane: HTMLElement): PaneForm {
 
 function askPane(pane: HTMLElement): PaneForm {
   const a = settings.value!.ask;
-  const prov = providerSelect(a.providerId);
-  const model = modelInput(a.model, () => prov.value, "ask-models");
+  const model = paneModel({ providerId: a.providerId, model: a.model }, () => price.load());
   const thinking = thinkingSelect(a.thinkingMode, "service-default");
   const lang = h("input", { value: a.answerLanguage, placeholder: "留空则跟随提问语言，如：简体中文" });
   const ctx = h("input", { type: "number", min: 4000, max: 400000, step: 1000, value: String(a.contextChars) });
   const maxTokens = h("input", { type: "number", min: 256, max: 64000, step: 256, value: String(a.maxTokens) });
-  const price = priceField(prov, model.input);
+  const price = priceField(model.value);
   const custom = h("textarea", { rows: 4, placeholder: "例如：我是该领域的初学者，请多用类比解释。" }, a.customPrompt);
-  const tracker = new Tracker(() =>
-    readControls({ prov, model: model.input, thinking, lang, ctx, maxTokens, custom, ...price.controls }),
-  );
+  const tracker = new Tracker(() => ({
+    ...readControls({ thinking, lang, ctx, maxTokens, custom, ...price.controls }),
+    ...model.value(),
+  }));
   const save = async () => {
     const contextChars = integer(ctx, "论文上下文上限", 4000, 400000);
     if (contextChars === null) return false;
@@ -529,8 +652,7 @@ function askPane(pane: HTMLElement): PaneForm {
     const pr = price.check();
     if (!pr) return false;
     const next: AskSettings = {
-      providerId: prov.value,
-      model: model.input.value.trim(),
+      ...model.value(),
       thinkingMode: thinking.value,
       answerLanguage: lang.value.trim(),
       contextChars,
@@ -551,8 +673,7 @@ function askPane(pane: HTMLElement): PaneForm {
   clear(
     pane,
     h("p.pane-intro", "划线提问可以使用与翻译不同的模型。建议选择理解力强的模型，如 claude-sonnet / claude-opus、gpt-5、deepseek-reasoner、qwen-max。"),
-    field("服务", prov),
-    field("模型", model.el),
+    pickerField("模型", model),
     price.el,
     field(
       "思考模式",
@@ -751,7 +872,7 @@ async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm |
       "通过 WebDAV（如坚果云、Nextcloud、群晖）同步文库文件夹，在多台电脑之间共享论文、译文 PDF 和文献索引。对话记录、设置、翻译任务和日志不会同步。",
     ),
     field("WebDAV 地址", url, "坚果云填 https://dav.jianguoyun.com/dav/；Nextcloud 一般是 https://域名/remote.php/dav/files/用户名/。"),
-    h("div.grid2", field("用户名", user), field("密码", pass, "保存在系统钥匙串中，不会写入设置文件。坚果云请使用“账户信息 → 安全选项”中生成的应用密码。")),
+    h("div.grid2", field("用户名", user), secretField("密码", pass, "密码", "保存在系统钥匙串中，不会写入设置文件。坚果云请使用“账户信息 → 安全选项”中生成的应用密码。")),
     field("远端文件夹", folder, "文库存放在 WebDAV 中的这个文件夹里，不存在时会自动创建。多台电脑填同一个文件夹即可共享。"),
     h(
       "div.test-box",
