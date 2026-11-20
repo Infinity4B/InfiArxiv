@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { importReport, isFileDrag, isOutside } from "./importing";
+import { importReport, isFileDrag, isOutside, openPlan } from "./importing";
 import type { ImportResult, LibraryPaper } from "./mygo";
 
 const paper = (id: string) => ({ id, title: id }) as LibraryPaper;
@@ -77,5 +77,27 @@ describe("isOutside", () => {
     expect(isOutside(0, 300, 1200, 800)).toBe(true);
     expect(isOutside(600, 800, 1200, 800)).toBe(true);
     expect(isOutside(600, 400, 1200, 800)).toBe(false);
+  });
+});
+
+describe("openPlan", () => {
+  const has = (id: string) => ["a", "b"].includes(id);
+
+  it("imports the files opened with the app", () => {
+    expect(openPlan({ files: ["/x/one.pdf", "/x/two.pdf"], paper: "" }, "a", has)).toEqual({ files: ["/x/one.pdf", "/x/two.pdf"], paper: "a" });
+  });
+
+  it("opens the paper of a clicked notification before the one last read", () => {
+    expect(openPlan({ files: [], paper: "b" }, "a", has)).toEqual({ files: [], paper: "b" });
+  });
+
+  it("passes over papers no longer in the library", () => {
+    expect(openPlan({ files: [], paper: "gone" }, "a", has).paper).toBe("a");
+    expect(openPlan({ files: [], paper: "gone" }, "also-gone", has).paper).toBeNull();
+  });
+
+  it("falls back when nothing could be taken", () => {
+    expect(openPlan(null, "b", has)).toEqual({ files: [], paper: "b" });
+    expect(openPlan(undefined, null, has)).toEqual({ files: [], paper: null });
   });
 });

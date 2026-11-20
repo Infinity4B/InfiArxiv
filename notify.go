@@ -14,10 +14,6 @@ import (
 	"infiarxiv/internal/translate"
 )
 
-// OpenPaper asks the page to open a paper, as when the user clicks the
-// notification of its finished translation.
-var OpenPaper = mygo.NewEvent[string]("paper:open")
-
 // noteIDPrefix begins the IDs of the notifications of tasks, followed by
 // the paper's ID: a click on one opens its paper, also after a relaunch.
 const noteIDPrefix = "paper:"
@@ -149,21 +145,16 @@ func notedPaper(id string) (string, bool) {
 	return paper, ok && paper != ""
 }
 
-// openNoted opens the paper of a clicked notification in the window.
+// openNoted opens the paper of a clicked notification in the window. The
+// paper waits in the inbox for the page, which a click that launches the
+// app comes before.
 func openNoted(id string) {
 	paper, ok := notedPaper(id)
 	if !ok {
 		return
 	}
-	mygo.App.Focus()
-	notifier.mu.Lock()
-	win := notifier.win
-	notifier.mu.Unlock()
-	if win != nil {
-		win.Show()
-		win.Focus()
-	}
-	_ = OpenPaper.Broadcast(paper)
+	bringForward()
+	opened.openPaper(paper)
 }
 
 // logTarget is what to show of a paper's translation log in the folder

@@ -1,0 +1,117 @@
+package main
+
+import (
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+// OpenRequested tells the page that the system asked the app to open
+// something: PDFs opened with it from Finder or dropped on its Dock icon,
+// or the paper of a clicked notification. The page takes them with
+// LibraryService.TakeOpened, and also does so once it has read the
+// library, so what came before the page could hear this is not lost.
+var OpenRequested = mygo.NewEvent[string]("open:requested")
+
+// Opened is what the system asked the app to open since the page last
+// took it.
+type Opened struct {
+	// Files are the paths of the files opened with the app, in the order
+	// they came, to import.
+	Files []string `json:"files"`
+	// Paper is the ID of the paper whose notification was clicked last,
+	// "" for none.
+	Paper string `json:"paper"`
+}
+
+// openBatch is how long the inbox waits after a file before it tells the
+// page: the system hands the files opened together over one by one.
+const openBatch = 150 * time.Millisecond
+
+// inbox keeps what the system asked the app to open until the page takes
+// it: when the app is launched that way, it comes before the page exists.
+type inbox struct {
+	mu      sync.Mutex
+	files   []string
+	paper   string
+	waiting bool // a nudge is on its way
+	// delay is how long nudges of files wait, nudge what tells the page.
+	delay time.Duration
+	nudge func()
+}
+
+var opened = &inbox{delay: openBatch, nudge: func() { _ = OpenRequested.Broadcast("") }}
+
+// addFile notes a file opened with the app; the page hears of it, with
+// the files that come with it, a moment later.
+func (b *inbox) addFile(path string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if path == "" || slices.Contains(b.files, path) {
+		return
+	}
+	b.files = append(b.files, path)
+	if b.waiting {
+		return
+	}
+	b.waiting = true
+	time.AfterFunc(b.delay, func() {
+		b.mu.Lock()
+		b.waiting = false
+		b.mu.Unlock()
+		b.nudge()
+	})
+}
+
+// openPaper notes the paper of a clicked notification, which replaces an
+// earlier one not yet taken, and tells the page at once.
+func (b *inbox) openPaper(id string) {
+	b.mu.Lock()
+	b.paper = id
+	b.mu.Unlock()
+	b.nudge()
+}
+
+// take returns what is waiting and empties the inbox.
+func (b *inbox) take() Opened {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o := Opened{Files: b.files, Paper: b.paper}
+	if o.Files == nil {
+		o.Files = []string{}
+	}
+	b.files, b.paper = nil, ""
+	return o
+}
+
+// TakeOpened returns what the system asked the app to open since the last
+// call, and forgets it: files to import and the paper of a clicked
+// notification.
+func (*LibraryService) TakeOpened() Opened {
+	return opened.take()
+}
+
+// openFile receives a file opened with the app, as from Finder's "Open
+// With" or dropped on the Dock icon. It runs on the main thread, also
+// before the app is ready when the app is launched with the file.
+func openFile(path string) {
+	opened.addFile(path)
+	bringForward()
+}
+
+// bringForward makes the app the active one and shows its window, also
+// one minimized or hidden. Before there is a window, as while the app is
+// launched with a file, the system brings the app forward itself.
+func bringForward() {
+	notifier.mu.Lock()
+	win := notifier.win
+	notifier.mu.Unlock()
+	if win == nil {
+		return
+	}
+	mygo.App.Focus()
+	win.Show()
+	win.Focus()
+}
