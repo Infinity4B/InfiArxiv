@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoFill, fillUses, presetFor, testModelFor, usable } from "./firstsetup";
+import { autoFill, fillUses, presetFor, testModelFor, unset, usable } from "./firstsetup";
 import type { AskSettings, Preset, Provider, TranslationSettings } from "./mygo";
 
 const ds: Provider = { id: "p1", name: "DeepSeek", format: "openai", baseURL: "https://api.deepseek.com/v1/", hasKey: true };
@@ -82,6 +82,13 @@ describe("autoFill", () => {
   it("fills nothing with an unusable choice", () => {
     expect(autoFill(config([ds]), { providerId: "p1", model: " " })).toEqual({ translation: false, ask: false });
     expect(autoFill(config([ds]), { providerId: "gone", model: "m" })).toEqual({ translation: false, ask: false });
+  });
+});
+
+describe("unset", () => {
+  it("lists what has no usable model", () => {
+    expect(unset(config([ds]))).toEqual({ translation: true, ask: true });
+    expect(unset(config([ds], translation("p1", "m"), ask("gone", "m")))).toEqual({ translation: false, ask: true });
   });
 });
 

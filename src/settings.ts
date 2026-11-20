@@ -1,7 +1,7 @@
 // The settings dialog: model services, translation, questions, where the
 // library folder is, and syncing it.
 import { ensureAll } from "./autopdf";
-import { autoFill, fillUses, presetFor, testModelFor, usable, type Fill } from "./firstsetup";
+import { autoFill, fillUses, presetFor, testModelFor, unset, usable } from "./firstsetup";
 import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate";
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import {
@@ -348,10 +348,9 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
           },
         )
       : null;
-    /** What a test that passes will set up: what has no model yet. */
-    const pending = (): Fill => (p ? autoFill(settings.value!, { providerId: p.id, model: "?" }) : { translation: false, ask: false });
+    /** A test that passes sets up what has no model yet. */
     const showTestHint = () => {
-      const uses = fillUses(pending());
+      const uses = fillUses(unset(settings.value!));
       testHint.textContent = uses
         ? `测试通过后，这个模型会直接用于${uses}，之后可以在对应的设置页中更换。`
         : "默认使用翻译所用的模型，也可以换一个。";

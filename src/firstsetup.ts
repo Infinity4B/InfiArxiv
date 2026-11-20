@@ -40,15 +40,19 @@ export interface Fill {
   ask: boolean;
 }
 
-/** autoFill says what a model that just passed its test fills in:
- * translation and questions, each when it has no usable service and model
- * yet. Ones set up already are the user's and stay as they are. */
-export function autoFill(s: Config, c: ModelChoice): Fill {
-  if (!usable(s, c.providerId, c.model)) return { translation: false, ask: false };
+/** unset says which of translation and questions have no usable service
+ * and model yet. */
+export function unset(s: Config): Fill {
   return {
     translation: !usable(s, s.translation.providerId, s.translation.model),
     ask: !usable(s, s.ask.providerId, s.ask.model),
   };
+}
+
+/** autoFill says what a model that just passed its test fills in: what is
+ * unset. Ones set up already are the user's and stay as they are. */
+export function autoFill(s: Config, c: ModelChoice): Fill {
+  return usable(s, c.providerId, c.model) ? unset(s) : { translation: false, ask: false };
 }
 
 /** fillUses names what a fill is for, as in "用于翻译和提问"; "" for nothing. */
