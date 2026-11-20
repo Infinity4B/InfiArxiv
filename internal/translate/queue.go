@@ -60,6 +60,11 @@ type Task struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 	// Usage is the tokens the translation has taken so far, and its cost.
 	Usage *llm.Totals `json:"usage,omitempty"`
+	// StartPage is the page the translation starts at, the one the reader
+	// showed when it was asked for, going round to the first page after the
+	// last; 0, as in tasks saved before it was kept, starts at the
+	// beginning. A retried task starts at it again.
+	StartPage int `json:"startPage,omitempty"`
 
 	// resume keeps what an earlier run of the task translated.
 	resume bool
@@ -190,15 +195,19 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// Add queues a translation of a paper with the current settings.
-func (q *Queue) Add(paperID string) (Task, error) { return q.add(paperID, false) }
+// Add queues a translation of a paper with the current settings, starting
+// at page startPage (see Task.StartPage).
+func (q *Queue) Add(paperID string, startPage int) (Task, error) {
+	return q.add(paperID, false, startPage)
+}
 
 // Resume translates only what the paper's translation into the current
 // target language lacks: the paragraphs a finished translation left
 // untranslated, or the rest of an interrupted one. The paper's last task
 // of that language is retried if it can be; with no record of it left,
-// a new task keeps what was translated.
-func (q *Queue) Resume(paperID string) (Task, error) {
+// a new task keeps what was translated. What is left is translated from
+// page startPage on, or, given 0, from where the task started before.
+func (q *Queue) Resume(paperID string, startPage int) (Task, error) {
 	target := q.settings.Get().Translation.TargetLanguage
 	q.mu.Lock()
 	var last *Task
@@ -212,7 +221,7 @@ func (q *Queue) Resume(paperID string) (Task, error) {
 		return Task{}, errors.New("这篇论文的同语言翻译已在队列中")
 	}
 	if last != nil && last.Status.retryable() {
-		q.requeueLocked(last)
+		q.requeueLocked(last, startPage)
 		cp := *last
 		q.mu.Unlock()
 		q.changed(last, true)
@@ -220,10 +229,10 @@ func (q *Queue) Resume(paperID string) (Task, error) {
 		return cp, nil
 	}
 	q.mu.Unlock()
-	return q.add(paperID, true)
+	return q.add(paperID, true, startPage)
 }
 
-func (q *Queue) add(paperID string, resume bool) (Task, error) {
+func (q *Queue) add(paperID string, resume bool, startPage int) (Task, error) {
 	p, err := q.lib.Get(paperID)
 	if err != nil {
 		return Task{}, err
@@ -246,7 +255,7 @@ func (q *Queue) add(paperID string, resume bool) (Task, error) {
 		ID: newID(), PaperID: paperID, Title: p.Title,
 		Source: s.SourceLanguage, Target: s.TargetLanguage,
 		Status: StatusQueued, Message: "等待翻译", Percent: -1,
-		CreatedAt: time.Now(), resume: resume,
+		CreatedAt: time.Now(), StartPage: max(startPage, 0), resume: resume,
 	}
 	q.tasks = append(q.tasks, t)
 	q.mu.Unlock()
@@ -300,17 +309,21 @@ func (q *Queue) Retry(id string) error {
 		q.mu.Unlock()
 		return nil
 	}
-	q.requeueLocked(t)
+	q.requeueLocked(t, 0)
 	q.mu.Unlock()
 	q.changed(t, true)
 	q.poke()
 	return nil
 }
 
-// requeueLocked queues a task again, keeping what it translated.
-func (q *Queue) requeueLocked(t *Task) {
+// requeueLocked queues a task again, keeping what it translated, from page
+// startPage on, or from its own start page given 0.
+func (q *Queue) requeueLocked(t *Task, startPage int) {
 	t.Status, t.Message, t.Percent = StatusQueued, "等待翻译", -1
 	t.resume = true
+	if startPage > 0 {
+		t.StartPage = startPage
+	}
 }
 
 // Remove deletes a finished task's record.
@@ -452,6 +465,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	t.Model = model
 	resume := t.resume
 	t.resume = false
+	start := t.StartPage
 	q.mu.Unlock()
 
 	hash := layout.Hash()
@@ -529,6 +543,9 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		}
 	}()
 	logf("开始翻译：%s，%s → %s，每批 %d 字符，%d 个请求并行", model, t.Source, t.Target, s.BatchChars, s.Concurrency)
+	if start > 1 {
+		logf("从第 %d 页开始，译到末尾后再回到开头", start)
+	}
 
 	var last engine.Progress
 	// Progress goes out at most every progressEvery; the first, which
@@ -542,6 +559,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 			Model: s.Model, SourceLanguage: t.Source, TargetLanguage: t.Target,
 			BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References,
 			Extra: extra, CustomPrompt: s.CustomPrompt, Title: p.Title, Abstract: p.Abstract,
+			StartPage: start,
 		},
 		OnSegments: func(segs []engine.Segment) {
 			if q.OnSegments != nil {

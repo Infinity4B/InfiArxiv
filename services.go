@@ -971,13 +971,15 @@ func (TranslatorService) Paragraphs(paperID, language string) (Paragraphs, error
 	return doc, nil
 }
 
-// Start queues a translation of a paper with the current settings.
-func (TranslatorService) Start(paperID string) (translate.Task, error) {
+// Start queues a translation of a paper with the current settings,
+// starting at page startPage, the one the reader shows (0: the first), and
+// going round to the beginning after the last.
+func (TranslatorService) Start(paperID string, startPage int) (translate.Task, error) {
 	q, err := queue()
 	if err != nil {
 		return translate.Task{}, err
 	}
-	return q.Add(paperID)
+	return q.Add(paperID, startPage)
 }
 
 // Tasks lists translation tasks, newest first.
@@ -1009,13 +1011,14 @@ func (TranslatorService) Retry(id string) error {
 }
 
 // Resume translates only the paragraphs a paper's translation lacks, as
-// 补译 and 继续翻译 do, whether or not the task that made it is still listed.
-func (TranslatorService) Resume(paperID string) (translate.Task, error) {
+// 补译 and 继续翻译 do, whether or not the task that made it is still listed,
+// from page startPage on (0: where the task started before).
+func (TranslatorService) Resume(paperID string, startPage int) (translate.Task, error) {
 	q, err := queue()
 	if err != nil {
 		return translate.Task{}, err
 	}
-	return q.Resume(paperID)
+	return q.Resume(paperID, startPage)
 }
 
 // Remove deletes a finished task's record.
