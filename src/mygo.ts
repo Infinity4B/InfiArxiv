@@ -631,6 +631,13 @@ export const TranslatorService = {
     return call("TranslatorService.Retry", id);
   },
   /**
+   * RevealLog shows a paper's translation log in Finder, or the folder of
+   * the logs when the paper has none.
+   */
+  revealLog(paperID: string): Promise<void> {
+    return call("TranslatorService.RevealLog", paperID);
+  },
+  /**
    * SaveExport stores in the paper's folder the PDFs the page made of the
    * translation into language created at createdAt: the translated PDF and,
    * when not empty, the bilingual one. A bilingual PDF made earlier of the
@@ -727,6 +734,11 @@ export const SyncService = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  /**
+   * OpenPaper asks the page to open a paper, as when the user clicks the
+   * notification of its finished translation.
+   */
+  paperOpen: event<string>("paper:open"),
   /** TaskChanged is sent whenever a translation task changes. */
   taskChanged: event<Task>("task:changed"),
   /** PaperChanged is sent when a paper is added or changes. */
