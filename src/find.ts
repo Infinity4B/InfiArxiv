@@ -362,9 +362,10 @@ class TranslationFind {
     this.revealing = hit;
   }
 
-  /** revealMark scrolls to a match's mark, if its block shows it, and
-   * tells whether it did. A match cut off with the end of its block
-   * (.overflow) brings its magnifier out (.find-clipped). */
+  /** revealMark scrolls to a match's mark, if its block is laid out, and
+   * tells whether it did. A match in the part of its block cut off is not
+   * there to see: the block is scrolled to, and, if it is cut off for good
+   * (.overflow), it brings its magnifier out (.find-clipped, style.css). */
   private revealMark(hit: Hit): boolean {
     const el = this.overlay?.block(hit.id);
     const r = this.ranges.get(hit.id)?.[hit.k];
@@ -372,9 +373,8 @@ class TranslationFind {
     const rect = r?.getBoundingClientRect();
     const box = el.getBoundingClientRect();
     if (!box.height) return false;
-    const shown = rect && rect.height ? rect : box;
-    this.view.revealRect(shown);
-    const clipped = !!rect && el.classList.contains("overflow") && rect.bottom > box.bottom - 1;
+    const clipped = !!rect?.height && (rect.bottom > box.bottom + 1 || rect.top < box.top - 1);
+    this.view.revealRect(rect?.height && !clipped ? rect : box);
     this.setClass(el, "find-clipped", clipped);
     return true;
   }

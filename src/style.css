@@ -396,8 +396,8 @@ button.review-note:hover:not(:disabled) { background: var(--panel-2); color: var
 .tr-block.find-current { box-shadow: inset 0 0 0 100vmax rgb(255 110 0 / 0.28); }
 /* The match shown is in the part of its block cut off (.overflow): the
    block is outlined and its magnifier, which shows the rest, is out. */
-.tr-block.find-clipped { box-shadow: inset 0 0 0 2px rgb(255 110 0 / 0.85); }
-.tr-block.find-clipped > .tr-mag { opacity: 1; pointer-events: auto; }
+.tr-block.overflow.find-clipped { box-shadow: inset 0 0 0 2px rgb(255 110 0 / 0.85); }
+.tr-block.overflow.find-clipped > .tr-mag { opacity: 1; pointer-events: auto; }
 
 .sel-popover {
   position: absolute; z-index: 30; display: flex; align-items: center; gap: 2px; padding: 4px;
