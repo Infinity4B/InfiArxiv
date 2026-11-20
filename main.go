@@ -148,6 +148,10 @@ func main() {
 	// A click on the notification of a translation that ended brings the
 	// window forward on its paper, also one left from an earlier run.
 	mygo.App.OnNotificationClick(openNoted)
+	// PDFs opened with the app from Finder or dropped on its Dock icon are
+	// imported, and the first opens; those the app is launched with wait
+	// until the page has read the library.
+	mygo.App.OnOpenFile(openFile)
 	mygo.Bind(&SettingsService{})
 	mygo.Bind(libraryService)
 	mygo.Bind(&ArxivService{})
