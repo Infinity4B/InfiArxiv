@@ -35,16 +35,29 @@ function knownModels(s: Settings, providerId: string, extra: ModelChoice[]): str
   return out;
 }
 
-/** openModelMenu shows the picker above anchor and calls onPick with the
- * chosen model. */
+/** How a model menu differs from the assistant panel's. */
+export interface ModelMenuOptions {
+  /** A provider ID: only this service's models are offered. */
+  only?: string;
+  /** Whether the menu ends with a link to the settings; the settings' own
+   * menus leave it out. */
+  foot?: boolean;
+  /** Called once the menu has closed, however it closed. */
+  onClose?: () => void;
+}
+
+/** openModelMenu shows the picker above anchor, or below it where there is
+ * no room above, and calls onPick with the chosen model. */
 export function openModelMenu(
   anchor: HTMLElement,
   current: ModelChoice | null,
   extra: ModelChoice[],
   onPick: (c: ModelChoice) => void,
+  opts: ModelMenuOptions = {},
 ) {
   const s = settings.value;
   if (!s) return;
+  const providers = opts.only ? s.providers.filter((p) => p.id === opts.only) : s.providers;
   const search = h("input.model-search", {
     placeholder: "搜索或输入模型名称…",
     oninput: () => renderList(),
@@ -77,8 +90,8 @@ export function openModelMenu(
     const ql = q.toLowerCase();
     clear(
       list,
-      s.providers.length === 0 ? h("p.model-empty", "尚未添加模型服务。") : null,
-      s.providers.map((p) => {
+      providers.length === 0 ? h("p.model-empty", "尚未添加模型服务。") : null,
+      providers.map((p) => {
         const models = knownModels(s, p.id, extra);
         const shown = ql ? models.filter((m) => m.toLowerCase().includes(ql)) : models;
         const busy = loading.has(p.id);
@@ -121,15 +134,19 @@ export function openModelMenu(
     "div.model-menu",
     search,
     list,
-    h(
-      "div.model-foot",
-      h("button.link", { onclick: () => (close(), void openSettings(s.providers.length ? "ask" : "providers")) }, s.providers.length ? "提问设置与价格…" : "添加模型服务…"),
-    ),
+    opts.foot === false
+      ? null
+      : h(
+          "div.model-foot",
+          h("button.link", { onclick: () => (close(), void openSettings(s.providers.length ? "ask" : "providers")) }, s.providers.length ? "提问设置与价格…" : "添加模型服务…"),
+        ),
   );
   const close = () => {
+    if (!menu.isConnected) return;
     menu.remove();
     document.removeEventListener("mousedown", onDown, true);
     offLayer();
+    opts.onClose?.();
   };
   const onDown = (e: MouseEvent) => {
     if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
@@ -137,6 +154,15 @@ export function openModelMenu(
   // ↓ and ↑ go from the search box through the models; Home and End stay
   // the box's while typing. Typing on a model goes back to the box.
   menu.addEventListener("keydown", (e) => {
+    // Tab leaves the menu: it closes, and focus goes back to its button, so
+    // a dialog's focus trap carries on from there.
+    if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      anchor.focus();
+      return;
+    }
     const inSearch = document.activeElement === search;
     if (inSearch && (e.key === "Home" || e.key === "End")) return;
     const opts = [...list.querySelectorAll<HTMLElement>("button.model-opt")];
@@ -145,9 +171,15 @@ export function openModelMenu(
   });
   renderList();
   document.body.appendChild(menu);
-  // The composer sits at the bottom of the window: open upwards.
+  // The composer sits at the bottom of the window: open upwards, unless
+  // the anchor is too near the top for the menu, as in the settings.
   const r = anchor.getBoundingClientRect();
-  menu.style.bottom = `${window.innerHeight - r.top + 6}px`;
+  const below = r.top - 6 < menu.offsetHeight + 8 && window.innerHeight - r.bottom > r.top;
+  if (below) menu.style.top = `${r.bottom + 6}px`;
+  else menu.style.bottom = `${window.innerHeight - r.top + 6}px`;
+  // It grows, as lists come in, no further than there is room on its side.
+  const room = (below ? window.innerHeight - r.bottom : r.top) - 14;
+  menu.style.maxHeight = `${Math.max(160, Math.min(460, window.innerHeight * 0.7, room))}px`;
   menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
   document.addEventListener("mousedown", onDown, true);
   const offLayer = openLayer(menu, close, anchor);
