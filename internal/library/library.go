@@ -34,7 +34,10 @@ type Translation struct {
 	// File is the translated PDF's name in the paper's folder, once made.
 	File string `json:"file,omitempty"`
 	// Bilingual is the bilingual PDF's name, once made.
-	Bilingual string    `json:"bilingual,omitempty"`
+	Bilingual string `json:"bilingual,omitempty"`
+	// PDFFont is the font the PDFs were set in (store.TranslationFonts);
+	// "" for those made before the font could be chosen, in Songti.
+	PDFFont   string    `json:"pdfFont,omitempty"`
 	Review    bool      `json:"review"`
 	Message   string    `json:"message"`
 	Model     string    `json:"model"`
@@ -478,9 +481,9 @@ var ErrStale = errors.New("译文已更新，请重新生成 PDF")
 
 // SetPDFs records the PDFs made of the translation into language created
 // at createdAt: the translated PDF's file name and the bilingual one's,
-// "" for none. It returns ErrStale when that translation is no longer the
-// paper's finished one.
-func (l *Library) SetPDFs(id, language string, createdAt time.Time, file, bilingual string) (Paper, error) {
+// "" for none, and the font both were set in. It returns ErrStale when
+// that translation is no longer the paper's finished one.
+func (l *Library) SetPDFs(id, language string, createdAt time.Time, file, bilingual, font string) (Paper, error) {
 	l.files.RLock()
 	defer l.files.RUnlock()
 	l.mu.Lock()
@@ -497,7 +500,7 @@ func (l *Library) SetPDFs(id, language string, createdAt time.Time, file, biling
 		if t.Partial || !t.CreatedAt.Equal(createdAt) {
 			return Paper{}, ErrStale
 		}
-		t.File, t.Bilingual = file, bilingual
+		t.File, t.Bilingual, t.PDFFont = file, bilingual, font
 		p.ModifiedAt = time.Now()
 		return clone(p), l.saveLocked()
 	}

@@ -210,7 +210,7 @@ func (d *device) translate(t *testing.T, id, text string) {
 	}
 	d.write(t, id+"/translation.zh-Hans.json", `{"items":{"0":"`+text+`"}}`)
 	d.write(t, id+"/translated.zh-Hans.pdf", "%PDF-1.7 "+text)
-	if _, err := d.lib.SetPDFs(id, "zh-Hans", at, "translated.zh-Hans.pdf", ""); err != nil {
+	if _, err := d.lib.SetPDFs(id, "zh-Hans", at, "translated.zh-Hans.pdf", "", "songti"); err != nil {
 		t.Fatal(err)
 	}
 }

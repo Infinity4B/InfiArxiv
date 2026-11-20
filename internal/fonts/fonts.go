@@ -22,30 +22,60 @@ type Face struct {
 
 // Pair is a regular face for body text and a bold one for headings.
 type Pair struct {
+	// Prefix names the pair's files in the folder they are written to,
+	// which keeps them: it changes whenever the faces do.
+	Prefix        string
 	Regular, Bold Face
 }
 
-// candidates are the fonts tried in order. Songti suits papers, which are
-// set in serif type; STHeiti and Arial Unicode are fallbacks. All have
-// TrueType outlines, which subset reliably.
+// The families translations may be set in: Songti, a serif face that
+// suits papers, and STHeiti, a sans-serif one.
+const (
+	Songti = "songti"
+	Heiti  = "heiti"
+)
+
+// candidates are the fonts tried, Songti and STHeiti first in the order
+// the family asks for (order), and Arial Unicode as the last fallback. All
+// have TrueType outlines, which subset reliably.
 var candidates = []Pair{
-	{Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"}, Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"}},
-	{Face{"/System/Library/Fonts/STHeiti Light.ttc", ""}, Face{"/System/Library/Fonts/STHeiti Medium.ttc", ""}},
-	{Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}, Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}},
+	{"font0", Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"}, Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"}},
+	// The Simplified Chinese faces, Heiti SC's, as the reader shows: the
+	// collections' first are the Traditional ones.
+	{"heitisc", Face{"/System/Library/Fonts/STHeiti Light.ttc", "STHeitiSC-Light"}, Face{"/System/Library/Fonts/STHeiti Medium.ttc", "STHeitiSC-Medium"}},
+	{"font2", Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}, Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}},
 }
 
-// Prepare writes the regular and bold faces into dir, unless there
-// already, and returns their file names in dir.
-func Prepare(dir string) (regular, bold string, err error) {
+// obsolete are files earlier versions wrote, of faces no longer used: the
+// Traditional Chinese faces of STHeiti.
+var obsolete = []string{"font1-regular.ttf", "font1-bold.ttf"}
+
+// order is the indexes of candidates in the order tried for family:
+// Songti first, unless STHeiti is asked for. An unknown family is Songti.
+func order(family string) []int {
+	if family == Heiti {
+		return []int{1, 0, 2}
+	}
+	return []int{0, 1, 2}
+}
+
+// Prepare writes the regular and bold faces of family (Songti or Heiti)
+// into dir, unless there already, and returns their file names in dir.
+// Where the system lacks the family's fonts, another is used.
+func Prepare(dir, family string) (regular, bold string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
-	for i, c := range candidates {
+	for _, name := range obsolete {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+	for _, i := range order(family) {
+		c := candidates[i]
 		if _, err := os.Stat(c.Regular.File); err != nil {
 			continue
 		}
-		regular = fmt.Sprintf("font%d-regular.ttf", i)
-		bold = fmt.Sprintf("font%d-bold.ttf", i)
+		regular = c.Prefix + "-regular.ttf"
+		bold = c.Prefix + "-bold.ttf"
 		if err := write(c.Regular, filepath.Join(dir, regular)); err != nil {
 			continue
 		}

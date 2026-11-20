@@ -205,10 +205,10 @@ func TestSetPDFsRefusesAReplacedTranslation(t *testing.T) {
 	if _, err := l.SetTranslation(p.ID, Translation{Language: "zh-Hans", CreatedAt: at}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.SetPDFs(p.ID, "zh-Hans", at.Add(time.Second), "translated.zh-Hans.pdf", ""); !errors.Is(err, ErrStale) {
+	if _, err := l.SetPDFs(p.ID, "zh-Hans", at.Add(time.Second), "translated.zh-Hans.pdf", "", "songti"); !errors.Is(err, ErrStale) {
 		t.Errorf("PDFs of another translation: %v, want ErrStale", err)
 	}
-	got, err := l.SetPDFs(p.ID, "zh-Hans", at, "translated.zh-Hans.pdf", "")
+	got, err := l.SetPDFs(p.ID, "zh-Hans", at, "translated.zh-Hans.pdf", "", "songti")
 	if err != nil || got.TranslationFor("zh-Hans").File != "translated.zh-Hans.pdf" {
 		t.Errorf("PDFs of the translation: %+v, %v", got.Translations, err)
 	}

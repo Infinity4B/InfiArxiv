@@ -17,7 +17,7 @@ func TestOpenForgetsMissingPDFs(t *testing.T) {
 		t.Fatal(err)
 	}
 	// sample wrote the translated PDF; the bilingual one is not there.
-	if _, err := l.SetPDFs(p.ID, "zh-Hans", at, "translated.zh-Hans.pdf", "bilingual.zh-Hans.pdf"); err != nil {
+	if _, err := l.SetPDFs(p.ID, "zh-Hans", at, "translated.zh-Hans.pdf", "bilingual.zh-Hans.pdf", "songti"); err != nil {
 		t.Fatal(err)
 	}
 	again, err := Open(l.Root())

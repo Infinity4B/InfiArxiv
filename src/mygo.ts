@@ -4,6 +4,11 @@ import { call, event, type Channel } from "mygo-runtime";
 
 // ---- Types ----
 
+export interface AppearanceSettings {
+  theme: string;
+  translationFont: string;
+}
+
 export interface AskSettings {
   providerId: string;
   model: string;
@@ -251,6 +256,7 @@ export interface Settings {
   prices: Record<string, Price>;
   libraryDir?: string;
   sync: SyncSettings;
+  appearance: AppearanceSettings;
 }
 
 export type SortBy = string;
@@ -339,6 +345,7 @@ export interface Translation {
   partial?: boolean;
   file?: string;
   bilingual?: string;
+  pdfFont?: string;
   review: boolean;
   message: string;
   model: string;
@@ -394,6 +401,14 @@ export const SettingsService = {
    */
   presets(): Promise<Preset[]> {
     return call("SettingsService.Presets");
+  },
+  /**
+   * SaveAppearance saves the theme and the font of translations, and puts
+   * the theme in force: the window, its page, and the native menus and
+   * dialogs follow it.
+   */
+  saveAppearance(a: AppearanceSettings): Promise<void> {
+    return call("SettingsService.SaveAppearance", a);
   },
   /** SaveAsk saves the question settings. */
   saveAsk(a: AskSettings): Promise<void> {
@@ -612,9 +627,12 @@ export const TranslatorService = {
   paragraphs(paperID: string, language: string): Promise<Paragraphs> {
     return call("TranslatorService.Paragraphs", paperID, language);
   },
-  /** PrepareFonts readies the fonts the page embeds into translated PDFs. */
-  prepareFonts(): Promise<ExportFonts> {
-    return call("TranslatorService.PrepareFonts");
+  /**
+   * PrepareFonts readies the fonts the page embeds into translated PDFs set
+   * in font, one of store.TranslationFonts.
+   */
+  prepareFonts(font: string): Promise<ExportFonts> {
+    return call("TranslatorService.PrepareFonts", font);
   },
   /** Remove deletes a finished task's record. */
   remove(id: string): Promise<void> {
@@ -641,12 +659,13 @@ export const TranslatorService = {
   },
   /**
    * SaveExport stores in the paper's folder the PDFs the page made of the
-   * translation into language created at createdAt: the translated PDF and,
-   * when not empty, the bilingual one. A bilingual PDF made earlier of the
-   * same translation is kept when none is given.
+   * translation into language created at createdAt, set in font: the
+   * translated PDF and, when not empty, the bilingual one. A bilingual PDF
+   * made earlier of the same translation is kept when none is given, if it
+   * is in the same font.
    */
-  saveExport(paperID: string, language: string, createdAt: string, translated: string, bilingual: string): Promise<LibraryPaper> {
-    return call("TranslatorService.SaveExport", paperID, language, createdAt, translated, bilingual);
+  saveExport(paperID: string, language: string, createdAt: string, font: string, translated: string, bilingual: string): Promise<LibraryPaper> {
+    return call("TranslatorService.SaveExport", paperID, language, createdAt, font, translated, bilingual);
   },
   /** SaveLayout stores the paragraphs the reader found in a paper. */
   saveLayout(paperID: string, layout: Layout): Promise<void> {
