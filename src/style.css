@@ -564,6 +564,19 @@ button.badge:hover { background: var(--accent-soft) !important; text-decoration:
 .provider-form h3 { font-size: 14px; }
 .test-box { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .test-box h4 { font-size: 12.5px; }
+/* A model picker in the settings (modelPicker in settings.ts): a button
+   shaped like the fields around it that opens the model menu. */
+.model-field { width: 100%; height: 32px; padding: 0 10px; justify-content: space-between; min-width: 0; }
+.row > .model-field { flex: 1; width: auto; }
+.model-field-name { overflow: hidden; text-overflow: ellipsis; }
+.model-field svg { flex: none; color: var(--muted); }
+.model-field[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+/* A key or password with its show/hide button inside the field's end. */
+.secret { position: relative; display: flex; }
+.secret > input { flex: 1; width: 100%; padding-right: 36px; }
+.secret-toggle { position: absolute; top: 2px; right: 2px; width: 28px; height: 28px; border-radius: 5px; }
+.secret-toggle[aria-pressed="true"] { color: var(--accent); }
+.secret-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .test-out { font-size: 12px; min-height: 18px; display: flex; gap: 6px; align-items: center; word-break: break-word; }
 .sync-auto { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding-left: 22px; }
 .sync-auto select { width: auto; }
