@@ -205,6 +205,10 @@ export class Overlay {
    * for its translation, in the layer of its page (.tr-wait). */
   private waitRefs: boolean | null = null;
   private waits = new Map<number, HTMLElement>();
+  /** Told of the blocks whose translation's text was set anew or taken
+   * away, or put back in its page after pdf.js took the layer out: the
+   * find bar marks its matches in them again (find.ts). */
+  onBlocks: ((ids: number[]) => void) | null = null;
 
   constructor(
     private pageDiv: (page: number) => HTMLElement | null,
@@ -221,6 +225,12 @@ export class Overlay {
     if (!doc) return;
     for (const [page, layer] of this.layers) for (const b of doc.byPage.get(page) ?? []) if (this.els.has(b.id)) this.render(layer, b);
     this.schedule();
+  }
+
+  /** block returns the element of a block's translation, once its page's
+   * layer is made. */
+  block(id: number): HTMLElement | undefined {
+    return this.els.get(id);
   }
 
   /** track follows the pointer over the view the overlay lies on, for
@@ -395,6 +405,7 @@ export class Overlay {
   attach(page: number, div: HTMLElement, drawn?: boolean) {
     if (!this.doc || !this.visible) return;
     let layer = this.layers.get(page);
+    const made = !layer;
     if (!layer) {
       layer = document.createElement("div");
       layer.className = "tr-layer";
@@ -433,7 +444,11 @@ export class Overlay {
       this.loadLinks(page);
     }
     layer.hidden = !this.visible;
-    if (layer.parentElement !== div) div.appendChild(layer);
+    if (layer.parentElement !== div) {
+      div.appendChild(layer);
+      // Taken out with the page's content, the blocks lost what marked them.
+      if (!made) this.onBlocks?.((this.doc.byPage.get(page) ?? []).map((b) => b.id).filter((id) => this.els.has(id)));
+    }
     if (drawn === true || (drawn === undefined && !this.sampled.has(page))) this.sampleBackdrops(page, div, layer);
     this.schedule();
     this.rehover();
@@ -517,6 +532,7 @@ export class Overlay {
       this.els.delete(b.id);
       this.pending.delete(b.id);
       this.blockLinks.delete(b.id);
+      if (el) this.onBlocks?.([b.id]);
       return;
     }
     if (!el) {
@@ -549,6 +565,7 @@ export class Overlay {
     if (this.made.get(el) !== marked) {
       this.made.set(el, marked);
       el.innerHTML = renderInline(marked, links);
+      this.onBlocks?.([b.id]);
     }
     const fit = fitted.get(fitKey(doc, b, text));
     if (fit === undefined) {
