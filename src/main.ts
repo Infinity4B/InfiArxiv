@@ -4,7 +4,7 @@ import { ensureAll, forget } from "./autopdf";
 import { CategoryList, dragPaper, emptyText, inView, libraryView, paperMenuItems } from "./categories";
 import { Discover } from "./discover";
 import { openLinksExternally } from "./extlinks";
-import { importReport, isFileDrag, isOutside } from "./importing";
+import { importReport, isFileDrag, isOutside, openPlan } from "./importing";
 import { openLayer } from "./keys";
 import { listAction, rovingRow } from "./listnav";
 import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
@@ -385,14 +385,36 @@ async function renameFromList(p: LibraryPaper) {
 }
 
 /** importPDFs imports the PDFs at paths, or those the user picks, and
- * tells in one toast what came in, what failed and what was skipped. */
-async function importPDFs(paths?: string[]) {
+ * tells in one toast what came in, what failed and what was skipped. The
+ * first paper that came in opens; it reports whether one did. */
+async function importPDFs(paths?: string[]): Promise<boolean> {
   const res = await run(() => (paths ? LibraryService.importPaths(paths) : LibraryService.import()));
-  if (!res) return;
+  if (!res) return false;
   for (const p of res.imported) upsertPaper(p);
   const report = importReport(res);
   if (report) toast(report.message, report.kind, report.ms);
-  if (res.imported.length) openPaperId.set(res.imported[0]!.id);
+  if (!res.imported.length) return false;
+  openPaperId.set(res.imported[0]!.id);
+  return true;
+}
+
+// PDFs opened with the app from Finder or dropped on its Dock icon, and
+// the paper of a clicked notification, wait on the Go side until the page
+// takes them: at start once the library is read, then whenever the Go side
+// says more came. Takes go one after another, so what comes during the
+// start opens after it.
+let opening: Promise<void> = Promise.resolve();
+function takeOpened(atStart: boolean): Promise<void> {
+  opening = opening
+    .then(async () => {
+      const opened = await LibraryService.takeOpened().catch(() => null);
+      const plan = openPlan(opened, atStart ? bootPaper : null, (id) => !!paperById(id));
+      if (plan.files.length && (await importPDFs(plan.files))) return;
+      if (plan.paper) openPaperId.set(plan.paper);
+      else if (atStart) await showView(null);
+    })
+    .catch((err) => console.error("open:", err));
+  return opening;
 }
 
 // Files dragged over the window show where they go; the Go side skips
@@ -604,9 +626,9 @@ async function showView(id: string | null) {
 
 /** The prompt to go on with the tasks interrupted when the app last quit. */
 let interruptedToast: Toast | null = null;
-/** Whether the library was read, and the paper to open once it is. */
+/** Whether the library was read: what the app is asked to open before
+ * then waits for the start. */
 let booted = false;
-let openOnBoot: string | null = null;
 
 openPaperId.on((id) => void showView(id));
 papers.on(() => renderLibrary());
@@ -656,11 +678,10 @@ function offerResume() {
   });
 }
 
-// A click on a translation's notification opens its paper; one that comes
-// before the library is read opens once it is.
-events.paperOpen.on((id) => {
-  if (!booted) openOnBoot = id;
-  else if (paperById(id)) openPaperId.set(id);
+// Files opened with the app, and clicks on a translation's notification;
+// those before the library is read wait for the start.
+events.openRequested.on(() => {
+  if (booted) void takeOpened(false);
 });
 // Settings: ⌘, from the app menu, and Ctrl+, in the window.
 events.settingsOpen.on(() => void openSettings());
@@ -783,12 +804,12 @@ void SyncService.status().then((s) => {
   settings.set(s);
   setPapers(list);
   tasks.set(ts);
-  // The paper the app was left reading opens again, if it is still in the
-  // library; otherwise the discover page shows.
+  // PDFs the app was launched with are imported and the first opens; else
+  // the paper of the notification clicked to launch it, or the one the app
+  // was left reading, if it is still in the library; otherwise the
+  // discover page shows.
   booted = true;
-  const first = [openOnBoot, bootPaper].find((id) => id && paperById(id));
-  if (first) openPaperId.set(first);
-  else await showView(null);
+  await takeOpened(true);
   offerResume();
   // Translations finished before PDFs were made on their own get theirs,
   // one at a time in the background.

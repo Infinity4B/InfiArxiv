@@ -148,6 +148,23 @@ export interface MoveProgress {
   total: number;
 }
 
+/**
+ * Opened is what the system asked the app to open since the page last
+ * took it.
+ */
+export interface Opened {
+  /**
+   * Files are the paths of the files opened with the app, in the order
+   * they came, to import.
+   */
+  files: string[];
+  /**
+   * Paper is the ID of the paper whose notification was clicked last,
+   * "" for none.
+   */
+  paper: string;
+}
+
 export interface Page {
   w: number;
   h: number;
@@ -582,6 +599,14 @@ export const LibraryService = {
   setTags(id: string, tags: string[]): Promise<LibraryPaper> {
     return call("LibraryService.SetTags", id, tags);
   },
+  /**
+   * TakeOpened returns what the system asked the app to open since the last
+   * call, and forgets it: files to import and the paper of a clicked
+   * notification.
+   */
+  takeOpened(): Promise<Opened> {
+    return call("LibraryService.TakeOpened");
+  },
 } as const;
 
 /** ArxivService searches arXiv. */
@@ -760,10 +785,13 @@ export const SyncService = {
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
   /**
-   * OpenPaper asks the page to open a paper, as when the user clicks the
-   * notification of its finished translation.
+   * OpenRequested tells the page that the system asked the app to open
+   * something: PDFs opened with it from Finder or dropped on its Dock icon,
+   * or the paper of a clicked notification. The page takes them with
+   * LibraryService.TakeOpened, and also does so once it has read the
+   * library, so what came before the page could hear this is not lost.
    */
-  paperOpen: event<string>("paper:open"),
+  openRequested: event<string>("open:requested"),
   /** TaskChanged is sent whenever a translation task changes. */
   taskChanged: event<Task>("task:changed"),
   /** PaperChanged is sent when a paper is added or changes. */

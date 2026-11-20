@@ -1,5 +1,5 @@
 // What the user is told after importing PDFs, and the drags that bring them.
-import type { ImportResult } from "./mygo";
+import type { ImportResult, Opened } from "./mygo";
 
 export interface ImportReport {
   message: string;
@@ -48,4 +48,23 @@ export function isFileDrag(types: Iterable<string> | ArrayLike<string> | null | 
  * viewport of width × height: the drag has left the window. */
 export function isOutside(x: number, y: number, width: number, height: number): boolean {
   return x <= 0 || y <= 0 || x >= width || y >= height;
+}
+
+/** What the page does with what the system asked the app to open. */
+export interface OpenPlan {
+  /** Files to import, of which the first imported paper opens. */
+  files: string[];
+  /** The paper to open otherwise, null for none. */
+  paper: string | null;
+}
+
+/**
+ * openPlan is what to open of opened, the files and the paper of a clicked
+ * notification the app was handed, falling back to fallback, as at start
+ * the paper the app was left reading. Papers not in the library (has) are
+ * passed over.
+ */
+export function openPlan(opened: Opened | null | undefined, fallback: string | null, has: (id: string) => boolean): OpenPlan {
+  const paper = [opened?.paper, fallback].find((id): id is string => !!id && has(id)) ?? null;
+  return { files: opened?.files ?? [], paper };
 }
