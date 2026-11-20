@@ -97,7 +97,8 @@ export class FindBar {
       this.offLayer = openLayer(this.el, () => this.close(), back);
     }
     this.setScope(scope);
-    // The scope was searched already, for what the bar had in it.
+    // Text given for the query is searched; the query the scope was just
+    // searched for is not searched again (see searched).
     this.search(1);
     this.input.focus();
     this.input.select();
