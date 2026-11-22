@@ -362,16 +362,27 @@ button.review-note:hover:not(:disabled) { background: var(--panel-2); color: var
 .find-bar.none .find-field { border-color: var(--danger); }
 .find-bar.none .find-count { color: var(--danger); }
 .find-bar .icon-btn { width: 28px; height: 28px; }
-.zoom .find-btn { margin-left: 2px; }
+.reader-nav .find-btn { margin-left: 2px; }
 .title-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .segmented { display: flex; background: var(--panel-2); border-radius: 7px; padding: 2px; flex: none; }
 .seg { height: 26px; border: 0; background: transparent; padding: 0 10px; gap: 5px; color: var(--muted); }
 .seg.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
 .seg:hover:not(:disabled):not(.active) { background: transparent; color: var(--text); }
-.zoom { display: flex; align-items: center; gap: 0; flex: none; }
+.zoom, .reader-nav { display: flex; align-items: center; gap: 0; flex: none; }
+.reader-nav .nav-btn { width: 28px; height: 28px; }
 .scale-label { width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
-.page-label { margin-left: 8px; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; min-width: 56px; }
+.page-jump { display: inline-flex; align-items: center; margin-left: 4px; }
+button.page-label {
+  height: 26px; min-width: 56px; padding: 0 7px; justify-content: center;
+  border: 0; border-radius: 6px; background: transparent;
+  font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px;
+}
+button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
+.page-edit { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.page-input { width: 44px; height: 24px; padding: 0 4px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; }
+.page-input[aria-invalid="true"], .confirm [aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent); }
+.page-total { white-space: nowrap; }
 .usage-chip { white-space: nowrap; font-variant-numeric: tabular-nums; cursor: default; }
 /* After the rules they override. */
 .fit1 .tb-actions .tb-label { display: none; }
@@ -387,6 +398,7 @@ button.review-note:hover:not(:disabled) { background: var(--panel-2); color: var
 .reader-toolbar.fit4 > button.primary .tb-short { display: inline; }
 .fit4 .task-pill { max-width: 160px; }
 .reader-toolbar.fit5 { gap: 6px; padding: 0 6px 0 12px; }
+.reader-toolbar.fit5 > .reader-nav, .reader-toolbar.fit5 > .outline-btn { display: none; }
 .fit5 .title-sub, .fit5 .review-note { display: none; }
 .fit5 .tb-actions { gap: 4px; }
 /* The notice keeps only its first sentence in a narrow reader. */
@@ -394,7 +406,44 @@ button.review-note:hover:not(:disabled) { background: var(--panel-2); color: var
   .reader-notice-why { display: none; }
 }
 
-.reader-stage { flex: 1; display: flex; min-height: 0; background: var(--stage); }
+.reader-body { flex: 1; display: flex; min-height: 0; position: relative; }
+/* The outline panel (#78): docked beside the pages when wide, floating
+   over the stage's left edge in a narrow reader. */
+.outline-panel {
+  width: 240px; flex: none; display: flex; flex-direction: column; min-height: 0;
+  background: var(--panel); border-right: 1px solid var(--border);
+}
+.outline-head {
+  height: 36px; flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 6px 0 12px; border-bottom: 1px solid var(--border);
+}
+.outline-head-title { font-size: 12px; font-weight: 600; color: var(--muted); }
+.outline-head .icon-btn { width: 26px; height: 26px; }
+.outline-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 1px; }
+.outline-item, .outline-group {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 5px 8px 5px calc(8px + var(--depth, 0) * 14px);
+  border-radius: 6px; font-size: 12.5px; line-height: 1.4; text-align: left;
+}
+.outline-item { height: auto; border: 0; background: transparent; color: var(--text); white-space: normal; }
+.outline-item:hover { background: var(--panel-2); }
+.outline-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.outline-item.active .outline-page { color: var(--accent); opacity: 0.8; }
+.outline-group { color: var(--muted); font-weight: 500; }
+.outline-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.outline-title.bold { font-weight: 600; }
+.outline-page { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--faint); }
+@container reader (max-width: 680px) {
+  .outline-panel {
+    position: absolute; top: 0; bottom: 0; left: 0; z-index: 20;
+    max-width: calc(100% - 32px); box-shadow: var(--shadow);
+  }
+}
+
+.reader-stage { flex: 1; display: flex; min-width: 0; min-height: 0; background: var(--stage); }
 .reader-stage.split .pdf-container + .pdf-container { border-left: 1px solid var(--border-strong); }
 .pdf-container { position: relative; flex: 1; overflow: auto; min-width: 0; }
 .pdf-container .pdfViewer { padding: 12px 0 40px; }
@@ -913,7 +962,7 @@ body.peek-original .tr-layer { visibility: hidden; }
 /* Rows and items in lists that scroll or clip: the ring goes inside. */
 .menu button:focus-visible, .model-opt:focus-visible, .cat-item:focus-visible, .nav-item:focus-visible,
 .settings-nav button:focus-visible, .provider-item:focus-visible, .seg:focus-visible, .sel-popover button:focus-visible,
-.task-pill .icon-btn:focus-visible {
+.task-pill .icon-btn:focus-visible, .outline-item:focus-visible {
   outline: 2px solid var(--focus-ring); outline-offset: -2px;
 }
 /* On a toast's own colour the ring takes the toast's text colour. */
@@ -933,8 +982,8 @@ button.link:active:not(:disabled) { background: none; opacity: 0.7; }
 /* ----------------------------------------------------------- selection */
 /* The app's own chrome is not text to select: a drag or a double click
    there selects nothing. */
-.titlebar, .sidebar, .reader-toolbar, .ask-head, .ask-meta, .msg-foot, .modal-head, .settings-nav,
-.menu, .model-menu, .sel-popover, .tasks-head, .library-head, .resizer, .segmented, .zoom,
+.titlebar, .sidebar, .reader-toolbar, .outline-panel, .ask-head, .ask-meta, .msg-foot, .modal-head, .settings-nav,
+.menu, .model-menu, .sel-popover, .tasks-head, .library-head, .resizer, .segmented, .zoom, .reader-nav,
 button, .chip, .tag, .badge, .field-label, .discover-head {
   -webkit-user-select: none; user-select: none;
 }
