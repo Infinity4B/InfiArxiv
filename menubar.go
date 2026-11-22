@@ -23,22 +23,19 @@ type menuCommand struct {
 	ID          string
 	Accelerator string
 	Type        mygo.MenuItemType
-	// Always says the command applies wherever the page is: the page never
-	// turns it off.
-	Always bool
 }
 
 // menuCommands are the menu bar's commands. Their names are those of
 // Command in src/shortcuts.ts, and their shortcuts those of SHORTCUTS there.
 var menuCommands = []menuCommand{
-	{ID: "sidebar", Accelerator: "Alt+CmdOrCtrl+S", Type: mygo.MenuItemCheckbox, Always: true},
-	{ID: "assistant", Accelerator: "Alt+CmdOrCtrl+A", Type: mygo.MenuItemCheckbox, Always: true},
-	{ID: "search", Accelerator: "CmdOrCtrl+K", Always: true},
+	{ID: "sidebar", Accelerator: "Alt+CmdOrCtrl+S", Type: mygo.MenuItemCheckbox},
+	{ID: "assistant", Accelerator: "Alt+CmdOrCtrl+A", Type: mygo.MenuItemCheckbox},
+	{ID: "search", Accelerator: "CmdOrCtrl+K"},
 	{ID: "viewOriginal", Accelerator: "CmdOrCtrl+1", Type: mygo.MenuItemRadio},
 	{ID: "viewTranslated", Accelerator: "CmdOrCtrl+2", Type: mygo.MenuItemRadio},
 	{ID: "viewSplit", Accelerator: "CmdOrCtrl+3", Type: mygo.MenuItemRadio},
 	{ID: "viewHover", Accelerator: "CmdOrCtrl+4", Type: mygo.MenuItemRadio},
-	{ID: "night", Type: mygo.MenuItemCheckbox, Always: true},
+	{ID: "night", Type: mygo.MenuItemCheckbox},
 	{ID: "find", Accelerator: "CmdOrCtrl+F"},
 	{ID: "findNext", Accelerator: "CmdOrCtrl+G"},
 	{ID: "findPrevious", Accelerator: "Shift+CmdOrCtrl+G"},
@@ -95,7 +92,7 @@ var appMenu struct {
 // menu is the app's menu bar: the standard menus, with Settings… (⌘,) in
 // the app menu, the panels and the reader's modes in the View menu before
 // its standard items, and a Reading menu. Until the page says what applies
-// (MenuService.SetState), the reader's commands are off.
+// (MenuService.SetState), its commands are off.
 func menu() *mygo.Menu {
 	labels := commandLabels()
 	cmd := func(id string) *mygo.MenuItem {
@@ -108,7 +105,7 @@ func menu() *mygo.Menu {
 			Label:       labels[id],
 			Type:        c.Type,
 			Accelerator: c.Accelerator,
-			Disabled:    !c.Always,
+			Disabled:    true,
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				_ = MenuCommand.Broadcast(id)
 			},
@@ -184,7 +181,7 @@ type MenuService struct{}
 // MenuState is what the page shows, as the menu bar's commands have it.
 type MenuState struct {
 	// Enabled are the commands that apply now; the menu turns the others
-	// off, except those that always apply.
+	// off.
 	Enabled []string `json:"enabled"`
 	// Checked are the checkbox and radio commands that are on: the panels
 	// shown, the reader's mode, night reading, the outline.
@@ -205,7 +202,7 @@ func (MenuService) SetState(s MenuState) {
 		if it == nil {
 			continue
 		}
-		on := c.Always || slices.Contains(s.Enabled, c.ID)
+		on := slices.Contains(s.Enabled, c.ID)
 		if it.IsEnabled() != on {
 			it.SetEnabled(on)
 		}

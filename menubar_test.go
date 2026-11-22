@@ -26,8 +26,8 @@ func TestMenuHasEveryCommand(t *testing.T) {
 		if it.Accelerator != c.Accelerator {
 			t.Errorf("%q: accelerator %q, want %q", c.ID, it.Accelerator, c.Accelerator)
 		}
-		// Until the page says what applies, only what always does is on.
-		if it.IsEnabled() != c.Always {
+		// Until the page says what applies, nothing is on.
+		if it.IsEnabled() {
 			t.Errorf("%q: enabled %v at start", c.ID, it.IsEnabled())
 		}
 	}
@@ -50,8 +50,8 @@ func TestMenuHasEveryCommand(t *testing.T) {
 func TestMenuStateTurnsCommandsOnAndOff(t *testing.T) {
 	m := menu()
 	var svc MenuService
-	svc.SetState(MenuState{Enabled: []string{"find", "viewOriginal", "viewSplit", "nope"}, Checked: []string{"viewSplit", "sidebar"}})
-	for id, want := range map[string]bool{"find": true, "viewOriginal": true, "viewSplit": true, "translate": false, "back": false, "sidebar": true, "search": true} {
+	svc.SetState(MenuState{Enabled: []string{"find", "viewOriginal", "viewSplit", "sidebar", "nope"}, Checked: []string{"viewSplit", "sidebar"}})
+	for id, want := range map[string]bool{"find": true, "viewOriginal": true, "viewSplit": true, "translate": false, "back": false, "sidebar": true, "search": false} {
 		if got := m.ItemByID(id).IsEnabled(); got != want {
 			t.Errorf("%q enabled = %v, want %v", id, got, want)
 		}
@@ -62,8 +62,8 @@ func TestMenuStateTurnsCommandsOnAndOff(t *testing.T) {
 		}
 	}
 	// The next state replaces it: the mode moves, the sidebar closes, and
-	// what no longer applies goes off, the panels' items excepted.
-	svc.SetState(MenuState{Enabled: []string{"viewHover"}, Checked: []string{"viewHover"}})
+	// what no longer applies goes off.
+	svc.SetState(MenuState{Enabled: []string{"viewHover", "sidebar"}, Checked: []string{"viewHover"}})
 	for id, want := range map[string]bool{"find": false, "viewSplit": false, "viewHover": true, "sidebar": true} {
 		if got := m.ItemByID(id).IsEnabled(); got != want {
 			t.Errorf("then %q enabled = %v, want %v", id, got, want)

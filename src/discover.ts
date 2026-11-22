@@ -17,6 +17,7 @@ import {
   type SortOrder,
 } from "./discoverflow";
 import { ArxivService, LibraryService, events, type Category, type LibraryPaper, type Paper } from "./mygo";
+import { withShortcut } from "./shortcuts";
 import { openPaperId, paperById, papers, upsertPaper } from "./state";
 import { texNode } from "./texmeta";
 import { clear, errorMessage, h, icon, isIME, toast } from "./ui";
@@ -65,6 +66,7 @@ export class Discover {
     this.input = h("input.search-input", {
       type: "search",
       placeholder: "搜索 arXiv：关键词、作者、arXiv ID 或链接（如 2401.01234）",
+      title: withShortcut("搜索 arXiv", "search"),
       onkeydown: (e: KeyboardEvent) => e.key === "Enter" && !isIME(e) && this.search(this.input.value),
     });
     this.sort = h(
@@ -128,9 +130,11 @@ export class Discover {
     clear(this.orphans, icon("message", 14), `已删除论文的对话（${n} 篇）`);
   }
 
-  focus() {
+  /** focus focuses the search box, its text selected with select. */
+  focus(select = false) {
     // Focusing the search box must not scroll the results back to the top.
     this.input.focus({ preventScroll: true });
+    if (select) this.input.select();
   }
 
   /** hide notes where the results are scrolled to, before the view leaves

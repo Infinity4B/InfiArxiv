@@ -7,6 +7,7 @@ import { wait } from "./mdblocks";
 import { StreamingMarkdown } from "./mdstream";
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread, type Turn } from "./mygo";
+import { withShortcut } from "./shortcuts";
 import { settings } from "./state";
 import { texNode } from "./texmeta";
 import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, setText, toast, usageText } from "./ui";
@@ -114,7 +115,7 @@ export class AssistantPanel {
             this.render();
             if (!this.paperId && this.showList) void this.loadOrphans();
           }),
-          iconButton("plus", "新对话", () => void this.newThread()),
+          iconButton("plus", withShortcut("新对话", "newChat"), () => void this.newThread()),
         ),
       ),
       h("div.ask-scroll", this.body, this.toEnd),
