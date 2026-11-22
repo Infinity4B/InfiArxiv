@@ -21,6 +21,8 @@ import { FindBar, type FindScope, type FindSide } from "./find";
 import { memory, startMode, startPlace, type Mode } from "./viewmemory";
 import { jumpTop, nextUntranslated, untranslatedTitle } from "./untranslated";
 import { translating } from "./waiting";
+import { night, setKeepImages, toggleNight } from "./night";
+import { keepImages } from "./nightimages";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -85,6 +87,8 @@ export class Reader {
   private editingPage = false;
   private pageLayer: (() => void) | null = null;
   private scaleLabel = h("span.scale-label", "100%");
+  /** Night reading's switch (#81), with the zoom controls. */
+  private nightBtn = iconButton("moon", "夜间阅读", () => toggleNight(), "night-btn");
   /** The zoom controls, which a narrow toolbar leaves to the "更多" menu. */
   private zoomGroup = h(
     "div.zoom",
@@ -92,6 +96,7 @@ export class Reader {
     this.scaleLabel,
     iconButton("plus", "放大 (⌘+)", () => this.zoom(ZOOM_STEP)),
     iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
+    this.nightBtn,
   );
   /** History, page-number jump and find controls; folded at the narrowest width. */
   private navGroup: HTMLElement;
@@ -204,7 +209,11 @@ export class Reader {
         if (view === this.primary) this.scaleLabel.textContent = `${Math.round(s * 100)}%`;
         if (view === this.left) this.scheduleSave();
       };
-      view.onPageRendered = (page, div, drawn) => overlay.attach(page, div, drawn);
+      view.onPageRendered = (page, div, drawn) => {
+        overlay.attach(page, div, drawn);
+        // The photos kept at night are copied from the canvas as drawn.
+        if (drawn) keepImages(div, view.imageCoords(page), night.value.on && night.value.keepImages);
+      };
       view.onStretch = (ms) => overlay.hold(ms);
       view.onUserInput = () => (this.driver = view);
       view.onJump = (from) => {
@@ -285,7 +294,25 @@ export class Reader {
     window.addEventListener("pagehide", () => this.flushSave());
     document.addEventListener("visibilitychange", () => document.hidden && this.flushSave());
     tasks.on(() => this.tasksChanged());
+    night.on(() => this.applyNight(), true);
     makingPDF.on(() => this.renderToolbar());
+  }
+
+  /** applyNight draws the pages, the translations over them and the
+   * toolbar's switch as night reading is now (night.ts): the pages'
+   * canvases inverted (.night in style.css), their photos, if the user
+   * wants, laid over them in their colours, and the translations set on
+   * the same dark. */
+  private applyNight() {
+    const { on, keepImages: keep } = night.value;
+    this.stage.classList.toggle("night", on);
+    this.ovLeft.setNight(on);
+    this.ovRight.setNight(on);
+    for (const view of [this.left, this.right]) for (const { page, div } of view.pageDivs()) keepImages(div, view.imageCoords(page), on && keep);
+    const b = this.nightBtn;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", String(on));
+    b.title = on ? "关闭夜间阅读" : "夜间阅读";
   }
 
   /** scheduleSave remembers how the open paper is shown, once the user
@@ -1032,6 +1059,11 @@ export class Reader {
       );
     }
     if (foldedOutline || foldedNav || foldedZoom) items.push(null);
+    // Night reading, and, while it is on, whether photos keep their colours.
+    const { on: nightOn, keepImages: keep } = night.value;
+    items.push(["moon", nightOn ? "关闭夜间阅读" : "夜间阅读", () => toggleNight()]);
+    if (nightOn) items.push(["image", keep ? "图片随页面反色" : "图片保持原色", () => setKeepImages(!keep)]);
+    items.push(null);
     // ... and its notice of untranslated paragraphs.
     const note = this.failedCount?.parentElement;
     if (note?.isConnected && getComputedStyle(note).display === "none") {

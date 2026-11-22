@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backdropAt, backdropOf, contrast, dominant, inkFor, pickColor, sampleBox, type Pixels, type RGB } from "./backdrop";
+import { backdropAt, backdropFor, backdropOf, colorAt, contrast, dominant, inkFor, luminance, nightColor, pickColor, sampleBox, type Pixels, type RGB } from "./backdrop";
 
 const WHITE: RGB = [255, 255, 255];
 const BLACK: RGB = [0, 0, 0];
@@ -138,5 +138,79 @@ describe("backdropAt", () => {
     const img = page(100, 80, [[0, 0, 100, 80, NAVY]]);
     const b = backdropAt(img, { x: 10, y: 10, w: 80, h: 40 });
     expect(b).toMatchObject({ dark: true, fg: "rgb(242 242 242)" });
+  });
+});
+
+describe("nightColor", () => {
+  it("turns white paper black and black ink white", () => {
+    expect(nightColor(WHITE)).toEqual([0, 0, 0]);
+    expect(nightColor(BLACK)).toEqual([255, 255, 255]);
+  });
+
+  it("keeps greys grey, inverted", () => {
+    expect(nightColor([200, 200, 200])).toEqual([55, 55, 55]);
+    expect(nightColor([128, 128, 128])).toEqual([127, 127, 127]);
+  });
+
+  it("is invert(1) then hue-rotate(180deg), as CSS draws them, clamped", () => {
+    // invert: (34 23 5); the matrix: R -0.574*34+1.43*23+0.144*5 = 14.12,
+    // G 0.426*34+0.43*23+0.144*5 = 25.09, B 0.426*34+1.43*23-0.856*5 = 43.09.
+    expect(nightColor(BLUE)).toEqual([14, 25, 43]);
+    // Pure red: invert (0 255 255); R 1.574 and B 0.574 of 255, clamped.
+    expect(nightColor([255, 0, 0])).toEqual([255, 146, 146]);
+  });
+
+  it("keeps the hue of a shading: a light blue box turns dark blue", () => {
+    const [r, g, b] = nightColor(BLUE);
+    expect(b).toBeGreaterThan(r);
+    expect(b).toBeGreaterThan(g);
+    expect(luminance(nightColor(BLUE))).toBeLessThan(0.05);
+  });
+
+  it("undoes itself, where nothing is clamped", () => {
+    for (const c of [BLUE, [128, 128, 128], [90, 110, 100]] as RGB[]) {
+      const back = nightColor(nightColor(c));
+      for (let i = 0; i < 3; i++) expect(Math.abs(back[i]! - c[i]!)).toBeLessThanOrEqual(1);
+    }
+  });
+});
+
+describe("backdropFor", () => {
+  it("is null by day on white paper, or on none to be sure of", () => {
+    expect(backdropFor(null)).toBeNull();
+    expect(backdropFor(WHITE)).toBeNull();
+    expect(backdropFor([253, 254, 252])).toBeNull();
+  });
+
+  it("is black with light ink in night reading on white paper", () => {
+    for (const c of [null, WHITE, [253, 254, 252] as RGB]) {
+      expect(backdropFor(c, true)).toEqual({ bg: "rgb(0 0 0)", fg: "rgb(242 242 242)", dark: true });
+    }
+  });
+
+  it("gives the inverted shading in night reading, with ink that reads on it", () => {
+    expect(backdropFor(BLUE, true)).toEqual({ bg: "rgb(14 25 43)", fg: "rgb(242 242 242)", dark: true });
+    // A dark box of the original turns light, with dark ink.
+    const navy = backdropFor(NAVY, true)!;
+    expect(navy.dark).toBe(false);
+    expect(navy.fg).toBe("rgb(22 22 22)");
+  });
+
+  it("is as backdropOf by day", () => {
+    expect(backdropFor(BLUE)).toEqual(backdropOf(many(BLUE, 20)));
+    expect(backdropOf(many(BLUE, 20), [], true)).toEqual(backdropFor(BLUE, true));
+  });
+});
+
+describe("colorAt", () => {
+  it("is the page's colour under a box, before any filter, and null on white", () => {
+    expect(colorAt(page(100, 80, [[20, 20, 60, 30, BLUE]]), { x: 20, y: 20, w: 60, h: 30 })).toEqual(BLUE);
+    expect(colorAt(page(100, 80), { x: 20, y: 20, w: 60, h: 30 })).toBeNull();
+  });
+
+  it("gives backdropAt its colour, inverted in night reading", () => {
+    const img = page(100, 80, [[20, 20, 60, 30, BLUE]]);
+    expect(backdropAt(img, { x: 20, y: 20, w: 60, h: 30 }, true)?.bg).toBe("rgb(14 25 43)");
+    expect(backdropAt(page(100, 80), { x: 20, y: 20, w: 60, h: 30 }, true)?.bg).toBe("rgb(0 0 0)");
   });
 });

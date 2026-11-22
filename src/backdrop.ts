@@ -32,6 +32,7 @@ export interface Backdrop {
 /** The ink on a light background (the one .tr-block has by default), and
  * on a dark one. */
 const DARK_INK: RGB = [0x16, 0x16, 0x16];
+const WHITE: RGB = [255, 255, 255];
 const LIGHT_INK: RGB = [0xf2, 0xf2, 0xf2];
 /** A colour whose every channel is at least this is white: the page's
  * paper, with the white of an anti-aliased edge. */
@@ -116,13 +117,48 @@ export function inkFor(bg: RGB): { ink: RGB; dark: boolean } {
   return dark ? { ink: LIGHT_INK, dark } : { ink: DARK_INK, dark };
 }
 
-/** backdropOf is what a translation is set on over the given pixels, or
- * null for white paper, which the style already has. */
-export function backdropOf(inside: readonly RGB[], outside: readonly RGB[] = []): Backdrop | null {
-  const c = pickColor(inside, outside);
-  if (!c || c.every((v) => v >= WHITE_FROM)) return null;
-  const { ink, dark } = inkFor(c);
-  return { bg: css(c), fg: css(ink), dark };
+/** The hue-rotate(180deg) of CSS (Filter Effects 1, feColorMatrix
+ * hueRotate at cos = -1, sin = 0): rows of 2L - I, L the luminance rows
+ * 0.213 0.715 0.072. It keeps greys grey and turns hues half way round. */
+const HUE_180: readonly RGB[] = [
+  [-0.574, 1.43, 0.144],
+  [0.426, 0.43, 0.144],
+  [0.426, 1.43, -0.856],
+];
+
+/** nightColor is what a colour of the page looks like in night reading
+ * (#81), under the page canvas's filter: invert(1) hue-rotate(180deg),
+ * which CSS applies in sRGB, clamping after the matrix. White paper turns
+ * black, black ink white, and hues stay what they were: a blue box turns
+ * dark blue, not orange. */
+export function nightColor([r, g, b]: RGB): RGB {
+  const inv = [255 - r, 255 - g, 255 - b] as const;
+  const row = (m: RGB) => Math.round(Math.min(255, Math.max(0, m[0] * inv[0] + m[1] * inv[1] + m[2] * inv[2])));
+  return [row(HUE_180[0]!), row(HUE_180[1]!), row(HUE_180[2]!)];
+}
+
+/** isWhite tells a colour is the page's white paper. */
+const isWhite = (c: RGB) => c.every((v) => v >= WHITE_FROM);
+
+/** backdropFor is what a translation is set on over a colour of the page
+ * (null: white paper, or none to be sure of). By day white paper gives
+ * null, which the style already has; in night reading the page is drawn
+ * inverted (nightColor), and so is the colour: white paper turns black,
+ * with light ink, and never null. */
+export function backdropFor(c: RGB | null, night = false): Backdrop | null {
+  if (!c || isWhite(c)) {
+    if (!night) return null;
+    c = WHITE;
+  }
+  const bg = night ? nightColor(c) : c;
+  const { ink, dark } = inkFor(bg);
+  return { bg: css(bg), fg: css(ink), dark };
+}
+
+/** backdropOf is what a translation is set on over the given pixels, or,
+ * by day, null for white paper, which the style already has. */
+export function backdropOf(inside: readonly RGB[], outside: readonly RGB[] = [], night = false): Backdrop | null {
+  return backdropFor(pickColor(inside, outside), night);
 }
 
 /** edgePoints lists points along the rectangle that is box grown by d on
@@ -170,8 +206,16 @@ export function sampleBox(img: Pixels, box: Box): { inside: RGB[]; outside: RGB[
   return { inside: read(edgePoints(box, -inset)), outside: read(edgePoints(box, OUTSET)) };
 }
 
-/** backdropAt is the backdrop of a box over a page's pixels, or null. */
-export function backdropAt(img: Pixels, box: Box): Backdrop | null {
+/** colorAt is the colour of the page under a box, from its pixels as
+ * pdf.js drew them (before any filter), or null for white paper or none to
+ * be sure of. */
+export function colorAt(img: Pixels, box: Box): RGB | null {
   const { inside, outside } = sampleBox(img, box);
-  return backdropOf(inside, outside);
+  const c = pickColor(inside, outside);
+  return c && !isWhite(c) ? c : null;
+}
+
+/** backdropAt is the backdrop of a box over a page's pixels, or null. */
+export function backdropAt(img: Pixels, box: Box, night = false): Backdrop | null {
+  return backdropFor(colorAt(img, box), night);
 }

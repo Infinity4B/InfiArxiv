@@ -466,6 +466,49 @@ button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(
    block is outlined and its magnifier, which shows the rest, is out. */
 .tr-block.overflow.find-clipped { box-shadow: inset 0 0 0 2px rgb(255 110 0 / 0.85); }
 .tr-block.overflow.find-clipped > .tr-mag { opacity: 1; pointer-events: auto; }
+/* Night reading (#81, night.ts): the stage's pages drawn inverted, white
+   paper black and black ink white, the hues turned back as they were, so
+   that a blue figure stays blue. Only the page's own canvases are: the text
+   layer, the find bar's matches and the selection over them keep their
+   colours, and the translations are set on the same dark (backdropFor in
+   backdrop.ts). The photos kept in their colours (nightimages.ts) are laid
+   over the canvas, inside .canvasWrapper's stacking context so they stay
+   above any detail view yet under the text layer, unfiltered. Exported PDFs
+   are made from the document, not from these canvases. */
+/* At night the stage is dark whatever the app's theme (custom properties
+   from :root stay in the app's theme once the CSS build lowers light-dark()). */
+.reader-stage.night {
+  color-scheme: dark;
+  --stage: #121316;
+  --border-strong: #3b3d44;
+  --panel: #1f2024;
+  --panel-2: #26272c;
+  --text: #e8e8ea;
+  --muted: #9a9aa2;
+  --progress: #b4b4bb;
+  --danger: #f5759b;
+}
+.reader-stage.night .pdfViewer .page { --page-bg-color: #000; }
+.reader-stage.night .canvasWrapper { position: relative; isolation: isolate; }
+.reader-stage.night .canvasWrapper > canvas { filter: invert(1) hue-rotate(180deg); }
+.night-images { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.night-images > canvas { position: absolute; display: block; margin: 0; }
+/* On black, the matches' yellow and the selection's red are deeper, and
+   need a little more of themselves to show as they do on white. */
+.reader-stage.night .pdfViewer .textLayer .highlight { --highlight-bg-color: rgb(255 200 40 / 0.45); --highlight-selected-bg-color: rgb(255 130 30 / 0.6); }
+.reader-stage.night ::highlight(find-match) { background-color: rgb(255 200 40 / 0.45); }
+.reader-stage.night ::highlight(find-current) { background-color: rgb(255 130 30 / 0.6); }
+.reader-stage.night .tr-block.find-hit { box-shadow: inset 0 0 0 100vmax rgb(255 200 40 / 0.28); }
+.reader-stage.night .tr-block.find-current { box-shadow: inset 0 0 0 100vmax rgb(255 130 30 / 0.38); }
+.reader-stage.night .tr-block.overflow.find-clipped { box-shadow: inset 0 0 0 2px rgb(255 130 30 / 0.9); }
+.reader-stage.night :is(.textLayer, .tr-block)::selection,
+.reader-stage.night :is(.textLayer, .tr-block) ::selection,
+.tr-pop.night::selection,
+.tr-pop.night ::selection { background: rgba(240, 90, 90, 0.4); }
+/* pdf.js lays a placeholder over each image, to copy it by right-clicking,
+   only to record where the images are (see PdfView): it would take the
+   text layer's pointer. */
+.textLayerImages { display: none; }
 
 .sel-popover {
   position: absolute; z-index: 30; display: flex; align-items: center; gap: 2px; padding: 4px;
@@ -756,10 +799,14 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .resizing, .resizing * { cursor: col-resize !important; user-select: none; }
 
 /* Translations, over the original paragraphs. */
-.tr-layer { position: absolute; inset: 0; z-index: 50; pointer-events: none; }
+/* The paper and ink a translation is set on where the page under it is
+   white (by day; --tr-bg and --tr-fg, set on each block, where it is not),
+   and at night, where the page is drawn inverted. */
+.tr-layer { position: absolute; inset: 0; z-index: 50; pointer-events: none; --tr-paper: #fff; --tr-ink: #161616; }
+.reader-stage.night .tr-layer { --tr-paper: #000; --tr-ink: #f2f2f2; }
 .tr-block {
   position: absolute; box-sizing: border-box; overflow: hidden; pointer-events: auto;
-  background: var(--tr-bg, #fff); color: var(--tr-fg, #161616); padding: 0 0.5px;
+  background: var(--tr-bg, var(--tr-paper)); color: var(--tr-fg, var(--tr-ink)); padding: 0 0.5px;
   font-family: var(--tr-font);
   line-height: 1.32; text-align: justify; text-justify: inter-character; word-break: break-word;
   user-select: text; -webkit-user-select: text; cursor: text;
@@ -793,7 +840,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   height: min(100%, calc(var(--total-scale-factor, 1) * 18px)); padding: 0 calc(var(--total-scale-factor, 1) * 24px) 0 0;
   display: flex; align-items: flex-end; justify-content: flex-end;
   font-size: calc(var(--total-scale-factor, 1) * 13px); line-height: 1; font-weight: 600; text-align: right;
-  background: linear-gradient(to bottom, transparent, var(--tr-bg, #fff) 70%);
+  background: linear-gradient(to bottom, transparent, var(--tr-bg, var(--tr-paper)) 70%);
   pointer-events: none; user-select: none; -webkit-user-select: none;
 }
 /* The magnifier, in the top right corner of a block set small or cut off.
@@ -804,8 +851,8 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   position: absolute; top: 2px; right: 2px; z-index: 1; box-sizing: border-box;
   width: 20px; height: 20px; max-height: 100%; margin: 0; padding: 0;
   display: flex; align-items: center; justify-content: center;
-  color: var(--tr-fg, #161616); background: var(--tr-bg, #fff);
-  border: 1px solid color-mix(in srgb, var(--tr-fg, #161616) 40%, transparent); border-radius: 5px;
+  color: var(--tr-fg, var(--tr-ink)); background: var(--tr-bg, var(--tr-paper));
+  border: 1px solid color-mix(in srgb, var(--tr-fg, var(--tr-ink)) 40%, transparent); border-radius: 5px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
   opacity: 0; pointer-events: none; cursor: pointer;
   user-select: none; -webkit-user-select: none;
@@ -815,7 +862,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .tr-layer:not(.hover) .tr-block:hover > .tr-mag,
 .tr-layer.hover .tr-block.shown > .tr-mag,
 .tr-mag:focus-visible, .tr-mag[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
-.tr-mag:hover { background: color-mix(in srgb, var(--tr-fg, #161616) 14%, var(--tr-bg, #fff)); }
+.tr-mag:hover { background: color-mix(in srgb, var(--tr-fg, var(--tr-ink)) 14%, var(--tr-bg, var(--tr-paper))); }
 .tr-mag:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 /* A paragraph the translation left in the original (#68): a dashed frame
    just outside the original's box, which neither covers it nor takes the
@@ -823,7 +870,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
    tooltip tells why. Both are in the warning colour, the side of --warn
    that reads on the page under them (.on-dark, as sampled for the
    translations), whatever the app's own theme: a PDF page is white in
-   both. Quiet enough to read past. */
+   both, and black in night reading. Quiet enough to read past. */
 .tr-failed {
   --tr-warn: #b45309;
   position: absolute; box-sizing: border-box; pointer-events: none; border-radius: 2px;
@@ -873,6 +920,13 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   user-select: text; -webkit-user-select: text;
 }
 .tr-pop.heading { font-weight: 600; line-height: 1.4; text-align: left; }
+/* At night the popover is dark whatever the app's theme, over a dark page. */
+.tr-pop.night {
+  color-scheme: dark;
+  background: #1f2024; color: #e8e8ea; border-color: #2f3036;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.tr-pop.night .tr-link:not(.boxed) { color: #9cc4ff; }
 .tr-pop:focus-visible { outline: none; }
 .tr-pop .tr-link:not(.boxed) { color: light-dark(#1d4f91, #9cc4ff); }
 :is(.tr-block, .tr-pop) .katex { font-size: 1em; }
@@ -881,7 +935,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
    between its boxes after the first. */
 .tr-nobr { white-space: nowrap; }
 .tr-wrap { white-space: normal; }
-:is(.tr-block, .tr-pop) ::selection { background: rgba(198, 40, 40, 0.28); }
+:is(.tr-block, .tr-pop)::selection, :is(.tr-block, .tr-pop) ::selection { background: rgba(198, 40, 40, 0.28); }
 /* The words a link of the original goes on: a citation, a figure, a URL.
    They select like the rest; a click that selects nothing follows them. */
 .tr-link { color: #1d4f91; cursor: pointer; }
@@ -922,8 +976,11 @@ body.peek-original .tr-layer { visibility: hidden; }
 .tr-layer.hover .tr-block { visibility: hidden; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .tr-layer.hover .tr-block.shown {
   visibility: visible; z-index: 2;
-  box-shadow: 0 0 0 3px #fff, 0 0 0 4px rgba(198, 40, 40, 0.35), 0 4px 14px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 0 0 3px var(--tr-bg, var(--tr-paper)), 0 0 0 4px rgba(198, 40, 40, 0.35), 0 4px 14px rgba(0, 0, 0, 0.16);
   animation: tr-show 90ms ease-out;
+}
+.reader-stage.night .tr-layer.hover .tr-block.shown {
+  box-shadow: 0 0 0 3px var(--tr-bg, var(--tr-paper)), 0 0 0 4px rgba(240, 90, 90, 0.45), 0 4px 18px rgba(0, 0, 0, 0.55);
 }
 @keyframes tr-show { from { opacity: 0; } }
 .row-tight { display: flex; align-items: center; gap: 8px; }
