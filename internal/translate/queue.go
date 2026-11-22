@@ -248,6 +248,11 @@ func (q *Queue) add(paperID string, resume bool, startPage int) (Task, error) {
 	if !engine.LoadLayout(q.lib.Dir(paperID)).Current() {
 		return Task{}, errors.New("还没有这篇论文的段落数据，请在阅读器中打开后再翻译")
 	}
+	// What it is expected to take, told as it is queued; the run predicts
+	// it again with the settings it starts with. Read before the queue is
+	// locked, so that the check for the same translation and the adding
+	// stay one step.
+	est, estErr := q.Estimate(paperID, resume)
 	q.mu.Lock()
 	for _, t := range q.tasks {
 		if t.PaperID == paperID && t.Target == s.TargetLanguage && t.Status.active() {
@@ -255,19 +260,15 @@ func (q *Queue) add(paperID string, resume bool, startPage int) (Task, error) {
 			return Task{}, errors.New("这篇论文的同语言翻译已在队列中")
 		}
 	}
-	q.mu.Unlock()
 	t := &Task{
 		ID: newID(), PaperID: paperID, Title: p.Title,
 		Source: s.SourceLanguage, Target: s.TargetLanguage,
 		Status: StatusQueued, Message: "等待翻译", Percent: -1,
 		CreatedAt: time.Now(), StartPage: max(startPage, 0), resume: resume,
 	}
-	// What it is expected to take, told as it is queued; the run predicts
-	// it again with the settings it starts with.
-	if est, err := q.Estimate(paperID, resume); err == nil && est.Batches > 0 {
+	if estErr == nil && est.Batches > 0 {
 		t.Estimate = &est
 	}
-	q.mu.Lock()
 	q.tasks = append(q.tasks, t)
 	q.mu.Unlock()
 	q.changed(t, true)
