@@ -1,7 +1,9 @@
-// Exporting a translation as PDF: the original PDF with each translated
-// paragraph covered and set in its place as real, selectable text, in a
-// subset of a system Chinese font. A bilingual PDF interleaves the original
-// pages with the translated ones.
+// Exporting a translation as PDF: the original PDF with the words of each
+// translated paragraph taken off its pages (strip.ts) and the translation
+// set in their place as real, selectable text, in a subset of a system
+// Chinese font. What else the page draws stays: a shaded box keeps its
+// shading, and its rules. A bilingual PDF interleaves the original pages
+// with the translated ones.
 import fontkit from "@pdf-lib/fontkit";
 import {
   PDFArray,
@@ -22,11 +24,13 @@ import {
   rgb,
   setCharacterSpacing,
 } from "pdf-lib";
+import type { RGB } from "./backdrop";
 import { fitLeading } from "./fit";
 import { inlineRuns } from "./inline";
 import { linkParts, linksIn, markLinks, matchLinks, toRect, type LinkState, type PageLink, type Rect } from "./links";
 import type { Block } from "./mygo";
 import { leading, pageRooms, type Box, type Room } from "./room";
+import { stripText } from "./strip";
 
 export interface ExportPage {
   /** pdf.js's viewport transform at scale 1, PDF space to top-left page space. */
@@ -50,7 +54,15 @@ export interface ExportInput {
   bilingual: boolean;
   title?: string;
   onProgress?: (done: number, total: number) => void;
+  /** The colour of a page (numbered from 1) under boxes of it, in top-left
+   * page units, as the page is drawn (backdrop.ts); null for white paper or
+   * none to be sure of. For the blocks whose words cannot be taken off,
+   * which are covered instead. Without it they are covered in white. */
+  backdrop?: (page: number, boxes: Rect[]) => Promise<(RGB | null)[]>;
 }
+
+const WHITE: RGB = [255, 255, 255];
+const box = (b: Block): Rect => ({ x: b.x, y: b.y, w: b.w, h: b.h });
 
 export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Array; bilingual?: Uint8Array }> {
   const doc = await PDFDocument.load(inp.original, { ignoreEncryption: true, updateMetadata: false });
@@ -77,21 +89,42 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     const page = pages[pageNo - 1];
     const vp = inp.pages[pageNo - 1];
     if (!page || !vp) continue;
+    const all = allByPage.get(pageNo) ?? blocks;
+    const rooms = pageRooms(all);
+    const laid = blocks.map((b) => {
+      const text = inp.items.get(b.id)!;
+      const links = linksIn(b, vp.links ?? []);
+      const marked = markLinks(text, matchLinks(text, links, b.text));
+      return { b, links, ...layBlock(b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols) };
+    });
+    // The original's words go from where the translations go: each
+    // block's, and those in what a translation takes past its block that
+    // are in no other block.
+    let found: number[] | null;
+    try {
+      found = stripText(page, vp.transform, laid.map((l) => ({ area: l.cover, own: l.b })), all);
+    } catch {
+      found = null;
+    }
+    // Where none went (the page could not be read, or a block's words are
+    // not text: outlines, an image), the block is covered instead, in the
+    // colour of the page under it.
+    const bare = laid.filter((_, i) => !found?.[i]);
+    const colors = bare.length && inp.backdrop ? await inp.backdrop(pageNo, bare.map((l) => box(l.b))).catch(() => []) : [];
+    const fill = new Map(bare.map((l, i) => [l, colors[i] ?? null]));
     isolate(page);
     // Draw in the page's visible space, y up from its bottom left, whatever
     // its crop box and rotation.
     const ctm = mul(invert(vp.transform), [1, 0, 0, -1, 0, vp.height]);
     page.pushOperators(pushGraphicsState(), concatTransformationMatrix(ctm[0]!, ctm[1]!, ctm[2]!, ctm[3]!, ctm[4]!, ctm[5]!));
-    const rooms = pageRooms(allByPage.get(pageNo) ?? blocks);
     const covers: Rect[] = [];
     const placed: { link: PageLink; rect: Rect }[] = [];
-    for (const b of blocks) {
-      const text = inp.items.get(b.id)!;
-      const links = linksIn(b, vp.links ?? []);
-      const marked = markLinks(text, matchLinks(text, links, b.text));
-      const set = drawBlock(page, vp.height, b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols);
-      covers.push(set.cover);
-      for (const l of set.links) placed.push({ link: links[l.link]!, rect: l.rect });
+    for (const l of laid) {
+      const c = fill.has(l) ? (fill.get(l) ?? WHITE) : undefined;
+      if (c) page.drawRectangle({ x: l.cover.x, y: vp.height - l.cover.y - l.cover.h, width: l.cover.w, height: l.cover.h, color: rgb(c[0] / 255, c[1] / 255, c[2] / 255) });
+      const set = drawBlock(page, vp.height, l.b, l);
+      covers.push(l.cover);
+      for (const k of set.links) placed.push({ link: l.links[k.link]!, rect: k.rect });
     }
     page.pushOperators(setCharacterSpacing(0), popGraphicsState());
     relink(page, vp.transform, covers, placed);
@@ -903,20 +936,34 @@ export function underlineRects<F extends Metrics>(set: SetBlock<F>, x0: number, 
   return out;
 }
 
-/** drawBlock sets a block's translation in face, its bold spans in bold,
- * its italic ones slanted and its underlined ones underlined, in its
- * room, and tells what it covers and where the links marked in it are. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face): { cover: Rect; links: { link: number; rect: Rect }[] } {
-  const heading = b.kind === "heading";
-  const maxW = Math.max(1, room.w - 2 * PAD);
+/** A block's translation set in its room (layBlock). */
+interface Laid {
+  set: SetBlock<Face>;
+  /** What the translation takes of the page: the original paragraph and
+   * what the translation takes past it, in top-left page units. */
+  cover: Rect;
+  room: Room;
+}
+
+/** layBlock sets a block's translation in face, its bold spans in bold, in
+ * its room, and tells what of the page it takes: no more of its room than
+ * it needs, which may hold what is not a block, and what overflowing text
+ * takes below that. */
+function layBlock(b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face): Laid {
   const set = setBlock(atomsOf(runsOf(text), face, bold, symbols), b, room);
-  const { size, lines, lineH, h, over } = set;
-  // Cover the original paragraph and what the translation takes past it:
-  // no more of its room than it needs, which may hold what is not a block,
-  // and what overflowing text takes below that.
+  const { lines, h, over } = set;
   const boxH = Math.max(b.h, over ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
   const boxW = Math.max(b.w, Math.min(room.w, Math.max(0, ...lines.map((l) => l.w)) + 2 * PAD));
-  page.drawRectangle({ x: b.x, y: pageH - b.y - boxH, width: boxW, height: boxH, color: rgb(1, 1, 1) });
+  return { set, cover: { x: b.x, y: b.y, w: boxW, h: boxH }, room };
+}
+
+/** drawBlock draws a block's translation as layBlock set it, its italic
+ * spans slanted and its underlined ones underlined, and tells where the
+ * links marked in it are. */
+function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid): { links: { link: number; rect: Rect }[] } {
+  const heading = b.kind === "heading";
+  const maxW = Math.max(1, room.w - 2 * PAD);
+  const { size, lines, lineH } = set;
   // Justify full lines of prose by spacing their characters.
   const spacing = lines.map((line, n) => {
     const chars = line.atoms.reduce((k, a) => k + [...a.text].length, 0);
@@ -950,7 +997,7 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, room: Room, text: str
   for (const u of underlineRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!)) {
     page.drawRectangle({ x: u.x, y: pageH - u.y - u.h, width: u.w, height: u.h, color: ink });
   }
-  return { cover: { x: b.x, y: b.y, w: boxW, h: boxH }, links: linkRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!) };
+  return { links: linkRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!) };
 }
 
 /** toBase64 encodes bytes for the Go bridge, which takes []byte as base64. */
