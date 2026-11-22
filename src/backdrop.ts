@@ -73,6 +73,9 @@ export function contrast(a: RGB, b: RGB): number {
 
 const css = ([r, g, b]: RGB) => `rgb(${r} ${g} ${b})`;
 
+/** isWhite tells a colour is the page's white paper. */
+const isWhite = (c: RGB) => c.every((v) => v >= WHITE_FROM);
+
 /** dominant returns the colour most samples are near, the mean of those
  * samples, and their share of all; the lighter one if two tie, as the
  * text on a page is darker than what it is set on. */
@@ -100,13 +103,16 @@ export function dominant(samples: readonly RGB[]): { color: RGB; share: number }
   return { color: bestColor, share: best!.n / samples.length };
 }
 
-/** pickColor finds the background of a box from pixels just inside its
- * edge, and, if those are no clear answer (text along the edge, a figure),
- * with those just outside it. It is null when there is none to be sure of. */
+/** pickColor finds the background of a box from pixels inside it, and, if
+ * those are no clear answer (dense text, a figure), with those just outside
+ * it. It is null when there is none to be sure of. White just outside does
+ * not outvote a shading the inside has the most of: a box that fits its
+ * shading tightly has the white paper around the shading just outside it. */
 export function pickColor(inside: readonly RGB[], outside: readonly RGB[] = []): RGB | null {
   const a = dominant(inside);
   if (a && a.share >= SURE_SHARE) return a.color;
   const b = dominant([...inside, ...outside]);
+  if (a && a.share >= MIN_SHARE && !isWhite(a.color) && (!b || isWhite(b.color))) return a.color;
   return b && b.share >= MIN_SHARE ? b.color : null;
 }
 
@@ -136,9 +142,6 @@ export function nightColor([r, g, b]: RGB): RGB {
   const row = (m: RGB) => Math.round(Math.min(255, Math.max(0, m[0] * inv[0] + m[1] * inv[1] + m[2] * inv[2])));
   return [row(HUE_180[0]!), row(HUE_180[1]!), row(HUE_180[2]!)];
 }
-
-/** isWhite tells a colour is the page's white paper. */
-const isWhite = (c: RGB) => c.every((v) => v >= WHITE_FROM);
 
 /** backdropFor is what a translation is set on over a colour of the page
  * (null: white paper, or none to be sure of). By day white paper gives

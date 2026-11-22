@@ -160,9 +160,15 @@ export class Overlay {
   /** Each layer's scale probe. */
   private probes = new WeakMap<HTMLElement, HTMLElement>();
   /** The colour of the page under each block, where it is not white
-   * (sampleBackdrops), as pdf.js drew it, and the pages read. */
+   * (sampleBackdrops), as pdf.js drew it, and the pages read. A page that
+   * could not be read (its view out of the document, its canvas not there)
+   * is not among them: it is read as soon as it can be (attach, resized). */
   private colors = new Map<number, RGB>();
   private sampled = new Set<number>();
+  /** Sees the layers take a size, as a view is put back in the document,
+   * and the page of each. */
+  private sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => this.resized(entries));
+  private layerPages = new WeakMap<HTMLElement, number>();
   /** Night reading (#81): the page is drawn inverted, and the colours the
    * translations are set on with it (backdrop). */
   private night = false;
@@ -291,6 +297,7 @@ export class Overlay {
     this.hideNow();
     for (const l of this.layers.values()) l.remove();
     this.layers.clear();
+    this.sizes?.disconnect();
     this.els.clear();
     this.marks.clear();
     this.waits.clear();
@@ -405,8 +412,9 @@ export class Overlay {
 
   /** attach puts the page's layer into its div, after pdf.js drew it.
    * drawn tells that the page's canvas has just been drawn (again): the
-   * colours under the translations are read from it. If it is not told, they
-   * are read if they have not been. */
+   * colours under the translations are read from it. Else they are read if
+   * they have not been: a canvas stretched for a zoom is still the whole
+   * page, and one being drawn is read again once it is (drawn). */
   attach(page: number, div: HTMLElement, drawn?: boolean) {
     if (!this.doc || !this.visible) return;
     let layer = this.layers.get(page);
@@ -445,6 +453,8 @@ export class Overlay {
         this.source.follow(link);
       });
       this.layers.set(page, layer);
+      this.layerPages.set(layer, page);
+      this.sizes?.observe(layer);
       for (const b of this.doc.byPage.get(page) ?? []) this.render(layer, b);
       this.loadLinks(page);
     }
@@ -454,32 +464,50 @@ export class Overlay {
       // Taken out with the page's content, the blocks lost what marked them.
       if (!made) this.onBlocks?.((this.doc.byPage.get(page) ?? []).map((b) => b.id).filter((id) => this.els.has(id)));
     }
-    if (drawn === true || (drawn === undefined && !this.sampled.has(page))) this.sampleBackdrops(page, div, layer);
+    if (drawn === true || !this.sampled.has(page)) this.sampleBackdrops(page, div, layer);
     this.schedule();
     this.rehover();
   }
 
   /** sampleBackdrops reads the colour under each block of a page from its
    * canvas: the canvas is read once, scaled to the page's units, and the
-   * blocks are looked up in that. A page with no canvas to read keeps white,
-   * and is read again when pdf.js draws it. */
+   * blocks are looked up in that. A page that cannot be read now keeps the
+   * colours it has (none, until it is first read), and is not taken as
+   * read: its layer has no size out of the document, and a page whose
+   * drawing was cancelled has no canvas until pdf.js draws it again. */
   private sampleBackdrops(page: number, div: HTMLElement, layer: HTMLElement) {
     const doc = this.doc;
     const probe = this.probes.get(layer);
-    // The page's own canvas, not a detail view or one night reading laid over it.
-    const canvas = div.querySelector<HTMLCanvasElement>(".canvasWrapper > canvas:not(.detailView)");
-    if (!doc || !probe || !canvas) return;
+    if (!doc || !probe) return;
     const scale = probe.getBoundingClientRect().width / PROBE;
     const r = layer.getBoundingClientRect();
-    const read = scale > 0 ? pagePixels(canvas, r.width / scale, r.height / scale) : null;
+    if (!(scale > 0) || !r.width || !r.height) return;
+    const canvas = pageCanvas(div, r);
+    const read = canvas && pagePixels(canvas, r.width / scale, r.height / scale);
+    if (!read) return;
     this.sampled.add(page);
     for (const b of doc.byPage.get(page) ?? []) {
       const was = this.colors.get(b.id);
-      const now = read && colorAt(read.img, { x: b.x * read.k, y: b.y * read.k, w: b.w * read.k, h: b.h * read.k });
+      const now = colorAt(read.img, { x: b.x * read.k, y: b.y * read.k, w: b.w * read.k, h: b.h * read.k });
       if (String(was) === String(now ?? undefined)) continue;
       if (now) this.colors.set(b.id, now);
       else this.colors.delete(b.id);
       this.repaint(b.id);
+    }
+  }
+
+  /** resized reads the pages whose layers have just taken a size, if they
+   * could not be read before: a view taken out of the document (the reader
+   * away, or split view closed) is put back where it was, and pdf.js does
+   * not draw its pages again, so attach is not called for them. */
+  private resized(entries: ResizeObserverEntry[]) {
+    if (!this.doc || !this.visible) return;
+    for (const e of entries) {
+      const layer = e.target as HTMLElement;
+      const page = this.layerPages.get(layer);
+      const div = layer.parentElement;
+      if (page === undefined || this.layers.get(page) !== layer || this.sampled.has(page) || !div) continue;
+      if (e.contentRect.width > 0 && e.contentRect.height > 0) this.sampleBackdrops(page, div, layer);
     }
   }
 
@@ -929,6 +957,23 @@ function flashMark(m: HTMLElement) {
   void m.offsetWidth;
   m.classList.add("flash");
   m.addEventListener("animationend", () => m.classList.remove("flash"), { once: true });
+}
+
+/** pageCanvas returns the canvas pdf.js drew a page on whole, the one that
+ * covers the page's layer (r): not a detail view, which pdf.js draws over
+ * the part of a page zoomed far in that shows (its class, detailView, is
+ * set only with enableOptimizedPartialRendering), nor one night reading
+ * laid over it. Null while there is none: pdf.js takes the canvas away as
+ * it cancels a drawing, until it draws the page again. */
+function pageCanvas(div: HTMLElement, r: DOMRect): HTMLCanvasElement | null {
+  const slack = Math.max(1, r.width * 0.01);
+  const near = (a: number, b: number) => Math.abs(a - b) <= slack;
+  for (const c of div.querySelectorAll<HTMLCanvasElement>(".canvasWrapper > canvas")) {
+    if (!c.width || !c.height) continue;
+    const b = c.getBoundingClientRect();
+    if (near(b.left, r.left) && near(b.top, r.top) && near(b.right, r.right) && near(b.bottom, r.bottom)) return c;
+  }
+  return null;
 }
 
 /** paintBackdrop sets the colours a translation is set on, or lets it have
