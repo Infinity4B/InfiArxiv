@@ -444,8 +444,29 @@ button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(
 }
 
 .reader-stage { flex: 1; display: flex; min-width: 0; min-height: 0; background: var(--stage); }
-.reader-stage.split .pdf-container + .pdf-container { border-left: 1px solid var(--border-strong); }
 .pdf-container { position: relative; flex: 1; overflow: auto; min-width: 0; }
+/* Split view (#80): the original takes --split of the stage, less the
+   divider's line, and the translation the rest (SplitDivider). The divider
+   is a line with a wider grip, over the edges of the views beside it. */
+.reader-stage.split > .pdf-container:first-child { flex: 0 0 calc((100% - 1px) * var(--split, 0.5)); }
+.split-divider {
+  flex: none; width: 5px; margin: 0 -2px; position: relative; z-index: 5; cursor: col-resize;
+  -webkit-user-select: none; user-select: none; touch-action: none;
+}
+.split-divider::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--border-strong); }
+.split-divider:hover, .split-divider.dragging { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.split-divider:focus-visible { outline: none; background: color-mix(in srgb, var(--focus-ring) 55%, transparent); }
+/* The paragraph under the pointer on the other side (SplitPairing): a light
+   frame drawn outside its box, beyond the dashed mark of a paragraph left
+   untranslated (.tr-failed) and clear of the find bar's marks, which are
+   inside it; on a translation shown, around the translation itself. */
+.reader-stage { --pair-ring: rgb(198 40 40 / 0.42); }
+.reader-stage.night { --pair-ring: rgb(240 90 90 / 0.55); }
+.pair-frame {
+  position: absolute; box-sizing: border-box; z-index: 51; pointer-events: none; border-radius: 2px;
+  outline: 1.5px solid var(--pair-ring); outline-offset: 4px;
+}
+.tr-block.paired { z-index: 1; outline: 1.5px solid var(--pair-ring); outline-offset: 4px; }
 .pdf-container .pdfViewer { padding: 12px 0 40px; }
 /* The shadow follows the theme chosen (color-scheme), as light-dark() does,
    not only the system's. */
