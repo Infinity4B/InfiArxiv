@@ -53,6 +53,16 @@ export interface DownloadInfo {
   total: number;
 }
 
+export interface Estimate {
+  blocks: number;
+  batches: number;
+  sourceChars: number;
+  inputTokens: number;
+  outputTokens: number;
+  cost?: number;
+  currency?: string;
+}
+
 /** ExportFonts are the fonts of exported PDFs, served as font://localhost/<name>. */
 export interface ExportFonts {
   regular: string;
@@ -330,6 +340,7 @@ export interface Task {
   updatedAt: string;
   usage?: Totals;
   startPage?: number;
+  estimate?: Estimate;
 }
 
 export interface Thread {
@@ -641,6 +652,15 @@ export const TranslatorService = {
   /** ClearFinished deletes the records of finished tasks. */
   clearFinished(): Promise<void> {
     return call("TranslatorService.ClearFinished");
+  },
+  /**
+   * Estimate predicts the tokens and, with the translation model's price
+   * set, the cost of translating a paper with the current settings: all of
+   * it, or with resume only what its translation lacks. It is zero until the
+   * reader has found the paper's paragraphs (SaveLayout).
+   */
+  estimate(paperID: string, resume: boolean): Promise<Estimate> {
+    return call("TranslatorService.Estimate", paperID, resume);
   },
   /**
    * HasLayout reports whether a paper's paragraphs were found with the

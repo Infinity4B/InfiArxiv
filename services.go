@@ -1128,6 +1128,18 @@ func (TranslatorService) Start(paperID string, startPage int) (translate.Task, e
 	return q.Add(paperID, startPage)
 }
 
+// Estimate predicts the tokens and, with the translation model's price
+// set, the cost of translating a paper with the current settings: all of
+// it, or with resume only what its translation lacks. It is zero until the
+// reader has found the paper's paragraphs (SaveLayout).
+func (TranslatorService) Estimate(paperID string, resume bool) (engine.Estimate, error) {
+	q, err := queue()
+	if err != nil {
+		return engine.Estimate{}, err
+	}
+	return q.Estimate(paperID, resume)
+}
+
 // Tasks lists translation tasks, newest first.
 func (TranslatorService) Tasks() ([]translate.Task, error) {
 	q, err := queue()

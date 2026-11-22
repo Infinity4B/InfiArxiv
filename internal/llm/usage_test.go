@@ -96,3 +96,13 @@ func TestFormatCost(t *testing.T) {
 		}
 	}
 }
+
+func TestSince(t *testing.T) {
+	before := Totals{Requests: 2, InputTokens: 100, OutputTokens: 50, Cost: 1, Currency: "CNY"}
+	after := Totals{Requests: 5, Unreported: 1, InputTokens: 400, CachedTokens: 30, OutputTokens: 200, ReportedCost: 0.5, Cost: 3}
+	got := after.Since(before)
+	want := Totals{Requests: 3, Unreported: 1, InputTokens: 300, CachedTokens: 30, OutputTokens: 150, ReportedCost: 0.5}
+	if got != want {
+		t.Fatalf("Since = %+v, want %+v", got, want)
+	}
+}

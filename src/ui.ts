@@ -1,7 +1,7 @@
 // Small DOM helpers shared by the views.
 
 import { strayFocus, tabStops, trapTab } from "./focustrap";
-import type { Totals } from "./mygo";
+import type { Estimate, Totals } from "./mygo";
 import { Countdown, countText, type ToastKind, ToastStack, toastLife } from "./toastflow";
 
 type Child = Node | string | number | false | null | undefined | Child[];
@@ -520,6 +520,31 @@ export function costText(v: number, currency = "CNY"): string {
   const sign = currency === "USD" ? "$" : "¥";
   const digits = v >= 1 ? 2 : Math.min(Math.max(2, 1 - Math.floor(Math.log10(v))), 6);
   return `${sign}${v.toFixed(digits)}`;
+}
+
+/** approxCount rounds a predicted count the way it is said: "12 万",
+ * "3.4 万", "8,600". */
+function approxCount(n: number): string {
+  if (n >= 1e4) {
+    const w = n / 1e4;
+    return `${w < 10 ? String(Number(w.toFixed(1))) : Math.round(w)} 万`;
+  }
+  return count(n >= 1000 ? Math.round(n / 100) * 100 : n);
+}
+
+/** estimateText tells in a line what translating is predicted to take,
+ * "预计约 12 万 tokens，约 ¥0.15", in the currency of the model's price, or
+ * the tokens alone when it has none; "" with nothing to translate.
+ * detailed tells input and output apart, to be read beside the usage. */
+export function estimateText(e: Estimate | null | undefined, detailed = false): string {
+  if (!e?.batches) return "";
+  const cost = e.cost ? costText(e.cost, e.currency) : "";
+  if (detailed) {
+    const parts = [`翻译前预计：输入 ${count(e.inputTokens)}`, `输出 ${count(e.outputTokens)} tokens`];
+    if (cost) parts.push(`费用约 ${cost}`);
+    return parts.join(" · ");
+  }
+  return `预计约 ${approxCount(e.inputTokens + e.outputTokens)} tokens${cost ? `，约 ${cost}` : ""}`;
 }
 
 /** usageText describes the tokens a translation or an answer took and what
