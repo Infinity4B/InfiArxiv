@@ -46,6 +46,18 @@ describe("pickColor", () => {
     expect(pickColor(inside, outside)).toEqual(BLUE);
   });
 
+  it("leaves out the white paper just outside a box that fits a shading tightly", () => {
+    // The shading is the most of the inside, short of half; the white all
+    // round the box would outvote it.
+    const inside = [...many(BLUE, 8), ...many(BLACK, 6), ...many([120, 120, 120], 3), ...many([180, 180, 180], 3)];
+    expect(pickColor(inside, many(WHITE, 20))).toEqual(BLUE);
+  });
+
+  it("keeps the white just outside a box on white paper", () => {
+    const inside = [...many(WHITE, 6), ...many(BLACK, 8), ...many([120, 120, 120], 6)];
+    expect(pickColor(inside, many(WHITE, 20))).toEqual(WHITE);
+  });
+
   it("gives none when nothing is in the majority", () => {
     const noisy: RGB[] = Array.from({ length: 20 }, (_, i) => [i * 12, 255 - i * 12, (i * 50) % 256]);
     expect(pickColor(noisy, noisy)).toBeNull();
@@ -212,5 +224,75 @@ describe("colorAt", () => {
     const img = page(100, 80, [[20, 20, 60, 30, BLUE]]);
     expect(backdropAt(img, { x: 20, y: 20, w: 60, h: 30 }, true)?.bg).toBe("rgb(14 25 43)");
     expect(backdropAt(page(100, 80), { x: 20, y: 20, w: 60, h: 30 }, true)?.bg).toBe("rgb(0 0 0)");
+  });
+});
+
+/** The shaded frame round the title and abstract of a paper's first page
+ * (Guava, arXiv 2606.18363), and lines of text set in it (#136). */
+const FRAME: RGB = [243, 246, 244];
+/** Grey edges of glyphs, as anti-aliasing draws them, which split the votes. */
+const EDGES: RGB[] = [[90, 90, 90], [150, 152, 151], [200, 202, 201]];
+
+/** text paints n lines of glyphs from x,y across w: each an ink stem with
+ * an anti-aliased column on each side, every other one as tall as the line
+ * (capitals, ascenders), the rest from 0.3 of it down (x-height). The first
+ * glyph starts at x, and the last ends near x + w: justified. */
+function text(x: number, y: number, w: number, n: number, size: number, lead: number, stem: number, gap: number): [number, number, number, number, RGB][] {
+  const out: [number, number, number, number, RGB][] = [];
+  for (let l = 0; l < n; l++)
+    for (let gx = x, k = 0; gx + stem + 2 <= x + w; gx += stem + 2 + gap, k++) {
+      const tall = k % 2 === 0;
+      const top = y + l * lead + (tall ? 0 : Math.round(size * 0.3));
+      const h = Math.round(size * (tall ? 1 : 0.7));
+      out.push([gx, top, 1, h, EDGES[k % 3]!], [gx + 1, top, stem, h, BLACK], [gx + 1 + stem, top, 1, h, EDGES[(k + 1) % 3]!]);
+    }
+  return out;
+}
+
+describe("colorAt in a shaded frame", () => {
+  it("finds the frame under a large title, two lines of bold glyphs", () => {
+    const box = { x: 40, y: 30, w: 200, h: 40 };
+    const img = page(300, 120, [[20, 10, 260, 100, FRAME], ...text(40, 30, 200, 2, 18, 22, 3, 4)]);
+    expect(colorAt(img, box)).toEqual(FRAME);
+    // At night, the frame as the page's filter draws it, with light ink.
+    expect(backdropAt(img, box, true)).toEqual(backdropFor(FRAME, true));
+    expect(backdropAt(img, box, true)?.dark).toBe(true);
+  });
+
+  it("finds the frame under a justified paragraph, glyphs at both ends of every line", () => {
+    const box = { x: 40, y: 30, w: 200, h: 58 };
+    const img = page(300, 120, [[20, 10, 260, 100, FRAME], ...text(40, 30, 200, 5, 10, 12, 1, 2)]);
+    expect(colorAt(img, box)).toEqual(FRAME);
+  });
+
+  it("finds the frame under a box that fits it tightly, white paper just outside", () => {
+    // The frame one pixel round the box: the samples outside are all white,
+    // and the frame is the most of those inside, short of half.
+    const box = { x: 40, y: 40, w: 120, h: 58 };
+    const img = page(200, 140, [[39, 39, 122, 60, FRAME], ...text(40, 40, 120, 5, 10, 12, 1, 1)]);
+    const { inside, outside } = sampleBox(img, box);
+    expect(dominant(inside)).toMatchObject({ color: FRAME });
+    expect(dominant(inside)!.share).toBeLessThan(0.5);
+    expect(outside.every((c) => c.every((v) => v === 255))).toBe(true);
+    expect(colorAt(img, box)).toEqual(FRAME);
+  });
+
+  it("finds the frame under a large title that fits it tightly", () => {
+    const box = { x: 40, y: 40, w: 120, h: 40 };
+    const img = page(200, 120, [[39, 39, 122, 42, FRAME], ...text(40, 40, 120, 2, 18, 22, 3, 1)]);
+    expect(colorAt(img, box)).toEqual(FRAME);
+  });
+
+  it("keeps a paragraph on white paper just below the frame white", () => {
+    // The frame ends a pixel above the box: the samples above it are in it.
+    const box = { x: 40, y: 60, w: 200, h: 58 };
+    const img = page(300, 140, [[20, 10, 260, 49, FRAME], ...text(40, 60, 200, 5, 10, 12, 1, 1)]);
+    expect(colorAt(img, box)).toBeNull();
+    expect(backdropAt(img, box, true)?.bg).toBe("rgb(0 0 0)");
+  });
+
+  it("keeps a dense paragraph on white paper white", () => {
+    const box = { x: 40, y: 40, w: 120, h: 58 };
+    expect(colorAt(page(200, 140, text(40, 40, 120, 5, 10, 12, 1, 1)), box)).toBeNull();
   });
 });

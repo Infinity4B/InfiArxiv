@@ -5,7 +5,7 @@ import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { translationFont } from "./appearance";
 import { backdropFor, colorAt, type Backdrop, type RGB } from "./backdrop";
-import { pagePixels } from "./pagepixels";
+import { coversPage, pagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
@@ -960,19 +960,13 @@ function flashMark(m: HTMLElement) {
 }
 
 /** pageCanvas returns the canvas pdf.js drew a page on whole, the one that
- * covers the page's layer (r): not a detail view, which pdf.js draws over
- * the part of a page zoomed far in that shows (its class, detailView, is
- * set only with enableOptimizedPartialRendering), nor one night reading
- * laid over it. Null while there is none: pdf.js takes the canvas away as
- * it cancels a drawing, until it draws the page again. */
+ * covers the page's layer (r; coversPage): not a detail view, whose class,
+ * detailView, pdf.js sets only with enableOptimizedPartialRendering, nor
+ * one night reading laid over it. Null while there is none: pdf.js takes
+ * the canvas away as it cancels a drawing, until it draws the page again. */
 function pageCanvas(div: HTMLElement, r: DOMRect): HTMLCanvasElement | null {
-  const slack = Math.max(1, r.width * 0.01);
-  const near = (a: number, b: number) => Math.abs(a - b) <= slack;
-  for (const c of div.querySelectorAll<HTMLCanvasElement>(".canvasWrapper > canvas")) {
-    if (!c.width || !c.height) continue;
-    const b = c.getBoundingClientRect();
-    if (near(b.left, r.left) && near(b.top, r.top) && near(b.right, r.right) && near(b.bottom, r.bottom)) return c;
-  }
+  for (const c of div.querySelectorAll<HTMLCanvasElement>(".canvasWrapper > canvas"))
+    if (c.width && c.height && coversPage(c.getBoundingClientRect(), r)) return c;
   return null;
 }
 

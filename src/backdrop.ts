@@ -47,6 +47,10 @@ const MIN_SHARE = 0.35;
 /** The share the samples inside the box need to be believed without those
  * just outside it. */
 const SURE_SHARE = 0.5;
+/** The share of white the samples inside a box need for the white just
+ * outside it to count (pickColor): a rounded corner of a shading the box
+ * fits may show a little. */
+const WHITE_INSIDE = 0.1;
 /** Samples are taken at most this far apart along an edge. */
 const EDGE_STEP = 6;
 const EDGE_MIN = 3;
@@ -103,16 +107,18 @@ export function dominant(samples: readonly RGB[]): { color: RGB; share: number }
   return { color: bestColor, share: best!.n / samples.length };
 }
 
-/** pickColor finds the background of a box from pixels inside it, and, if
- * those are no clear answer (dense text, a figure), with those just outside
- * it. It is null when there is none to be sure of. White just outside does
- * not outvote a shading the inside has the most of: a box that fits its
- * shading tightly has the white paper around the shading just outside it. */
+/** pickColor finds the background of a box from pixels just inside its
+ * edge, and, if those are no clear answer (text along the edge, a figure),
+ * with those just outside it. It is null when there is none to be sure of.
+ * The white paper just outside a box with next to no white inside it is
+ * left out: the box is not on it, but fits a shading tightly, which the
+ * paper is around (a title or an abstract in a shaded frame); it would
+ * outvote the shading, which the text inside splits the votes of. */
 export function pickColor(inside: readonly RGB[], outside: readonly RGB[] = []): RGB | null {
   const a = dominant(inside);
   if (a && a.share >= SURE_SHARE) return a.color;
-  const b = dominant([...inside, ...outside]);
-  if (a && a.share >= MIN_SHARE && !isWhite(a.color) && (!b || isWhite(b.color))) return a.color;
+  const paper = inside.filter(isWhite).length >= inside.length * WHITE_INSIDE;
+  const b = dominant([...inside, ...(paper ? outside : outside.filter((c) => !isWhite(c)))]);
   return b && b.share >= MIN_SHARE ? b.color : null;
 }
 
