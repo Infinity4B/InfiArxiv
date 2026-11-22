@@ -154,6 +154,11 @@ export class PdfView {
       // text layer's own selection follows the glyphs.
       enableSelectionRendering: false,
       annotationMode: pdfjs.AnnotationMode.ENABLE,
+      // Where each page drew its images, recorded as it is first drawn,
+      // for night reading to keep photos in their colours (nightimages.ts).
+      // pdf.js would also lay a placeholder for right-clicking over each
+      // image this big or bigger: none is.
+      imagesRightClickMinSize: Number.MAX_SAFE_INTEGER,
     });
     this.linkService.setViewer(this.viewer);
     // pdf.js tells its history the place a jump leaves, once it knows the
@@ -684,6 +689,18 @@ export class PdfView {
       else this.scale = s.scale;
     }
     return this.scale !== before;
+  }
+
+  /** imageCoords returns where a page (1-based) drew its images, as
+   * pdf.js records them on its first draw (see nightimages.ts), or null
+   * before it is drawn. */
+  imageCoords(n: number): ArrayLike<number> | null {
+    return (this.viewer.getPageView(n - 1) as { imageCoordinates?: ArrayLike<number> | null } | undefined)?.imageCoordinates ?? null;
+  }
+
+  /** pageDivs lists the elements of the pages, drawn or not. */
+  pageDivs(): { page: number; div: HTMLElement }[] {
+    return [...this.viewerEl.querySelectorAll<HTMLElement>(".page[data-page-number]")].map((div) => ({ page: Number(div.dataset.pageNumber), div }));
   }
 
   /** pageDiv returns the element of a page (1-based). */

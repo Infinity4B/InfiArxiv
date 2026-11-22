@@ -39,7 +39,8 @@ const PROBE_SIDE = 48;
 export function imageBoxes(coords: ArrayLike<number>): ImageBox[] {
   const out: ImageBox[] = [];
   for (let i = 0; i + 5 < coords.length; i += 6) {
-    const [x1, y1, x2, y2, x3, y3] = Array.from({ length: 6 }, (_, k) => coords[i + k]!);
+    const at = (k: number) => coords[i + k]!;
+    const [x1, y1, x2, y2, x3, y3] = [at(0), at(1), at(2), at(3), at(4), at(5)];
     // The fourth corner is opposite the first.
     const xs = [x1, x2, x3, x2 + x3 - x1];
     const ys = [y1, y2, y3, y2 + y3 - y1];

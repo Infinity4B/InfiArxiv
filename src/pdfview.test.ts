@@ -37,6 +37,8 @@ interface FakeViewer {
   log: string[];
   currentScaleValue: string;
   currentScale: number;
+  imagesRightClickMinSize?: number;
+  imageCoords?: Map<number, ArrayLike<number> | null>;
 }
 const viewerDocs: unknown[] = [];
 /** The find controllers made, newest last: what each was asked, as
@@ -146,8 +148,11 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
     private value = "auto";
     private scale = 1;
     private container: FakeEl;
-    constructor(opts: { container: FakeEl }) {
+    imagesRightClickMinSize?: number;
+    imageCoords = new Map<number, ArrayLike<number> | null>();
+    constructor(opts: { container: FakeEl; imagesRightClickMinSize?: number }) {
       this.container = opts.container;
+      this.imagesRightClickMinSize = opts.imagesRightClickMinSize;
       viewers.push(this as unknown as FakeViewer);
     }
     setDocument(doc: unknown) {
@@ -175,8 +180,8 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
       this.value = String(this.scale);
       this.log.push(`stretch ${this.scale} ${drawingDelay}`);
     }
-    getPageView() {
-      return { width: PAGE_W * this.scale, scale: this.scale };
+    getPageView(i: number) {
+      return { width: PAGE_W * this.scale, scale: this.scale, imageCoordinates: this.imageCoords.get(i) ?? null };
     }
   }
   class PDFFindController {
@@ -595,5 +600,18 @@ describe("PdfView navigation and outline", () => {
 
     await view.close();
     expect(await view.outline()).toEqual([]);
+  });
+});
+
+describe("PdfView.imageCoords", () => {
+  it("asks pdf.js to record image coordinates and returns them by 1-based page", () => {
+    const view = new PdfView();
+    const viewer = viewers[viewers.length - 1]!;
+    expect(viewer.imagesRightClickMinSize).toBe(Number.MAX_SAFE_INTEGER);
+    expect(view.imageCoords(1)).toBeNull();
+    const coords = new Float32Array([0.1, 0.2, 0.1, 0.5, 0.6, 0.2]);
+    viewer.imageCoords!.set(0, coords);
+    expect(view.imageCoords(1)).toBe(coords);
+    expect(view.imageCoords(2)).toBeNull();
   });
 });
