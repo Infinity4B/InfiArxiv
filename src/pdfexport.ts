@@ -111,7 +111,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     // colour of the page under it.
     const bare = laid.filter((_, i) => !found?.[i]);
     const colors = bare.length && inp.backdrop ? await inp.backdrop(pageNo, bare.map((l) => box(l.b))).catch(() => []) : [];
-    const fill = new Map(bare.map((l, i) => [l, colors[i] ?? null]));
+    const covered = new Map(bare.map((l, i) => [l, colors[i] ?? WHITE]));
     isolate(page);
     // Draw in the page's visible space, y up from its bottom left, whatever
     // its crop box and rotation.
@@ -120,7 +120,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     const covers: Rect[] = [];
     const placed: { link: PageLink; rect: Rect }[] = [];
     for (const l of laid) {
-      const c = fill.has(l) ? (fill.get(l) ?? WHITE) : undefined;
+      const c = covered.get(l);
       if (c) page.drawRectangle({ x: l.cover.x, y: vp.height - l.cover.y - l.cover.h, width: l.cover.w, height: l.cover.h, color: rgb(c[0] / 255, c[1] / 255, c[2] / 255) });
       const set = drawBlock(page, vp.height, l.b, l);
       covers.push(l.cover);
