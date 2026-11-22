@@ -444,7 +444,11 @@ button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(
 }
 
 .reader-stage { flex: 1; display: flex; min-width: 0; min-height: 0; background: var(--stage); }
-.pdf-container { position: relative; flex: 1; overflow: auto; min-width: 0; }
+/* Each view stacks its pages on their own (isolation): the translations'
+   z-index (.tr-layer) and the pairing's frames stay inside the view, under
+   what the reader lays over it, the selection's popover, the outline
+   panel and the split divider among them (#137). */
+.pdf-container { position: relative; flex: 1; overflow: auto; min-width: 0; isolation: isolate; }
 /* Split view (#80): the original takes --split of the stage, less the
    divider's line, and the translation the rest (SplitDivider). The divider
    is a line with a wider grip, over the edges of the views beside it. */
