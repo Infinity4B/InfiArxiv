@@ -13,6 +13,7 @@ import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, ty
 import { openLayer } from "./keys";
 import { placePopover } from "./magnify";
 import { pageText } from "./pagetext";
+import { blockAtPoint, paragraphBlocks, paragraphHead } from "./pairing";
 import { TranslatorService, events, type Block, type Page, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
 import { pulseDelay, waitable } from "./waiting";
@@ -821,8 +822,7 @@ export class Overlay {
 
   /** head returns the first block of the paragraph a block belongs to. */
   private head(id: number): number {
-    for (let p = this.doc?.prev.get(id); p !== undefined && p < id; p = this.doc?.prev.get(id)) id = p;
-    return id;
+    return this.doc ? paragraphHead(this.doc.prev, id) : id;
   }
 
   /** show shows the translation of a paragraph: all of its blocks, when a
@@ -831,15 +831,12 @@ export class Overlay {
     if (!this.doc) return;
     this.shownId = head;
     this.shown = [];
-    for (let id: number | undefined = head; id !== undefined; ) {
-      const b: Block | undefined = this.doc.blocks[id];
-      if (!b) break;
+    for (const id of paragraphBlocks(this.doc.blocks, this.doc.prev, head)) {
       const el = this.els.get(id);
       if (el) {
         el.classList.add("shown");
         this.shown.push(el);
       }
-      id = b.next && b.next > id ? b.next : undefined;
     }
   }
 
@@ -873,15 +870,7 @@ export class Overlay {
     const r = layer.getBoundingClientRect();
     const px = (x - r.left) / scale;
     const py = (y - r.top) / scale;
-    let best: number | null = null;
-    let area = Infinity;
-    for (const b of this.doc.byPage.get(page) ?? []) {
-      if (px < b.x || px > b.x + b.w || py < b.y || py > b.y + b.h || b.w * b.h >= area) continue;
-      if (!this.els.has(b.id)) continue;
-      best = b.id;
-      area = b.w * b.h;
-    }
-    return best;
+    return blockAtPoint(this.doc.byPage.get(page) ?? [], px, py, (b) => this.els.has(b.id));
   }
 
   dispose() {

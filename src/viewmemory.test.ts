@@ -2,8 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   ASSISTANT_WIDTH,
   SIDEBAR_WIDTH,
+  SPLIT_KEY,
+  SPLIT_RATIO,
+  SplitMemory,
   ViewMemory,
+  clampRatio,
   clampWidth,
+  parseRatio,
+  ratioAt,
+  ratioKey,
   parseChrome,
   parseViews,
   paperView,
@@ -193,5 +200,70 @@ describe("clampWidth", () => {
     expect(clampWidth(400, SIDEBAR_WIDTH, 1200, 400)).toBe(240);
     // A window too narrow for the room still gets the narrowest panel.
     expect(clampWidth(400, SIDEBAR_WIDTH, 700, 400)).toBe(200);
+  });
+});
+
+describe("split ratio", () => {
+  it("keeps the ratio within bounds, to a thousandth", () => {
+    expect(clampRatio(0.5)).toBe(0.5);
+    expect(clampRatio(0.05)).toBe(SPLIT_RATIO.min);
+    expect(clampRatio(0.95)).toBe(SPLIT_RATIO.max);
+    expect(clampRatio(0.33333)).toBe(0.333);
+    expect(clampRatio(NaN)).toBe(SPLIT_RATIO.initial);
+    expect(clampRatio(Infinity)).toBe(SPLIT_RATIO.initial);
+  });
+
+  it("reads the ratio saved, or halves for what it cannot read", () => {
+    expect(parseRatio("0.62")).toBe(0.62);
+    expect(parseRatio("0.9")).toBe(SPLIT_RATIO.max);
+    expect(parseRatio(null)).toBe(0.5);
+    expect(parseRatio("")).toBe(0.5);
+    expect(parseRatio("wide")).toBe(0.5);
+  });
+
+  it("takes the ratio from where the divider is dragged in the stage", () => {
+    expect(ratioAt(500, 200, 1000)).toBe(0.3);
+    expect(ratioAt(200, 200, 1000)).toBe(SPLIT_RATIO.min);
+    expect(ratioAt(1400, 200, 1000)).toBe(SPLIT_RATIO.max);
+    expect(ratioAt(300, 200, 0)).toBe(SPLIT_RATIO.initial);
+  });
+
+  it("steps the ratio with the arrow keys, further with shift, to the bounds with Home and End", () => {
+    expect(ratioKey(0.5, "ArrowLeft")).toBe(0.48);
+    expect(ratioKey(0.5, "ArrowRight")).toBe(0.52);
+    expect(ratioKey(0.5, "ArrowDown")).toBe(0.48);
+    expect(ratioKey(0.5, "ArrowUp")).toBe(0.52);
+    expect(ratioKey(0.5, "ArrowLeft", true)).toBe(0.4);
+    expect(ratioKey(0.75, "ArrowRight", true)).toBe(SPLIT_RATIO.max);
+    expect(ratioKey(0.21, "ArrowLeft")).toBe(SPLIT_RATIO.min);
+    expect(ratioKey(0.5, "Home")).toBe(SPLIT_RATIO.min);
+    expect(ratioKey(0.5, "End")).toBe(SPLIT_RATIO.max);
+    expect(ratioKey(0.5, "Enter")).toBeUndefined();
+  });
+
+  it("remembers the ratio in storage, within bounds", () => {
+    const store = new Store();
+    const m = new SplitMemory(() => store);
+    expect(m.ratio).toBe(0.5);
+    m.ratio = 0.35;
+    expect(store.data.get(SPLIT_KEY)).toBe("0.35");
+    expect(new SplitMemory(() => store).ratio).toBe(0.35);
+    m.ratio = 3;
+    expect(m.ratio).toBe(SPLIT_RATIO.max);
+  });
+
+  it("halves without storage, or with storage that fails", () => {
+    const failing: KeyValue = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("full");
+      },
+    };
+    expect(new SplitMemory(() => null).ratio).toBe(0.5);
+    const m = new SplitMemory(() => failing);
+    expect(() => (m.ratio = 0.3)).not.toThrow();
+    expect(m.ratio).toBe(0.5);
   });
 });

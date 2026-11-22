@@ -23,6 +23,8 @@ import { jumpTop, nextUntranslated, untranslatedTitle } from "./untranslated";
 import { translating } from "./waiting";
 import { night, setKeepImages, toggleNight } from "./night";
 import { keepImages } from "./nightimages";
+import { SplitPairing } from "./pairing";
+import { SplitDivider } from "./splitdivider";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -42,6 +44,13 @@ export class Reader {
   /** The translations over each view. */
   private ovLeft = new Overlay((n) => this.left.pageDiv(n), this.left.links);
   private ovRight = new Overlay((n) => this.right.pageDiv(n), this.right.links);
+  /** Split view's paired paragraphs and its divider (#80). */
+  private pairing = new SplitPairing([
+    { el: this.left.el, pageDiv: (n) => this.left.pageDiv(n) },
+    { el: this.right.el, pageDiv: (n) => this.right.pageDiv(n), translation: (id) => this.ovRight.block(id) },
+  ]);
+  private divider: SplitDivider;
+  private splitTimer: ReturnType<typeof setTimeout> | undefined;
   private doc: TranslationDoc | null = null;
   private docKey = "";
   /** Stops following the doc's changes, for the toolbar's count of the
@@ -190,6 +199,7 @@ export class Reader {
     this.toolbar = h("div.reader-toolbar");
     this.notice = h("div.reader-notice", { hidden: true });
     this.stage = h("div.reader-stage");
+    this.divider = new SplitDivider(this.stage, () => this.splitMoved());
     this.body = h("div.reader-body", this.outline.el, this.stage);
     this.popover = h("div.sel-popover", { hidden: true });
     this.el = h("section.reader", this.toolbar, this.find.el, this.notice, this.body, this.popover);
@@ -211,6 +221,7 @@ export class Reader {
       };
       view.onPageRendered = (page, div, drawn) => {
         overlay.attach(page, div, drawn);
+        this.pairing.refresh();
         // The photos kept at night are copied from the canvas as drawn.
         if (drawn) keepImages(div, view.imageCoords(page), night.value.on && night.value.keepImages);
       };
@@ -487,7 +498,12 @@ export class Reader {
     this.lastJump = undefined;
     this.ovLeft.setDoc(doc);
     this.ovRight.setDoc(doc);
-    if (doc) this.offDoc = doc.on(() => this.showFailedCount());
+    this.pairing.setDoc(doc);
+    if (doc)
+      this.offDoc = doc.on(() => {
+        this.showFailedCount();
+        this.pairing.refresh();
+      });
     this.showFailedCount();
     this.find.setScope(this.findScope());
   }
@@ -681,6 +697,21 @@ export class Reader {
       }
       prev = v.el;
     }
+    // In split view, the divider between the two, and the paragraphs paired.
+    const split = views.length === 2;
+    if (split && this.divider.el.previousElementSibling !== this.left.el) this.left.el.after(this.divider.el);
+    else if (!split) this.divider.el.remove();
+    this.pairing.setOn(split);
+  }
+
+  /** splitMoved puts the translation back beside the original once the
+   * divider rests and both views have fitted their new widths: each keeps
+   * its own place as it fits, which may drift from the other's. */
+  private splitMoved() {
+    clearTimeout(this.splitTimer);
+    this.splitTimer = setTimeout(() => {
+      if (this.mode === "split" && !this.away && this.right.document) void this.syncView(this.driver ?? this.left);
+    }, SPLIT_SETTLE_MS);
   }
 
   /** openLeft opens the paper's PDF in the left view, unless it is open
@@ -1580,6 +1611,10 @@ export class Reader {
     await this.closeViews();
   }
 }
+
+/** How long after the divider rests the views are synced again: after a
+ * run of resizes settles in PdfView (150 ms). */
+const SPLIT_SETTLE_MS = 300;
 
 /** whenIdle runs work once the page has a moment to spare, or soon
  * anyway; WebKit may lack requestIdleCallback. */

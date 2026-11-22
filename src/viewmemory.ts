@@ -219,3 +219,74 @@ export function parseChrome(raw: string | null, askWidth: string | null = null):
 export function clampWidth(w: number, bounds: { min: number; max: number }, window: number, others: number, room = 560): number {
   return Math.round(Math.max(bounds.min, Math.min(bounds.max, w, window - others - room)));
 }
+
+/** Split view's share of the stage the original takes (#80), the rest
+ * going to the translation: within bounds, so that neither side becomes
+ * too narrow to read, and halved at first. */
+export const SPLIT_KEY = "splitRatio";
+export const SPLIT_RATIO = { min: 0.2, max: 0.8, initial: 0.5 };
+/** How far an arrow key moves the divider, and with ⇧. */
+export const SPLIT_STEP = 0.02;
+export const SPLIT_BIG_STEP = 0.1;
+
+/** clampRatio keeps a split's ratio within bounds, to a thousandth; what
+ * is not a number is the initial halves. */
+export function clampRatio(r: number): number {
+  if (!Number.isFinite(r)) return SPLIT_RATIO.initial;
+  return Math.round(clamp(r, SPLIT_RATIO.min, SPLIT_RATIO.max) * 1000) / 1000;
+}
+
+/** parseRatio reads the split's ratio as saved, or the initial halves. */
+export function parseRatio(raw: string | null): number {
+  const r = raw === null || raw.trim() === "" ? NaN : Number(raw);
+  return clampRatio(r);
+}
+
+/** ratioAt is the ratio for the divider dragged to x, in a stage that
+ * starts at left and is width wide. */
+export function ratioAt(x: number, left: number, width: number): number {
+  return width > 0 ? clampRatio((x - left) / width) : SPLIT_RATIO.initial;
+}
+
+/** ratioKey is the ratio a key on the focused divider moves it to, or
+ * undefined for a key it does not take: the arrows step it, ⇧ steps
+ * further, Home and End go to the bounds. */
+export function ratioKey(r: number, key: string, shift = false): number | undefined {
+  const step = shift ? SPLIT_BIG_STEP : SPLIT_STEP;
+  switch (key) {
+    case "ArrowLeft":
+    case "ArrowDown":
+      return clampRatio(r - step);
+    case "ArrowRight":
+    case "ArrowUp":
+      return clampRatio(r + step);
+    case "Home":
+      return SPLIT_RATIO.min;
+    case "End":
+      return SPLIT_RATIO.max;
+    default:
+      return undefined;
+  }
+}
+
+/** SplitMemory keeps the split's ratio in storage. */
+export class SplitMemory {
+  constructor(private store: () => KeyValue | null) {}
+
+  get ratio(): number {
+    try {
+      return parseRatio(this.store()?.getItem(SPLIT_KEY) ?? null);
+    } catch {
+      return SPLIT_RATIO.initial;
+    }
+  }
+  set ratio(r: number) {
+    try {
+      this.store()?.setItem(SPLIT_KEY, String(clampRatio(r)));
+    } catch {
+      // Storage full or unavailable: the ratio is not remembered.
+    }
+  }
+}
+
+export const splitMemory = new SplitMemory(() => globalThis.localStorage ?? null);
