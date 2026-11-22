@@ -156,16 +156,35 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 }
 .nav-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
 .library-head {
-  display: flex; align-items: center; justify-content: space-between;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
   padding: 10px 12px 4px 18px; color: var(--muted); font-size: 12px; font-weight: 600;
 }
-.lib-actions { display: flex; }
+.lib-heading { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-heading.lib-sel-count { color: var(--accent); }
+.lib-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.lib-sel-clear { font-size: 11.5px; font-weight: 500; }
 .filter-box { padding: 4px 12px 8px; display: flex; align-items: center; gap: 4px; }
 .filter { width: 100%; height: 28px; background: var(--panel); }
 .library-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
 .lib-item { padding: 8px 10px; border-radius: 6px; margin-bottom: 1px; }
 .lib-item:hover { background: light-dark(rgba(0,0,0,0.04), rgba(255,255,255,0.04)); }
 .lib-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.lib-item.selected {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.lib-item.selected:hover { background: color-mix(in srgb, var(--accent) 16%, var(--sidebar)); }
+.lib-item.active.selected {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent), 0 1px 2px rgba(0,0,0,0.06);
+}
+/* Drag ghost for dragging several selected papers onto a category. */
+.drag-badge {
+  position: fixed; left: -9999px; top: 0; pointer-events: none;
+  padding: 4px 10px; border-radius: 6px;
+  background: var(--accent); color: var(--accent-text);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
 /* The list takes the keyboard (main.ts); the ring shows only for it. */
 .lib-item:focus { outline: none; }
 .lib-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

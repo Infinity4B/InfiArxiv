@@ -4,8 +4,9 @@
 import { LibraryService, events, type LibraryPaper } from "./mygo";
 import { listAction, placeCategory } from "./listnav";
 import { promptText } from "./prompt";
-import { popupMenu } from "./reader";
-import { Signal, papers, setPapers, upsertPaper } from "./state";
+import { popupMenu, type MenuItem } from "./reader";
+import { decodeDragPapers, encodeDragPapers } from "./selection";
+import { Signal, paperById, papers, setPapers, upsertPaper } from "./state";
 import { texNode } from "./texmeta";
 import { clear, h, icon, isIME, modal, run, toast } from "./ui";
 
@@ -56,10 +57,15 @@ function setCategories(list: string[]) {
 }
 
 // Renaming or deleting a category changes many papers at once, so the
-// list is read again.
+// list is read again; a sequence number drops earlier stale reads when
+// several papers are tagged in quick succession.
+let listSeq = 0;
 events.categoriesChanged.on((list) => {
   setCategories(list);
-  void LibraryService.list().then(setPapers);
+  const seq = ++listSeq;
+  void LibraryService.list().then((ps) => {
+    if (seq === listSeq) setPapers(ps);
+  });
 });
 void LibraryService.categories().then(setCategories);
 
@@ -72,11 +78,18 @@ const categoryType = "application/x-infiarxiv-category";
  * read before the drop, only its type. */
 let draggedCategory: string | null = null;
 
-/** dragPaper starts dragging a paper of the library onto a category. */
-export function dragPaper(e: DragEvent, p: LibraryPaper) {
-  if (!e.dataTransfer) return;
-  e.dataTransfer.setData(paperType, p.id);
+/** dragPapers starts dragging one or more library papers onto a category or
+ * the starred filter. */
+export function dragPapers(e: DragEvent, ids: readonly string[]) {
+  if (!e.dataTransfer || ids.length === 0) return;
+  e.dataTransfer.setData(paperType, encodeDragPapers(ids));
   e.dataTransfer.effectAllowed = "copy";
+  if (ids.length > 1) {
+    const badge = h("div.drag-badge", `${ids.length} 篇论文`);
+    document.body.appendChild(badge);
+    e.dataTransfer.setDragImage(badge, 12, 12);
+    setTimeout(() => badge.remove(), 0);
+  }
 }
 
 /** CategoryList is the list of categories at the top of the library. */
@@ -101,12 +114,12 @@ export class CategoryList {
       this.row("library", "全部", papers.value.length, v.category === null && !v.starred, () => setView({ category: null, starred: false })),
       this.row("star", "星标", starred, v.starred, () => setView({ starred: !v.starred }), {
         title: "只看星标论文，可以和分类一起筛选",
-        drop: (id) => void run(async () => upsertPaper(await LibraryService.setStarred(id, true))),
+        drop: (ids) => void starByIds(ids),
       }),
       categories.value.map((c, i) =>
         this.row("tag", c, count.get(c) ?? 0, v.category === c, () => setView({ category: v.category === c ? null : c }), {
           menu: (at) => this.menu(at, c, i),
-          drop: (id) => void addToCategory(id, c),
+          drop: (ids) => void addManyToCategory(ids, c),
           name: c,
         }),
       ),
@@ -120,7 +133,7 @@ export class CategoryList {
     n: number,
     active: boolean,
     onclick: () => void,
-    opts: { title?: string; menu?: (at: HTMLElement | { x: number; y: number }) => void; drop?: (paperId: string) => void; name?: string } = {},
+    opts: { title?: string; menu?: (at: HTMLElement | { x: number; y: number }) => void; drop?: (paperIds: string[]) => void; name?: string } = {},
   ) {
     const el = h(
       "button.cat-item",
@@ -173,8 +186,8 @@ export class CategoryList {
       unmark();
       if (!accepts(e)) return;
       e.preventDefault();
-      const paper = e.dataTransfer!.getData(paperType);
-      if (paper) opts.drop?.(paper);
+      const ids = decodeDragPapers(e.dataTransfer!.getData(paperType));
+      if (ids.length) opts.drop?.(ids);
       else if (order) void reorder(order);
     });
     if (opts.name !== undefined) {
@@ -218,6 +231,71 @@ async function addToCategory(id: string, c: string) {
   if (!p) return;
   upsertPaper(p);
   toast(`已加入“${c}”`, "success", 1800);
+}
+
+/** addManyToCategory adds one or more papers to category c in one flow. */
+export async function addManyToCategory(ids: readonly string[], c: string) {
+  if (ids.length === 0) return;
+  if (ids.length === 1) return addToCategory(ids[0]!, c);
+  const todo = ids.filter((id) => !(paperById(id)?.tags ?? []).includes(c));
+  if (todo.length === 0) {
+    toast(`所选论文已在“${c}”中`, "info", 1800);
+    return;
+  }
+  let ok = 0;
+  for (const id of todo) {
+    const out = await run(() => LibraryService.addTag(id, c));
+    if (out) {
+      upsertPaper(out);
+      ok++;
+    }
+  }
+  if (ok > 0) toast(`已将 ${ok} 篇论文加入“${c}”`, "success", 2000);
+}
+
+/** starMany stars or unstars a batch of papers, skipping those already in that state. */
+export async function starMany(ps: readonly LibraryPaper[], starred: boolean) {
+  const todo = ps.filter((p) => p.starred !== starred);
+  if (todo.length === 0) {
+    toast(starred ? "所选论文均已加星标" : "所选论文均未加星标", "info", 1800);
+    return;
+  }
+  let ok = 0;
+  for (const p of todo) {
+    const out = await run(() => LibraryService.setStarred(p.id, starred));
+    if (out) {
+      upsertPaper(out);
+      ok++;
+    }
+  }
+  if (ok > 0) {
+    toast(starred ? `已为 ${ok} 篇论文加星标` : `已取消 ${ok} 篇论文的星标`, "success", 2000);
+  }
+}
+
+async function starByIds(ids: readonly string[]) {
+  if (ids.length === 0) return;
+  if (ids.length === 1) {
+    const out = await run(() => LibraryService.setStarred(ids[0]!, true));
+    if (out) upsertPaper(out);
+    return;
+  }
+  const ps = ids.map((id) => paperById(id)).filter((p): p is LibraryPaper => !!p);
+  if (ps.length) await starMany(ps, true);
+}
+
+async function removeManyFromCategory(ps: readonly LibraryPaper[], c: string) {
+  const todo = ps.filter((p) => (p.tags ?? []).includes(c));
+  if (todo.length === 0) return;
+  let ok = 0;
+  for (const p of todo) {
+    const out = await run(() => LibraryService.setTags(p.id, (p.tags ?? []).filter((t) => t !== c)));
+    if (out) {
+      upsertPaper(out);
+      ok++;
+    }
+  }
+  if (ok > 0) toast(`已将 ${ok} 篇论文移出“${c}”`, "success", 2000);
 }
 
 /** promptName asks for a category name. */
@@ -304,6 +382,95 @@ export function editTags(p: LibraryPaper) {
     ),
     { width: 400 },
   );
+}
+
+/** addTagsMany opens the dialog that adds a batch of papers to one or more
+ * categories without removing their existing categories. */
+export function addTagsMany(ps: readonly LibraryPaper[]) {
+  if (ps.length === 0) return;
+  const added = new Set<string>();
+  const names = categories.value.slice();
+  const list = h("div.tag-choices");
+  const countIn = (c: string) => ps.filter((p) => (p.tags ?? []).includes(c)).length;
+  const render = () =>
+    clear(
+      list,
+      names.length === 0 ? h("p.muted.small", "还没有分类，在下面新建一个。") : null,
+      names.map((c) => {
+        const have = countIn(c);
+        const all = have === ps.length;
+        return h(
+          "label.check.tag-choice",
+          h("input", {
+            type: "checkbox",
+            checked: all || added.has(c),
+            disabled: all,
+            onchange: (e: Event) => ((e.target as HTMLInputElement).checked ? added.add(c) : added.delete(c)),
+          }),
+          h("span", c),
+          have > 0 ? h("span.muted.small", all ? "（全部已有）" : `（已有 ${have}/${ps.length}）`) : null,
+        );
+      }),
+    );
+  const input = h("input", { type: "text", placeholder: "新建分类", maxlength: 40 });
+  const add = () => {
+    const name = input.value.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    if (!names.includes(name)) names.push(name);
+    if (countIn(name) < ps.length) added.add(name);
+    input.value = "";
+    render();
+    input.focus();
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !isIME(e)) add();
+  });
+  const save = async () => {
+    if (input.value.trim()) add();
+    const chosen = names.filter((c) => added.has(c));
+    close();
+    if (chosen.length === 0) return;
+    let updated = 0;
+    for (const c of chosen) {
+      for (const p of ps) {
+        if ((p.tags ?? []).includes(c)) continue;
+        const out = await run(() => LibraryService.addTag(p.id, c));
+        if (out) {
+          upsertPaper(out);
+          updated++;
+        }
+      }
+    }
+    if (updated > 0) {
+      toast(
+        chosen.length === 1 ? `已将 ${ps.length} 篇论文加入“${chosen[0]}”` : `已将 ${ps.length} 篇论文加入 ${chosen.length} 个分类`,
+        "success",
+        2000,
+      );
+    }
+  };
+  render();
+  const close = modal(
+    "加入分类",
+    h(
+      "div.confirm",
+      h("div.tag-paper", `已选 ${ps.length} 篇论文`),
+      list,
+      h("div.row", input, h("button", { onclick: add }, icon("plus", 14), "添加")),
+      h("div.actions", h("button", { onclick: () => close() }, "取消"), h("button.primary", { onclick: () => void save() }, "加入")),
+    ),
+    { width: 400 },
+  );
+}
+
+/** batchCategoryMenuItems are the category items of a multi-paper context menu. */
+export function batchCategoryMenuItems(ps: readonly LibraryPaper[]): MenuItem[] {
+  const c = libraryView.value.category;
+  const items: MenuItem[] = [["tag", "加入分类…", () => addTagsMany(ps)]];
+  if (c !== null && ps.some((p) => (p.tags ?? []).includes(c))) {
+    items.push(["minus", `移出“${c}”`, () => void removeManyFromCategory(ps, c)]);
+  }
+  return items;
 }
 
 /** paperMenuItems are the category items of a paper's context menu. */

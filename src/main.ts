@@ -1,18 +1,35 @@
 import { onFileDrop } from "mygo-runtime";
+import * as pdfjs from "pdfjs-dist";
 import { AssistantPanel } from "./ask";
 import { ensureAll, forget } from "./autopdf";
-import { CategoryList, dragPaper, emptyText, inView, libraryView, paperMenuItems } from "./categories";
+import { CategoryList, batchCategoryMenuItems, dragPapers, emptyText, inView, libraryView, paperMenuItems, starMany } from "./categories";
 import { Discover } from "./discover";
 import { openLinksExternally } from "./extlinks";
 import { importReport, isFileDrag, isOutside, openPlan } from "./importing";
 import { openLayer } from "./keys";
+import { LAYOUT_VERSION } from "./layout";
 import { listAction, rovingRow } from "./listnav";
 import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
+import { extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { Reader, popupMenu, type MenuItem } from "./reader";
 import { openSettings } from "./opensettings";
-import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, papers, readingProgress, setPapers, setSortKey, settings, sortKey, sortKeys, taskShape, tasks, upsertPaper, upsertTask } from "./state";
-import { clear, errorMessage, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
+import {
+  anchorAt,
+  batchTranslateSummary,
+  clearSelection,
+  dragTargets,
+  emptySelection,
+  planBatchTranslate,
+  pruneSelection,
+  rangeSelect,
+  selectAll,
+  shiftMoveTarget,
+  toggleSelect,
+  type SelectionState,
+} from "./selection";
+import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, paperURL, papers, readingProgress, setPapers, setSortKey, settings, sortKey, sortKeys, taskShape, tasks, upsertPaper, upsertTask } from "./state";
+import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
 import { interruptedText, taskNotice, tasksBadge } from "./taskflow";
 import { syncClick, syncIndicator } from "./syncbadge";
@@ -39,7 +56,9 @@ filter.addEventListener("keydown", (e) => {
 });
 const sortBtn = iconButton("sort", "", (e) => sortMenu(e.currentTarget as HTMLElement), "sort-btn");
 sortBtn.setAttribute("aria-haspopup", "menu");
-const libraryList = h("div.library-list", { role: "listbox", "aria-label": "文献库" });
+const libraryList = h("div.library-list", { role: "listbox", "aria-label": "文献库", "aria-multiselectable": "true" });
+const libHeading = h("span.lib-heading", "文献库");
+const clearSelBtn = h("button.link.lib-sel-clear", { type: "button", hidden: true, onclick: () => setSelection(clearSelection()) }, "取消选择");
 const tasksBtn = h(
   "button.icon-btn.tasks-btn",
   { title: "翻译任务", "aria-label": "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) },
@@ -54,8 +73,8 @@ const sidebar = h(
   h("nav.nav", discoverNav),
   h(
     "div.library-head",
-    h("span", "文献库"),
-    h("div.lib-actions", iconButton("upload", "导入 PDF", () => void importPDFs())),
+    libHeading,
+    h("div.lib-actions", clearSelBtn, iconButton("upload", "导入 PDF", () => void importPDFs())),
   ),
   categoryList.el,
   h("div.filter-box", filter, sortBtn),
@@ -197,8 +216,53 @@ let rovingId: string | null = null;
 let rovingIndex = -1;
 /** The open paper the list last scrolled to, and where its row was. */
 let shownOpen = "";
+/** The papers currently drawn in the library list, in their visible order. */
+let visibleList: LibraryPaper[] = [];
+/** The papers multi-selected for batch actions, and the Shift-click anchor. */
+let selection: SelectionState = emptySelection;
+/** Pops the Esc layer that clears selection while at least one paper is selected. */
+let selectionLayer: (() => void) | null = null;
 
 const libraryRows = () => [...libraryList.querySelectorAll<HTMLElement>(".lib-item")];
+const visibleIds = () => visibleList.map((p) => p.id);
+const selectedPapers = (): LibraryPaper[] => (selection.ids.size === 0 ? [] : visibleList.filter((p) => selection.ids.has(p.id)));
+const fallbackAnchor = () => (libraryList.contains(document.activeElement) ? rovingId : openPaperId.value);
+
+/** setSelection updates the multi-selection and syncs row highlights, header,
+ * and the Esc layer in place without rebuilding the list. */
+function setSelection(next: SelectionState) {
+  if (next === selection) return;
+  selection = next;
+  syncSelectionUI();
+}
+
+function syncSelectionUI() {
+  const n = selection.ids.size;
+  if (n > 0 && !selectionLayer) {
+    selectionLayer = openLayer(libraryList, () => setSelection(clearSelection()));
+  } else if (n === 0 && selectionLayer) {
+    const off = selectionLayer;
+    selectionLayer = null;
+    off();
+  }
+  const current = openPaperId.value;
+  for (const row of libraryRows()) {
+    const id = row.dataset.id ?? "";
+    const sel = selection.ids.has(id);
+    row.classList.toggle("selected", sel);
+    row.setAttribute("aria-selected", n > 0 ? String(sel) : String(id === current));
+  }
+  setText(libHeading, "textContent", n > 0 ? `已选 ${n} 篇` : "文献库");
+  libHeading.classList.toggle("lib-sel-count", n > 0);
+  clearSelBtn.hidden = n === 0;
+}
+
+// Clicking empty space in the list or sidebar chrome clears the selection.
+sidebar.addEventListener("click", (e) => {
+  if (selection.ids.size === 0) return;
+  if ((e.target as HTMLElement).closest(".lib-item, button, input, .filter-box")) return;
+  setSelection(clearSelection());
+});
 
 /** focusRow gives a row the tab stop and the focus, scrolling it into view. */
 function focusRow(row: HTMLElement) {
@@ -222,22 +286,52 @@ libraryList.addEventListener("keydown", (e) => {
   // A menu open over the list, as from a right click, takes the arrows.
   if (!row || e.target !== row || document.querySelector(".menu")) return;
   const rows = libraryRows();
-  const act = listAction(e, rows.indexOf(row), rows.length);
+  const idx = rows.indexOf(row);
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a" && !isIME(e)) {
+    e.preventDefault();
+    setSelection(selectAll(selection, visibleIds()));
+    return;
+  }
+  const shiftTo = shiftMoveTarget(e, idx, rows.length);
+  if (shiftTo !== undefined) {
+    e.preventDefault();
+    const targetRow = rows[shiftTo];
+    const targetId = targetRow?.dataset.id;
+    if (targetRow && targetId) {
+      const fromId = selection.ids.size === 0 ? (row.dataset.id ?? null) : null;
+      setSelection(rangeSelect(selection, visibleIds(), targetId, fromId));
+      focusRow(targetRow);
+    }
+    return;
+  }
+  const act = listAction(e, idx, rows.length);
   if (act === undefined) return;
   e.preventDefault();
   const p = paperById(row.dataset.id ?? null);
   if (typeof act === "object") {
     const to = rows[act.move];
-    if (to) focusRow(to);
+    if (to) {
+      if (selection.ids.size === 0 && to.dataset.id) setSelection(anchorAt(to.dataset.id));
+      focusRow(to);
+    }
   } else if (!p) {
     return;
   } else if (act === "open") {
+    setSelection(anchorAt(p.id));
     openPaperId.set(p.id);
   } else if (act === "menu") {
-    libraryMenu(row, p);
+    const sel = selectedPapers();
+    if (sel.length > 1 && selection.ids.has(p.id)) {
+      libraryBatchMenu(row, sel);
+    } else {
+      if (selection.ids.size > 0 && !selection.ids.has(p.id)) setSelection(clearSelection());
+      libraryMenu(row, p);
+    }
   } else {
+    const sel = selectedPapers();
+    if (sel.length > 1 && selection.ids.has(p.id)) void deleteMany(sel);
     // The Go side asks first, naming the paper and its conversations.
-    void run(() => LibraryService.delete(p.id));
+    else void run(() => LibraryService.delete(p.id));
   }
 });
 
@@ -270,6 +364,7 @@ function renderLibrary() {
       inView(p) &&
       (!q || titleMatches(p.title, q) || p.authors.join(" ").toLowerCase().includes(q) || (p.arxivId ?? "").includes(q)),
   );
+  visibleList = list;
   const current = openPaperId.value;
   libraryBusy = busyPapers(tasks.value);
   const active = new Set(tasks.value.filter(isActive).map((t) => t.paperId));
@@ -278,28 +373,52 @@ function renderLibrary() {
   // list, Tab comes back to the open paper.
   const hadFocus = libraryList.contains(document.activeElement);
   const ids = list.map((p) => p.id);
+  selection = pruneSelection(selection, ids);
+  const multi = selection.ids.size > 0;
   const roving = rovingRow(ids, hadFocus || current === null || !ids.includes(current) ? rovingId : current, rovingIndex, current);
   clear(
     libraryList,
     list.length === 0 ? (papers.value.length ? h("div.lib-empty", emptyText() ?? "没有匹配的论文") : emptyLibrary()) : null,
     list.map((p, i) => {
       const progress = readingProgress(p);
+      const sel = selection.ids.has(p.id);
+      const cls = [p.id === current ? "active" : "", sel ? "selected" : ""].filter(Boolean).join(" ");
       return h(
         "div.lib-item",
         {
-          class: p.id === current ? "active" : "",
+          class: cls,
           role: "option",
-          "aria-selected": p.id === current ? "true" : "false",
+          "aria-selected": multi ? String(sel) : String(p.id === current),
+          "aria-current": p.id === current ? "true" : undefined,
           tabindex: i === roving ? "0" : "-1",
           dataset: { id: p.id },
           // Long titles are cut to two lines; the tooltip has them whole.
           title: rowTitle(p),
           draggable: "true",
-          ondragstart: (e: DragEvent) => dragPaper(e, p),
-          onclick: () => openPaperId.set(p.id),
+          ondragstart: (e: DragEvent) => dragPapers(e, dragTargets(selection, ids, p.id)),
+          onclick: (e: MouseEvent) => {
+            if (e.button !== 0) return;
+            const mod = e.metaKey || e.ctrlKey;
+            if (e.shiftKey && !e.altKey) {
+              setSelection(rangeSelect(selection, visibleIds(), p.id, fallbackAnchor(), mod));
+              return;
+            }
+            if (mod && !e.altKey) {
+              setSelection(toggleSelect(selection, p.id));
+              return;
+            }
+            setSelection(anchorAt(p.id));
+            openPaperId.set(p.id);
+          },
           oncontextmenu: (e: MouseEvent) => {
             e.preventDefault();
-            libraryMenu({ x: e.clientX, y: e.clientY }, p);
+            const selPapers = selectedPapers();
+            if (selPapers.length > 1 && selection.ids.has(p.id)) {
+              libraryBatchMenu({ x: e.clientX, y: e.clientY }, selPapers);
+            } else {
+              if (selection.ids.size > 0 && !selection.ids.has(p.id)) setSelection(clearSelection());
+              libraryMenu({ x: e.clientX, y: e.clientY }, p);
+            }
           },
         },
         h("div.lib-title", p.starred ? h("span.star", "★ ") : null, texNode(p.title)),
@@ -322,6 +441,7 @@ function renderLibrary() {
       );
     }),
   );
+  syncSelectionUI();
   const rows = libraryRows();
   const keep = rows[roving];
   rovingId = keep?.dataset.id ?? null;
@@ -372,6 +492,139 @@ function libraryMenu(at: HTMLElement | { x: number; y: number }, p: LibraryPaper
   ];
   // Without a link to arXiv, its separator is the next one.
   popupMenu(at, items.filter((it, i) => it !== null || items[i + 1] !== null));
+}
+
+/** libraryBatchMenu is the context menu when several papers are selected:
+ * star, category, translate (queued in order), and delete (one confirmation). */
+function libraryBatchMenu(at: HTMLElement | { x: number; y: number }, ps: LibraryPaper[]) {
+  const allStarred = ps.every((p) => p.starred);
+  const targetName = languageNames[settings.value?.translation.targetLanguage ?? ""] ?? "译文";
+  const items: MenuItem[] = [
+    ["star", allStarred ? `取消星标（${ps.length} 篇）` : `加星标（${ps.length} 篇）`, () => void starMany(ps, !allStarred)],
+    ...batchCategoryMenuItems(ps),
+    ["languages", `翻译为${targetName}（${ps.length} 篇）`, () => translateMany(ps)],
+    null,
+    ["trash", `删除 ${ps.length} 篇论文`, () => void deleteMany(ps), undefined, true],
+  ];
+  popupMenu(at, items);
+}
+
+/** deleteMany deletes selected papers with a single confirmation on the Go side. */
+async function deleteMany(ps: readonly LibraryPaper[]) {
+  if (ps.length === 0) return;
+  if (ps.length === 1) {
+    await run(() => LibraryService.delete(ps[0]!.id));
+    return;
+  }
+  const n = await run(() => LibraryService.deleteMany(ps.map((p) => p.id)));
+  if (n && n > 0) {
+    setSelection(clearSelection());
+    toast(`已删除 ${n} 篇论文`, "success", 2400);
+  }
+}
+
+/** ensurePaperLayout extracts and saves a paper's paragraphs without opening
+ * it in the reader, so batch translation can queue unopened papers too. */
+async function ensurePaperLayout(p: LibraryPaper): Promise<void> {
+  if (await TranslatorService.hasLayout(p.id).catch(() => false)) return;
+  const resp = await fetch(paperURL(p.id, p.file));
+  if (!resp.ok) throw new Error(`PDF 无法读取（HTTP ${resp.status}）`);
+  const data = new Uint8Array(await resp.arrayBuffer());
+  const assets = new URL("pdfjs/", document.baseURI).href;
+  const task = pdfjs.getDocument({
+    data,
+    cMapUrl: assets + "cmaps/",
+    standardFontDataUrl: assets + "standard_fonts/",
+    wasmUrl: assets + "wasm/",
+    iccUrl: assets + "iccs/",
+    enableXfa: false,
+    fontExtraProperties: true,
+  });
+  try {
+    const doc = await task.promise;
+    const layout = await extractLayout(doc);
+    if (layout.version !== LAYOUT_VERSION) throw new Error("段落数据版本不匹配");
+    await TranslatorService.saveLayout(p.id, layout);
+  } finally {
+    await task.destroy().catch(() => {});
+  }
+}
+
+// Batch translation requests run one after another so PDFs are analyzed and
+// queued strictly in the order the user chose them.
+let batchTranslateQueue: Promise<void> = Promise.resolve();
+
+function translateMany(ps: readonly LibraryPaper[]) {
+  const s = settings.value;
+  if (!s?.translation.providerId || !s.translation.model) {
+    toast("请先设置翻译使用的服务和模型", "info");
+    void openSettings("translation");
+    return;
+  }
+  const snapshot = ps.slice();
+  batchTranslateQueue = batchTranslateQueue
+    .then(() => runBatchTranslate(snapshot))
+    .catch((err) => {
+      toast(errorMessage(err), "error", 6000);
+    });
+}
+
+async function runBatchTranslate(ps: readonly LibraryPaper[]) {
+  const s = settings.value;
+  if (!s?.translation.providerId || !s.translation.model) {
+    toast("请先设置翻译使用的服务和模型", "info");
+    void openSettings("translation");
+    return;
+  }
+  const target = s.translation.targetLanguage;
+  const targetName = languageNames[target] ?? target;
+  const plan = planBatchTranslate(ps, target, tasks.value);
+  let todo = plan.todo;
+  let skippedDone = plan.done.length;
+  const skippedActive = plan.active.length;
+  if (todo.length === 0) {
+    if (plan.done.length > 0) {
+      const msg = `所选 ${plan.done.length} 篇论文已有${targetName}译文，是否使用当前设置重新翻译？`;
+      if (!(await confirmDialog("重新翻译", msg, "重新翻译"))) return;
+      todo = plan.done.map((paper) => ({ paper, mode: "start" as const }));
+      skippedDone = 0;
+    } else if (skippedActive > 0) {
+      toast(`所选 ${skippedActive} 篇论文已在翻译队列中`, "info", 3200, {
+        label: "查看任务",
+        run: () => showTasks(tasksBtn),
+      });
+      return;
+    } else {
+      return;
+    }
+  }
+  const progress = toast(`正在准备翻译（1/${todo.length}）…`, "info", Infinity);
+  let queued = 0;
+  let failed = 0;
+  let firstError = "";
+  try {
+    for (let i = 0; i < todo.length; i++) {
+      const item = todo[i]!;
+      const cur = paperById(item.paper.id);
+      if (!cur) continue;
+      progress.update(`正在准备翻译（${i + 1}/${todo.length}）…`);
+      try {
+        await ensurePaperLayout(cur);
+        if (item.mode === "resume") await TranslatorService.resume(cur.id, 0);
+        else await TranslatorService.start(cur.id, 0);
+        queued++;
+      } catch (err) {
+        failed++;
+        firstError ||= errorMessage(err);
+      }
+    }
+  } finally {
+    progress();
+  }
+  const summary = batchTranslateSummary({ queued, skippedDone, skippedActive, failed, firstError });
+  if (!summary) return;
+  const action = queued > 0 ? { label: "查看任务", run: () => showTasks(tasksBtn) } : undefined;
+  toast(summary.message, summary.kind, summary.kind === "error" ? 6000 : 4000, action);
 }
 
 /** renameFromList renames a paper and, if the dialog took the focus from
@@ -632,7 +885,10 @@ let booted = false;
 
 openPaperId.on((id) => void showView(id));
 papers.on(() => renderLibrary());
-libraryView.on(() => renderLibrary());
+libraryView.on(() => {
+  setSelection(clearSelection());
+  renderLibrary();
+});
 tasks.on((list) => {
   renderTasksBadge();
   if (busyPapers(list) !== libraryBusy) renderLibrary();
