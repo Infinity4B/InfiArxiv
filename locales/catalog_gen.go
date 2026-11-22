@@ -48,3 +48,289 @@ func SettingsMenu() string { return In(i18n.Locale()).SettingsMenu() }
 func (msgs Messages) SettingsMenu() string {
 	return Catalog.Format(msgs.locale, "settingsMenu", nil)
 }
+
+// ReadingMenu says "阅读"
+// in the language the app shows.
+//
+// The menu bar's menu of the reader's commands.
+func ReadingMenu() string { return In(i18n.Locale()).ReadingMenu() }
+
+// ReadingMenu says "阅读"
+// in the language of msgs.
+//
+// The menu bar's menu of the reader's commands.
+func (msgs Messages) ReadingMenu() string {
+	return Catalog.Format(msgs.locale, "readingMenu", nil)
+}
+
+// MenuSidebar says "侧边栏"
+// in the language the app shows.
+//
+// The View menu's item that shows or hides the sidebar.
+func MenuSidebar() string { return In(i18n.Locale()).MenuSidebar() }
+
+// MenuSidebar says "侧边栏"
+// in the language of msgs.
+//
+// The View menu's item that shows or hides the sidebar.
+func (msgs Messages) MenuSidebar() string {
+	return Catalog.Format(msgs.locale, "menuSidebar", nil)
+}
+
+// MenuAssistant says "论文助手"
+// in the language the app shows.
+//
+// The View menu's item that shows or hides the paper assistant.
+func MenuAssistant() string { return In(i18n.Locale()).MenuAssistant() }
+
+// MenuAssistant says "论文助手"
+// in the language of msgs.
+//
+// The View menu's item that shows or hides the paper assistant.
+func (msgs Messages) MenuAssistant() string {
+	return Catalog.Format(msgs.locale, "menuAssistant", nil)
+}
+
+// MenuSearch says "搜索论文"
+// in the language the app shows.
+//
+// The View menu's item that goes to the discover page's search box.
+func MenuSearch() string { return In(i18n.Locale()).MenuSearch() }
+
+// MenuSearch says "搜索论文"
+// in the language of msgs.
+//
+// The View menu's item that goes to the discover page's search box.
+func (msgs Messages) MenuSearch() string {
+	return Catalog.Format(msgs.locale, "menuSearch", nil)
+}
+
+// MenuViewOriginal says "原文"
+// in the language the app shows.
+//
+// The View menu's item that shows the original PDF.
+func MenuViewOriginal() string { return In(i18n.Locale()).MenuViewOriginal() }
+
+// MenuViewOriginal says "原文"
+// in the language of msgs.
+//
+// The View menu's item that shows the original PDF.
+func (msgs Messages) MenuViewOriginal() string {
+	return Catalog.Format(msgs.locale, "menuViewOriginal", nil)
+}
+
+// MenuViewTranslated says "译文"
+// in the language the app shows.
+//
+// The View menu's item that shows the translated PDF.
+func MenuViewTranslated() string { return In(i18n.Locale()).MenuViewTranslated() }
+
+// MenuViewTranslated says "译文"
+// in the language of msgs.
+//
+// The View menu's item that shows the translated PDF.
+func (msgs Messages) MenuViewTranslated() string {
+	return Catalog.Format(msgs.locale, "menuViewTranslated", nil)
+}
+
+// MenuViewSplit says "并排"
+// in the language the app shows.
+//
+// The View menu's item that shows the original and the translation side by
+// side.
+func MenuViewSplit() string { return In(i18n.Locale()).MenuViewSplit() }
+
+// MenuViewSplit says "并排"
+// in the language of msgs.
+//
+// The View menu's item that shows the original and the translation side by
+// side.
+func (msgs Messages) MenuViewSplit() string {
+	return Catalog.Format(msgs.locale, "menuViewSplit", nil)
+}
+
+// MenuViewHover says "悬浮"
+// in the language the app shows.
+//
+// The View menu's item that shows the translation of the paragraph under
+// the pointer.
+func MenuViewHover() string { return In(i18n.Locale()).MenuViewHover() }
+
+// MenuViewHover says "悬浮"
+// in the language of msgs.
+//
+// The View menu's item that shows the translation of the paragraph under
+// the pointer.
+func (msgs Messages) MenuViewHover() string {
+	return Catalog.Format(msgs.locale, "menuViewHover", nil)
+}
+
+// MenuNight says "夜间阅读"
+// in the language the app shows.
+//
+// The View menu's item that turns night reading on or off.
+func MenuNight() string { return In(i18n.Locale()).MenuNight() }
+
+// MenuNight says "夜间阅读"
+// in the language of msgs.
+//
+// The View menu's item that turns night reading on or off.
+func (msgs Messages) MenuNight() string {
+	return Catalog.Format(msgs.locale, "menuNight", nil)
+}
+
+// MenuFind says "查找…"
+// in the language the app shows.
+//
+// The Reading menu's item that opens the find bar.
+func MenuFind() string { return In(i18n.Locale()).MenuFind() }
+
+// MenuFind says "查找…"
+// in the language of msgs.
+//
+// The Reading menu's item that opens the find bar.
+func (msgs Messages) MenuFind() string {
+	return Catalog.Format(msgs.locale, "menuFind", nil)
+}
+
+// MenuFindNext says "查找下一个"
+// in the language the app shows.
+//
+// The Reading menu's item that goes to the next match.
+func MenuFindNext() string { return In(i18n.Locale()).MenuFindNext() }
+
+// MenuFindNext says "查找下一个"
+// in the language of msgs.
+//
+// The Reading menu's item that goes to the next match.
+func (msgs Messages) MenuFindNext() string {
+	return Catalog.Format(msgs.locale, "menuFindNext", nil)
+}
+
+// MenuFindPrevious says "查找上一个"
+// in the language the app shows.
+//
+// The Reading menu's item that goes to the previous match.
+func MenuFindPrevious() string { return In(i18n.Locale()).MenuFindPrevious() }
+
+// MenuFindPrevious says "查找上一个"
+// in the language of msgs.
+//
+// The Reading menu's item that goes to the previous match.
+func (msgs Messages) MenuFindPrevious() string {
+	return Catalog.Format(msgs.locale, "menuFindPrevious", nil)
+}
+
+// MenuBack says "返回"
+// in the language the app shows.
+//
+// The Reading menu's item that goes back to where the last jump left.
+func MenuBack() string { return In(i18n.Locale()).MenuBack() }
+
+// MenuBack says "返回"
+// in the language of msgs.
+//
+// The Reading menu's item that goes back to where the last jump left.
+func (msgs Messages) MenuBack() string {
+	return Catalog.Format(msgs.locale, "menuBack", nil)
+}
+
+// MenuForward says "前进"
+// in the language the app shows.
+//
+// The Reading menu's item that goes forward again after going back.
+func MenuForward() string { return In(i18n.Locale()).MenuForward() }
+
+// MenuForward says "前进"
+// in the language of msgs.
+//
+// The Reading menu's item that goes forward again after going back.
+func (msgs Messages) MenuForward() string {
+	return Catalog.Format(msgs.locale, "menuForward", nil)
+}
+
+// MenuPreviousPage says "上一页"
+// in the language the app shows.
+//
+// The Reading menu's item that turns to the previous page.
+func MenuPreviousPage() string { return In(i18n.Locale()).MenuPreviousPage() }
+
+// MenuPreviousPage says "上一页"
+// in the language of msgs.
+//
+// The Reading menu's item that turns to the previous page.
+func (msgs Messages) MenuPreviousPage() string {
+	return Catalog.Format(msgs.locale, "menuPreviousPage", nil)
+}
+
+// MenuNextPage says "下一页"
+// in the language the app shows.
+//
+// The Reading menu's item that turns to the next page.
+func MenuNextPage() string { return In(i18n.Locale()).MenuNextPage() }
+
+// MenuNextPage says "下一页"
+// in the language of msgs.
+//
+// The Reading menu's item that turns to the next page.
+func (msgs Messages) MenuNextPage() string {
+	return Catalog.Format(msgs.locale, "menuNextPage", nil)
+}
+
+// MenuGoToPage says "跳转到页码…"
+// in the language the app shows.
+//
+// The Reading menu's item that asks for a page to go to.
+func MenuGoToPage() string { return In(i18n.Locale()).MenuGoToPage() }
+
+// MenuGoToPage says "跳转到页码…"
+// in the language of msgs.
+//
+// The Reading menu's item that asks for a page to go to.
+func (msgs Messages) MenuGoToPage() string {
+	return Catalog.Format(msgs.locale, "menuGoToPage", nil)
+}
+
+// MenuOutline says "目录"
+// in the language the app shows.
+//
+// The Reading menu's item that shows or hides the paper's outline.
+func MenuOutline() string { return In(i18n.Locale()).MenuOutline() }
+
+// MenuOutline says "目录"
+// in the language of msgs.
+//
+// The Reading menu's item that shows or hides the paper's outline.
+func (msgs Messages) MenuOutline() string {
+	return Catalog.Format(msgs.locale, "menuOutline", nil)
+}
+
+// MenuTranslate says "翻译当前论文"
+// in the language the app shows.
+//
+// The Reading menu's item that translates the open paper.
+func MenuTranslate() string { return In(i18n.Locale()).MenuTranslate() }
+
+// MenuTranslate says "翻译当前论文"
+// in the language of msgs.
+//
+// The Reading menu's item that translates the open paper.
+func (msgs Messages) MenuTranslate() string {
+	return Catalog.Format(msgs.locale, "menuTranslate", nil)
+}
+
+// MenuNewChat says "新对话"
+// in the language the app shows.
+//
+// The Reading menu's item that starts a new conversation with the paper
+// assistant.
+func MenuNewChat() string { return In(i18n.Locale()).MenuNewChat() }
+
+// MenuNewChat says "新对话"
+// in the language of msgs.
+//
+// The Reading menu's item that starts a new conversation with the paper
+// assistant.
+func (msgs Messages) MenuNewChat() string {
+	return Catalog.Format(msgs.locale, "menuNewChat", nil)
+}

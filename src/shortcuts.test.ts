@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import { COMMANDS, CommandGate, SHORTCUTS, isCommand, keyName, pageTurn, shortcutKey, withShortcut, type ShortcutEvent } from "./shortcuts";
+
+const ev = (o: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
+  key: "f",
+  code: "KeyF",
+  metaKey: true,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  isComposing: false,
+  keyCode: 70,
+  target: null,
+  ...o,
+});
+const input = { tagName: "INPUT" } as unknown as EventTarget;
+const textarea = { tagName: "textarea" } as unknown as EventTarget;
+const command = (o: Partial<ShortcutEvent>) => shortcutKey(ev(o))?.command;
+
+describe("shortcutKey", () => {
+  it("knows the shortcut of each command", () => {
+    expect(command({})).toBe("find");
+    expect(command({ key: "g", code: "KeyG" })).toBe("findNext");
+    expect(command({ key: "G", code: "KeyG", shiftKey: true })).toBe("findPrevious");
+    expect(command({ key: "1", code: "Digit1" })).toBe("viewOriginal");
+    expect(command({ key: "2", code: "Digit2" })).toBe("viewTranslated");
+    expect(command({ key: "3", code: "Digit3" })).toBe("viewSplit");
+    expect(command({ key: "4", code: "Digit4" })).toBe("viewHover");
+    expect(command({ key: "s", code: "KeyS", altKey: true })).toBe("sidebar");
+    expect(command({ key: "a", code: "KeyA", altKey: true })).toBe("assistant");
+    expect(command({ key: "k", code: "KeyK" })).toBe("search");
+    expect(command({ key: "n", code: "KeyN" })).toBe("newChat");
+    expect(command({ key: "t", code: "KeyT" })).toBe("translate");
+    expect(command({ key: "[", code: "BracketLeft" })).toBe("back");
+    expect(command({ key: "]", code: "BracketRight" })).toBe("forward");
+    expect(command({ key: "PageUp", code: "PageUp", metaKey: false })).toBe("previousPage");
+    expect(command({ key: "PageDown", code: "PageDown", metaKey: false })).toBe("nextPage");
+  });
+
+  it("runs a shortcut and keeps its key from the menu", () => {
+    expect(shortcutKey(ev())).toEqual({ command: "find", run: true, keep: true });
+    expect(shortcutKey(ev({ key: "PageDown", code: "PageDown", metaKey: false }))).toEqual({ command: "nextPage", run: true, keep: false });
+  });
+
+  it("takes ctrl for ⌘, but not in a text field, where ctrl keys move the caret", () => {
+    expect(command({ metaKey: false, ctrlKey: true })).toBe("find");
+    expect(command({ key: "[", code: "BracketLeft", metaKey: false, ctrlKey: true })).toBe("back");
+    expect(shortcutKey(ev({ metaKey: false, ctrlKey: true, target: textarea }))).toBeUndefined();
+    expect(shortcutKey(ev({ key: "n", code: "KeyN", metaKey: false, ctrlKey: true, target: input }))).toBeUndefined();
+    expect(command({ ctrlKey: true })).toBeUndefined();
+  });
+
+  it("leaves other keys and other modifiers alone", () => {
+    expect(command({ metaKey: false })).toBeUndefined();
+    expect(command({ shiftKey: true })).toBeUndefined();
+    expect(command({ altKey: true })).toBeUndefined();
+    expect(command({ key: "s", code: "KeyS" })).toBeUndefined();
+    expect(command({ key: "1", code: "Digit1", altKey: true })).toBeUndefined();
+    expect(command({ key: "!", code: "Digit1", shiftKey: true })).toBeUndefined();
+    expect(command({ key: "5", code: "Digit5" })).toBeUndefined();
+    expect(command({ key: "PageDown", code: "PageDown" })).toBeUndefined();
+    expect(command({ key: "PageDown", code: "PageDown", metaKey: false, shiftKey: true })).toBeUndefined();
+    expect(command({ key: "PageDown", code: "PageDown", metaKey: false, ctrlKey: true })).toBeUndefined();
+    expect(command({ key: ",", code: "Comma" })).toBeUndefined();
+  });
+
+  it("finds the keys by place where ⌥ or the layout types other characters", () => {
+    expect(command({ key: "ß", code: "KeyS", altKey: true })).toBe("sidebar");
+    expect(command({ key: "å", code: "KeyA", altKey: true })).toBe("assistant");
+    expect(command({ key: "а", code: "KeyF" })).toBe("find");
+    expect(command({ key: "【", code: "BracketLeft" })).toBe("back");
+    expect(command({ key: "】", code: "BracketRight" })).toBe("forward");
+    expect(command({ key: "&", code: "Digit1" })).toBe("viewOriginal");
+    // A layout's own letter there is its key.
+    expect(command({ key: "ü", code: "BracketLeft" })).toBeUndefined();
+  });
+
+  it("runs nothing for an input method's keys", () => {
+    expect(shortcutKey(ev({ isComposing: true }))).toEqual({ command: "find", run: false, keep: true });
+    expect(shortcutKey(ev({ key: "Process", code: "KeyT", keyCode: 229 }))).toEqual({ command: "translate", run: false, keep: true });
+    // Page Down pages the candidates.
+    expect(shortcutKey(ev({ key: "PageDown", code: "PageDown", metaKey: false, isComposing: true }))).toEqual({ command: "nextPage", run: false, keep: false });
+  });
+
+  it("leaves typing keys to a text field", () => {
+    expect(shortcutKey(ev({ key: "PageUp", code: "PageUp", metaKey: false, target: textarea }))).toEqual({ command: "previousPage", run: false, keep: false });
+    expect(shortcutKey(ev({ key: "[", code: "BracketLeft", target: input }))).toEqual({ command: "back", run: false, keep: true });
+    // The others are the app's wherever focus is.
+    expect(shortcutKey(ev({ target: input }))).toEqual({ command: "find", run: true, keep: true });
+    expect(shortcutKey(ev({ key: "n", code: "KeyN", target: textarea }))).toEqual({ command: "newChat", run: true, keep: true });
+  });
+});
+
+describe("keyName", () => {
+  it("names keys as the shortcuts do", () => {
+    expect(keyName({ key: "F", code: "KeyF" })).toBe("f");
+    expect(keyName({ key: "Dead", code: "KeyE" })).toBe("e");
+    expect(keyName({ key: "PageDown", code: "PageDown" })).toBe("PageDown");
+    expect(keyName({ key: "Process", code: "BracketLeft" })).toBe("[");
+    expect(keyName({ key: "Escape", code: "Escape" })).toBe("Escape");
+  });
+});
+
+describe("CommandGate", () => {
+  it("drops the menu's command a key just sent, once", () => {
+    const gate = new CommandGate(500);
+    gate.key("nextPage", 1000);
+    expect(gate.menu("nextPage", 1010)).toBe(false);
+    expect(gate.menu("nextPage", 1020)).toBe(true);
+  });
+
+  it("lets other commands and later clicks through", () => {
+    const gate = new CommandGate(500);
+    expect(gate.menu("find", 0)).toBe(true);
+    gate.key("nextPage", 1000);
+    expect(gate.menu("previousPage", 1010)).toBe(true);
+    expect(gate.menu("nextPage", 1600)).toBe(true);
+  });
+});
+
+describe("commands", () => {
+  it("are listed once, and the shortcuts are each one command's", () => {
+    expect(new Set(COMMANDS).size).toBe(COMMANDS.length);
+    const keys = Object.values(SHORTCUTS).map((s) => `${s.key}|${s.mod}|${!!s.alt}|${!!s.shift}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(isCommand("find")).toBe(true);
+    expect(isCommand("settings")).toBe(false);
+  });
+
+  it("put the shortcut in a tooltip", () => {
+    expect(withShortcut("查找", "find")).toBe("查找 (⌘F)");
+    expect(withShortcut("侧边栏", "sidebar")).toBe("侧边栏 (⌥⌘S)");
+    expect(withShortcut("目录", "outline")).toBe("目录");
+  });
+});
+
+describe("pageTurn", () => {
+  it("turns to the next page, and back to the top of this one or the one before", () => {
+    expect(pageTurn(3, 0, 10, 1)).toBe(4);
+    expect(pageTurn(3, 0.5, 10, 1)).toBe(4);
+    expect(pageTurn(10, 0.5, 10, 1)).toBeUndefined();
+    expect(pageTurn(3, 0.5, 10, -1)).toBe(3);
+    expect(pageTurn(3, 0, 10, -1)).toBe(2);
+    expect(pageTurn(3, 0.01, 10, -1)).toBe(2);
+    expect(pageTurn(1, 0, 10, -1)).toBeUndefined();
+    expect(pageTurn(1, 0, 0, 1)).toBeUndefined();
+  });
+});

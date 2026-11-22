@@ -18,7 +18,6 @@ import (
 	"infiarxiv/internal/storage"
 	"infiarxiv/internal/store"
 	"infiarxiv/internal/translate"
-	"infiarxiv/locales"
 )
 
 // core holds the app's state once it is ready. Services reach it through
@@ -117,32 +116,6 @@ func (c *core) init() error {
 	return mygo.Protocol.Handle("font", mygo.FileServer(os.DirFS(c.fontsDir)))
 }
 
-// menu is the app's menu bar: the standard menus, with Settings… (⌘,) in
-// the app menu.
-func menu() *mygo.Menu {
-	return mygo.NewMenu([]*mygo.MenuItem{
-		{Role: mygo.RoleAppMenu, Submenu: []*mygo.MenuItem{
-			{Role: mygo.RoleAbout},
-			mygo.Separator(),
-			{Label: locales.SettingsMenu(), Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
-				_ = OpenSettings.Broadcast("")
-			}},
-			mygo.Separator(),
-			{Role: mygo.RoleServices},
-			mygo.Separator(),
-			{Role: mygo.RoleHide},
-			{Role: mygo.RoleHideOthers},
-			{Role: mygo.RoleUnhide},
-			mygo.Separator(),
-			{Role: mygo.RoleQuit},
-		}},
-		{Role: mygo.RoleFileMenu},
-		{Role: mygo.RoleEditMenu},
-		{Role: mygo.RoleViewMenu},
-		{Role: mygo.RoleWindowMenu},
-	})
-}
-
 func main() {
 	mygo.App.SetMenu(menu())
 	// A click on the notification of a translation that ended brings the
@@ -158,6 +131,7 @@ func main() {
 	mygo.Bind(&TranslatorService{})
 	mygo.Bind(&AssistantService{})
 	mygo.Bind(&SyncService{})
+	mygo.Bind(&MenuService{})
 
 	mygo.App.WhenReady(func() {
 		app.once.Do(func() {

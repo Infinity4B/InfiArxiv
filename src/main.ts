@@ -7,6 +7,9 @@ import { Discover } from "./discover";
 import { openLinksExternally } from "./extlinks";
 import { importReport, isFileDrag, isOutside, openPlan } from "./importing";
 import { openLayer } from "./keys";
+import { listenCommands, menuChanged } from "./menubar";
+import { night, toggleNight } from "./night";
+import { withShortcut, type Command } from "./shortcuts";
 import { LAYOUT_VERSION } from "./layout";
 import { listAction, rovingRow } from "./listnav";
 import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
@@ -64,7 +67,7 @@ const tasksBtn = h(
   { title: "翻译任务", "aria-label": "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) },
   icon("tasks"),
 );
-const discoverNav = h("button.nav-item", { onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
+const discoverNav = h("button.nav-item", { title: withShortcut("发现论文", "search"), onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
 const categoryList = new CategoryList();
 
 const sidebar = h(
@@ -118,7 +121,7 @@ function saveChrome() {
 // question about a selection begins, and stays as the user left it while
 // reading other papers, and across launches. The discover page hides it.
 let assistantWanted = chrome.assistant;
-const assistantToggle = iconButton("panel", "论文助手", () => {
+const assistantToggle = iconButton("panel", withShortcut("论文助手", "assistant"), () => {
   assistantWanted = document.body.classList.contains("no-assistant");
   toggleAssistant(assistantWanted);
   saveChrome();
@@ -134,15 +137,16 @@ assistant.onJump = (paperId, page) => reader.showPage(paperId, page);
 // conversations of deleted papers.
 assistant.onOrphans = (n) => discover.setOrphans(n);
 discover.onOrphans = () => assistant.showOrphans();
-const sidebarToggle = iconButton("sidebar", "侧边栏", () => {
+const sidebarToggle = iconButton("sidebar", withShortcut("侧边栏", "sidebar"), () => {
   document.body.classList.toggle("no-sidebar");
   saveChrome();
+  menuChanged();
 });
 const titlebar = h(
   "header.titlebar",
   h("div.tb-left", sidebarToggle),
   h("div.tb-center"),
-  h("div.tb-right", tasksBtn, assistantToggle, iconButton("settings", "设置", () => void openSettings())),
+  h("div.tb-right", tasksBtn, assistantToggle, iconButton("settings", "设置 (⌘,)", () => void openSettings())),
 );
 
 /** resizer is a drag handle on a side panel's inner edge, which sets its
@@ -203,6 +207,7 @@ function toggleAssistant(show?: boolean) {
   const hidden = show === undefined ? !document.body.classList.contains("no-assistant") : !show;
   document.body.classList.toggle("no-assistant", hidden);
   assistantToggle.classList.toggle("active", !hidden);
+  menuChanged();
 }
 
 // ---------------------------------------------------------------- library
@@ -945,6 +950,52 @@ function offerResume() {
 events.openRequested.on(() => {
   if (booted) void takeOpened(false);
 });
+// The menu bar's commands, from its items and their shortcuts
+// (menubar.ts): the panels, the discover page's search and new
+// conversations here, the rest the reader's. Under a dialog none applies.
+function runCommand(c: Command, target: EventTarget | null): boolean {
+  if (document.querySelector(".overlay")) return false;
+  switch (c) {
+    case "sidebar":
+      sidebarToggle.click();
+      return true;
+    case "assistant":
+      assistantToggle.click();
+      return true;
+    case "night":
+      toggleNight();
+      return true;
+    case "search":
+      // The discover page shows at once, and its search box is focused,
+      // its text selected to type over.
+      if (openPaperId.value !== null) openPaperId.set(null);
+      discover.focus(true);
+      return true;
+    case "newChat":
+      if (!reader.active) return false;
+      assistant.onShow?.();
+      void assistant.newThread();
+      return true;
+    default:
+      return reader.command(c, target);
+  }
+}
+reader.onState = () => menuChanged();
+night.on(() => menuChanged());
+listenCommands({
+  run: runCommand,
+  state: () => {
+    if (document.querySelector(".overlay")) return { enabled: [], checked: [] };
+    const { enabled, checked } = reader.commandState();
+    enabled.push("sidebar", "assistant", "search", "night");
+    if (reader.active) enabled.push("newChat");
+    if (!document.body.classList.contains("no-sidebar")) checked.push("sidebar");
+    if (!document.body.classList.contains("no-assistant")) checked.push("assistant");
+    if (night.value.on) checked.push("night");
+    return { enabled, checked };
+  },
+});
+
 // Settings: ⌘, from the app menu, and Ctrl+, in the window.
 events.settingsOpen.on(() => void openSettings());
 document.addEventListener("keydown", (e) => {

@@ -152,6 +152,20 @@ export interface LocationChange {
   result: string;
 }
 
+/** MenuState is what the page shows, as the menu bar's commands have it. */
+export interface MenuState {
+  /**
+   * Enabled are the commands that apply now; the menu turns the others
+   * off.
+   */
+  enabled: string[];
+  /**
+   * Checked are the checkbox and radio commands that are on: the panels
+   * shown, the reader's mode, night reading, the outline.
+   */
+  checked: string[];
+}
+
 /** MoveProgress is how much of the library was copied to its new place. */
 export interface MoveProgress {
   done: number;
@@ -808,10 +822,26 @@ export const SyncService = {
   },
 } as const;
 
+/** MenuService lets the page keep the menu bar in step with what it shows. */
+export const MenuService = {
+  /**
+   * SetState turns the menu bar's commands on and off, and checks those that
+   * are on, as the page shows now. Names it does not know are ignored.
+   */
+  setState(s: MenuState): Promise<void> {
+    return call("MenuService.SetState", s);
+  },
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  /**
+   * MenuCommand asks the page to carry out a command of the menu bar, by its
+   * name (see menuCommands).
+   */
+  menuCommand: event<string>("menu:command"),
   /**
    * OpenRequested tells the page that the system asked the app to open
    * something: PDFs opened with it from Finder or dropped on its Dock icon,

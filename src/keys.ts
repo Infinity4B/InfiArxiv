@@ -98,14 +98,16 @@ export function isEditable(target: EventTarget | null): boolean {
 /**
  * peekKey says what a key event does to the hold-⌥ peek at the original:
  * true shows it, false hides it, undefined leaves it. ⌥ pressed while
- * typing is the user's, composing a character, so it never shows it; and
- * any sign that ⌥ is up hides it, wherever focus went.
+ * typing is the user's, composing a character, so it never shows it; nor
+ * with ⌘ or ctrl, a shortcut's such as ⌥⌘S (shortcuts.ts); and any sign
+ * that ⌥ is up hides it, wherever focus went.
  */
-export function peekKey(e: Pick<KeyboardEvent, "type" | "key" | "altKey" | "target">): boolean | undefined {
+export function peekKey(e: Pick<KeyboardEvent, "type" | "key" | "altKey" | "metaKey" | "ctrlKey" | "target">): boolean | undefined {
   if (e.type === "keyup") return e.key === "Alt" ? false : undefined;
   if (e.type !== "keydown") return undefined;
-  if (e.key === "Alt") return !isEditable(e.target);
-  return e.altKey ? undefined : false;
+  const chord = e.metaKey || e.ctrlKey;
+  if (e.key === "Alt") return !chord && !isEditable(e.target);
+  return e.altKey && !chord ? undefined : false;
 }
 
 /**
@@ -165,21 +167,4 @@ if (typeof window !== "undefined") {
  * pointer: a menu opened with the keyboard focuses its first item. */
 export function byKeyboard(): boolean {
   return keyboardLast;
-}
-
-/**
- * navKey says whether a key goes back (⌘[) or forward (⌘]) in the
- * reader's history of jumps; ctrl counts for ⌘, as for the other reader
- * shortcuts. Not while typing, where the keys are the field's, nor for
- * an input method's keys. A layout that types other punctuation on those
- * keys, such as 【 in Chinese, still has them by position.
- */
-export function navKey(
-  e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing" | "keyCode" | "target">,
-): "back" | "forward" | undefined {
-  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || isIME(e) || isEditable(e.target)) return undefined;
-  // A letter there is the layout's own key, such as ü in German.
-  const byPlace = !/^[\x21-\x7e]$/.test(e.key) && !/\p{L}/u.test(e.key);
-  const key = !byPlace ? e.key : e.code === "BracketLeft" ? "[" : e.code === "BracketRight" ? "]" : "";
-  return key === "[" ? "back" : key === "]" ? "forward" : undefined;
 }

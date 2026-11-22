@@ -10,7 +10,8 @@ import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pd
 import { isActive, languageNames, markOpened, markRead, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, errorMessage, estimateText, h, icon, iconButton, isIME, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
-import { byKeyboard, menuKey, navKey, openLayer, peekKey } from "./keys";
+import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
+import { pageTurn, withShortcut, type Command } from "./shortcuts";
 import { NavHistory, parsePage } from "./navigation";
 import { OutlinePanel } from "./outlinepanel";
 import { texNode, texPlain } from "./texmeta";
@@ -149,14 +150,17 @@ export class Reader {
   private pill: { id: string; update: (t: Task) => void } | null = null;
   /** How far the toolbar is folded to fit its width (see fitToolbar). */
   private folded = 0;
+  /** Called when what the reader's commands can do may have changed
+   * (commandState), for the menu bar. */
+  onState: () => void = () => {};
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
     this.outlineBtn = iconButton("list", "目录", () => this.toggleOutline(), "outline-btn");
     this.outlineBtn.hidden = true;
     this.outlineBtn.setAttribute("aria-pressed", "false");
-    this.backBtn = iconButton("chevronLeft", "返回 (⌘[)", () => void this.back(), "nav-btn");
-    this.forwardBtn = iconButton("chevronRight", "前进 (⌘])", () => void this.forward(), "nav-btn");
+    this.backBtn = iconButton("chevronLeft", withShortcut("返回", "back"), () => void this.back(), "nav-btn");
+    this.forwardBtn = iconButton("chevronRight", withShortcut("前进", "forward"), () => void this.forward(), "nav-btn");
     this.backBtn.disabled = true;
     this.forwardBtn.disabled = true;
     this.pageLabel = h(
@@ -185,7 +189,7 @@ export class Reader {
       this.backBtn,
       this.forwardBtn,
       this.pageJump,
-      iconButton("search", "查找 (⌘F)", () => this.openFind(), "find-btn"),
+      iconButton("search", withShortcut("查找", "find"), () => this.openFind(), "find-btn"),
     );
     this.outline = new OutlinePanel({
       goToDest: (dest) => void this.goToOutlineDest(dest),
@@ -193,6 +197,7 @@ export class Reader {
       onToggle: (open) => {
         this.outlineBtn.classList.toggle("active", open);
         this.outlineBtn.setAttribute("aria-pressed", String(open));
+        this.onState();
       },
     });
     this.history.on(() => this.updateNavButtons());
@@ -269,22 +274,13 @@ export class Reader {
       else this.hidePopover();
     });
     this.stage.addEventListener("scroll", () => this.scrolled(), { capture: true, passive: true });
+    // Zooming; the reader's other keys are the menu bar's commands (command).
     document.addEventListener("keydown", (e) => {
       if (!this.paper || !this.el.isConnected) return;
-      if (!this.away && !document.querySelector(".overlay")) {
-        const nav = navKey(e);
-        if (nav) {
-          e.preventDefault();
-          if (nav === "back") this.back();
-          else this.forward();
-          return;
-        }
-      }
       const mod = e.metaKey || e.ctrlKey;
       if (mod && (e.key === "=" || e.key === "+")) (e.preventDefault(), this.zoom(ZOOM_STEP));
       else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / ZOOM_STEP));
       else if (mod && e.key === "0") (e.preventDefault(), this.fit());
-      else if (mod && !e.altKey) this.findKey(e);
     });
     // Holding ⌥ shows the original under the translation, except while
     // typing, where ⌥ composes characters. Losing the window or the key
@@ -546,23 +542,6 @@ export class Reader {
     );
     this.ovLeft.flash(id);
     this.ovRight.flash(id);
-  }
-
-  /** findKey opens the find bar for ⌘F, and steps through its matches for
-   * ⌘G and ⇧⌘G. They are the reader's wherever focus is, the assistant's
-   * input among them, as nothing else in the window finds text; but not
-   * under a dialog, such as the settings, nor with the reader away. */
-  private findKey(e: KeyboardEvent) {
-    if (this.away || document.querySelector(".overlay")) return;
-    // A layout without Latin letters still has them under ⌘.
-    const key = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : e.code === "KeyF" ? "f" : e.code === "KeyG" ? "g" : "";
-    if (key === "f" && !e.shiftKey) {
-      e.preventDefault();
-      this.openFind();
-    } else if (key === "g") {
-      e.preventDefault();
-      this.find.again(e.shiftKey ? -1 : 1, this.findScope());
-    }
   }
 
   /** openFind shows the find bar, or goes back to it, with the text the
@@ -924,13 +903,22 @@ export class Reader {
     this.failedCount = null;
     this.renderNotice();
     if (!this.away) document.title = p ? texPlain(p.title) || APP_TITLE : APP_TITLE;
-    if (!p) return clear(this.toolbar);
+    if (!p) {
+      clear(this.toolbar);
+      return this.onState();
+    }
     const tr = this.translation(p);
     const task = this.activeTask();
     const seg = (m: Mode, label: string, ic: string, enabled = true, hint = "") =>
       h(
         "button.seg",
-        { class: this.mode === m ? "active" : "", disabled: !enabled, title: hint ? `${label}：${hint}` : label, "aria-label": label, onclick: () => this.setMode(m) },
+        {
+          class: this.mode === m ? "active" : "",
+          disabled: !enabled,
+          title: hint ? `${withShortcut(label, MODE_COMMANDS[m])}：${hint}` : withShortcut(label, MODE_COMMANDS[m]),
+          "aria-label": label,
+          onclick: () => this.setMode(m),
+        },
         icon(ic, 14),
         h("span.tb-label", label),
       );
@@ -949,7 +937,7 @@ export class Reader {
       translateArea = this.withEstimate(
         h(
           "button.primary",
-          { title: `翻译为${targetName}`, onclick: () => void this.translate() },
+          { title: withShortcut(`翻译为${targetName}`, "translate"), onclick: () => void this.translate() },
           icon("languages", 15),
           h("span.tb-label", `翻译为${targetName}`),
           h("span.tb-short", "翻译"),
@@ -961,7 +949,7 @@ export class Reader {
       // translate again, as the "更多" menu does once it is dismissed.
       translateArea = this.outdated
         ? null
-        : this.withEstimate(h("button", { title: "继续翻译", onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "继续翻译")), true);
+        : this.withEstimate(h("button", { title: withShortcut("继续翻译", "translate"), onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "继续翻译")), true);
     } else {
       const usage = usageText(tr.usage, true);
       translateArea = h(
@@ -970,7 +958,7 @@ export class Reader {
         tr.review ? this.reviewNote(tr) : null,
         tr.review
           ? this.withEstimate(
-              h("button", { title: `补译：${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "补译")),
+              h("button", { title: `${withShortcut("补译", "translate")}：${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "补译")),
               true,
             )
           : null,
@@ -1005,6 +993,7 @@ export class Reader {
       iconButton("more", "更多", (e) => this.moreMenu(e)),
     );
     this.fitToolbar();
+    this.onState();
   }
 
   /** withEstimate adds to a translate button's tooltip what translating is
@@ -1097,10 +1086,10 @@ export class Reader {
     }
     if (foldedNav) {
       items.push(
-        ["chevronLeft", "返回 (⌘[)", () => void this.back(), this.canBack ? undefined : "没有可返回的位置"],
-        ["chevronRight", "前进 (⌘])", () => void this.forward(), this.canForward ? undefined : "没有可前进的位置"],
+        ["chevronLeft", withShortcut("返回", "back"), () => void this.back(), this.canBack ? undefined : "没有可返回的位置"],
+        ["chevronRight", withShortcut("前进", "forward"), () => void this.forward(), this.canForward ? undefined : "没有可前进的位置"],
         ["file", "跳转页码…", () => this.promptGoToPage(), this.left.pages ? undefined : "文档尚未打开"],
-        ["search", "查找… (⌘F)", () => this.openFind()],
+        ["search", withShortcut("查找…", "find"), () => this.openFind()],
       );
     }
     if (foldedZoom) {
@@ -1373,6 +1362,102 @@ export class Reader {
     return this.stepHistory("forward");
   }
 
+  /** Whether the reader shows a paper, with no dialog over it: its
+   * commands apply. */
+  get active(): boolean {
+    return !!this.paper && !this.away && this.el.isConnected && !document.querySelector(".overlay");
+  }
+
+  /** commandState says which of the menu bar's commands (shortcuts.ts)
+   * the reader can carry out now, and which of its items are checked:
+   * none unless it is active. */
+  commandState(): { enabled: Command[]; checked: Command[] } {
+    const p = this.paper;
+    if (!p || !this.active) return { enabled: [], checked: [] };
+    const tr = !!this.translation(p);
+    const doc = !!this.left.document;
+    const enabled: Command[] = ["viewOriginal", "find", "findNext", "findPrevious"];
+    if (tr) enabled.push("viewTranslated", "viewSplit", "viewHover");
+    if (doc) enabled.push("previousPage", "nextPage");
+    if (doc && this.left.pages) enabled.push("goToPage");
+    if (this.history.canBack) enabled.push("back");
+    if (this.history.canForward) enabled.push("forward");
+    if (this.hasOutline) enabled.push("outline");
+    if (this.translateCommand()) enabled.push("translate");
+    const checked: Command[] = [MODE_COMMANDS[this.mode]];
+    if (this.outline.isOpen) checked.push("outline");
+    return { enabled, checked };
+  }
+
+  /** command carries out a command of the menu bar, or its shortcut, if
+   * it applies now (commandState), and reports whether it did. target is
+   * where a key went: the page keys turn the pages only from the reader,
+   * or with nothing focused, not from the assistant beside it. */
+  command(c: Command, target: EventTarget | null = null): boolean {
+    if (!this.commandState().enabled.includes(c)) return false;
+    switch (c) {
+      case "viewOriginal":
+      case "viewTranslated":
+      case "viewSplit":
+      case "viewHover":
+        this.setMode((Object.keys(MODE_COMMANDS) as Mode[]).find((m) => MODE_COMMANDS[m] === c)!);
+        return true;
+      case "find":
+        this.openFind();
+        return true;
+      case "findNext":
+      case "findPrevious":
+        this.find.again(c === "findNext" ? 1 : -1, this.findScope());
+        return true;
+      case "back":
+        return this.back();
+      case "forward":
+        return this.forward();
+      case "previousPage":
+      case "nextPage":
+        if (target instanceof Node && target !== document.body && !this.el.contains(target)) return false;
+        return this.turnPage(c === "nextPage" ? 1 : -1);
+      case "goToPage":
+        this.jumpToPage();
+        return true;
+      case "outline":
+        this.toggleOutline();
+        return true;
+      case "translate":
+        this.translateCommand()?.();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** translateCommand is what the toolbar's translate button does now:
+   * translate, go on with an interrupted translation, or fill in what one
+   * left out; null when there is nothing to do or one is under way. */
+  private translateCommand(): (() => void) | null {
+    const p = this.paper;
+    if (!p || this.activeTask() || this.preparing) return null;
+    const tr = this.translation(p);
+    if (!tr) return () => void this.translate();
+    if (tr.partial) return () => void this.translate(this.outdated, !this.outdated);
+    if (tr.review) return () => void this.translate(false, true);
+    return null;
+  }
+
+  /** turnPage goes to the top of the next page (dir 1) or back a page
+   * (-1, see pageTurn) in the view the user is in; in split view the other
+   * follows. It is not a jump: the history keeps nothing. */
+  private turnPage(dir: 1 | -1): boolean {
+    const view = this.mode === "split" && this.driver === this.right && this.right.document ? this.right : this.left;
+    if (!view.document) return false;
+    const { page, top } = view.viewState;
+    const to = pageTurn(page, top, view.pages, dir);
+    if (to === undefined) return false;
+    this.driver = view;
+    view.page = to;
+    return true;
+  }
+
   /** goToPage jumps to page n (1-based), pushing the current view state onto
    * the navigation history, and syncing the translation view in split mode. */
   goToPage(n: number): boolean {
@@ -1408,6 +1493,7 @@ export class Reader {
   private updateNavButtons() {
     this.backBtn.disabled = !this.history.canBack;
     this.forwardBtn.disabled = !this.history.canForward;
+    this.onState();
   }
 
   private stepHistory(dir: "back" | "forward"): boolean {
@@ -1441,6 +1527,7 @@ export class Reader {
     this.outline.setEntries(entries);
     this.outlineBtn.hidden = entries.length === 0;
     if (entries.length) this.fitToolbar();
+    this.onState();
   }
 
   private syncOutline() {
@@ -1463,6 +1550,7 @@ export class Reader {
       this.pageLabel.setAttribute("aria-label", "页码");
       this.pageTotal.textContent = "";
     }
+    this.onState();
   }
 
   private startPageEdit() {
@@ -1642,6 +1730,9 @@ const TITLE_ROOM = [200, 160, 140, 120, 96];
 
 /** The window's title when no paper is open. */
 const APP_TITLE = "InfiArxiv";
+
+/** The menu bar's commands of the reader's modes (shortcuts.ts). */
+const MODE_COMMANDS = { original: "viewOriginal", translated: "viewTranslated", split: "viewSplit", hover: "viewHover" } as const satisfies Record<Mode, Command>;
 
 /** The outdated-layout notice is dismissed for a paper until the paragraph
  * detection changes again: the key keeps the version it was dismissed at. */
