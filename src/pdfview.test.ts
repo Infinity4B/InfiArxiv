@@ -47,6 +47,24 @@ interface FakeFinder {
 }
 const finders: FakeFinder[] = [];
 const linkDocs: unknown[] = [];
+interface FakeHistory {
+  pushCurrentPosition(): void;
+  push(): void;
+  pushPage(): void;
+  back(): void;
+  forward(): void;
+}
+interface FakeLinkService {
+  history: FakeHistory | null;
+  log: string[];
+  goToPage(n: number): void;
+  goToDestination(dest: string | unknown[]): Promise<void>;
+}
+const linkServices: FakeLinkService[] = [];
+/** Next fake document's outline/destinations/pages, reset in beforeEach. */
+let nextOutline: unknown = null;
+let nextDests: Record<string, unknown[]> = {};
+let nextPageIndex: Record<number, number> = {};
 
 vi.mock("pdfjs-dist", () => ({
   GlobalWorkerOptions: {},
@@ -56,10 +74,30 @@ vi.mock("pdfjs-dist", () => ({
   getDocument: ({ data }: { data: Uint8Array }) => {
     const name = new TextDecoder().decode(data);
     const d = deferred<{ name: string; numPages: number }>();
+    const outline = nextOutline;
+    const dests = { ...nextDests };
+    const pageIndex = { ...nextPageIndex };
+    const doc = {
+      name,
+      numPages: 3,
+      getOutline: vi.fn(async () => outline),
+      getDestination: vi.fn(async (id: string) => dests[id] ?? null),
+      cachedPageNumber: vi.fn(() => null),
+      getPageIndex: vi.fn(async (ref: { num: number }) => {
+        if (!(ref.num in pageIndex)) throw new Error("bad ref");
+        return pageIndex[ref.num]!;
+      }),
+      getPage: vi.fn(async () => ({
+        getViewport: () => ({
+          height: 800,
+          convertToViewportPoint: (x: number, y: number) => [x, 800 - y],
+        }),
+      })),
+    };
     const task: FakeTask = {
       name,
       promise: d.promise,
-      open: () => d.resolve({ name, numPages: 3 }),
+      open: () => d.resolve(doc),
       destroy: vi.fn(async () => d.reject(new Error("Worker was destroyed"))),
     };
     task.promise.catch(() => {});
@@ -80,9 +118,25 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
     }
   }
   class PDFLinkService {
+    history: FakeHistory | null = null;
+    log: string[] = [];
+    constructor() {
+      linkServices.push(this);
+    }
     setViewer() {}
+    setHistory(h: FakeHistory) {
+      this.history = h;
+    }
     setDocument(doc: unknown) {
       linkDocs.push(doc);
+    }
+    goToPage(n: number) {
+      this.history?.pushCurrentPosition();
+      this.log.push(`page ${n}`);
+    }
+    async goToDestination(dest: string | unknown[]) {
+      this.history?.pushCurrentPosition();
+      this.log.push(`dest ${typeof dest === "string" ? dest : JSON.stringify(dest)}`);
     }
   }
   class PDFViewer {
@@ -203,6 +257,10 @@ beforeEach(() => {
   tasks.length = 0;
   viewerDocs.length = 0;
   linkDocs.length = 0;
+  linkServices.length = 0;
+  nextOutline = null;
+  nextDests = {};
+  nextPageIndex = {};
   fetches.clear();
 });
 
@@ -480,5 +538,62 @@ describe("PdfView.find", () => {
       { current: 0, total: 4, pending: true },
       { current: 1, total: 9, pending: false },
     ]);
+  });
+});
+
+describe("PdfView navigation and outline", () => {
+  async function opened() {
+    const view = new PdfView();
+    const ls = linkServices[linkServices.length - 1]!;
+    const load = view.load("nav");
+    await flush();
+    fetches.get("nav")!.resolve();
+    await flush();
+    task("nav").open();
+    await load;
+    return { view, ls };
+  }
+
+  it("tells onJump before page, destination and translation link jumps, and forwards GoBack/GoForward", async () => {
+    const { view, ls } = await opened();
+    const jumped: unknown[] = [];
+    const hist: string[] = [];
+    view.onJump = (from) => jumped.push(from);
+    view.onHistory = (dir) => hist.push(dir);
+
+    view.goToPage(2);
+    await view.goToDest("section.3");
+    view.links.follow({ rect: { x: 0, y: 0, w: 10, h: 10 }, dest: "cite.1", text: "[1]", label: "1", pre: "", post: "" });
+
+    expect(ls.log).toEqual(["page 2", "dest section.3", "dest cite.1"]);
+    expect(jumped).toHaveLength(3);
+
+    ls.history?.back();
+    ls.history?.forward();
+    expect(hist).toEqual(["back", "forward"]);
+  });
+
+  it("reads, resolves and caches the document outline, and clears it on close", async () => {
+    nextOutline = [
+      { title: "1 Intro", dest: "sec.1", items: [{ title: "1.1 Goal", dest: [1, { name: "XYZ" }, 0, 600, null] }] },
+      { title: "References", dest: [{ num: 7, gen: 0 }, { name: "FitH" }, 400] },
+    ];
+    nextDests = { "sec.1": [0, { name: "XYZ" }, 72, 720, null] };
+    nextPageIndex = { 7: 2 };
+
+    const { view } = await opened();
+    const doc = view.document as unknown as { getOutline: ReturnType<typeof vi.fn> };
+    const entries = await view.outline();
+    expect(entries.map((e) => [e.title, e.depth, e.at])).toEqual([
+      ["1 Intro", 0, { page: 1, y: 0.1 }],
+      ["1.1 Goal", 1, { page: 2, y: 0.25 }],
+      ["References", 0, { page: 3, y: 0.5 }],
+    ]);
+    // Cached for the same document.
+    expect(await view.outline()).toBe(entries);
+    expect(doc.getOutline).toHaveBeenCalledTimes(1);
+
+    await view.close();
+    expect(await view.outline()).toEqual([]);
   });
 });

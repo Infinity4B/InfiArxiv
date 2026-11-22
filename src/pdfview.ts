@@ -11,6 +11,7 @@ import type { Links } from "./overlay";
 import { pageLinks } from "./pagetext";
 import { h } from "./ui";
 import { joinChunks, type LoadProgress } from "./loading";
+import { destPoint, flattenOutline, type OutlineEntry, type PagePlace } from "./outline";
 import { Burst, PinchInput, anchoredScroll, clampScale, pagePoint, type Box, type Point } from "./zoom";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -106,6 +107,15 @@ export class PdfView {
   onStretch: ((ms: number) => void) | null = null;
   /** Told how far a search of the view's text has got (find). */
   onFind: ((p: FindProgress) => void) | null = null;
+  /** Told the place a jump is about to leave, as a link, an outline entry
+   * or a page number takes the view elsewhere (goToDest, goToPage). */
+  onJump: ((from: ViewState) => void) | null = null;
+  /** Told that a link of the PDF asks to go back or forward (its named
+   * actions GoBack and GoForward). */
+  onHistory: ((dir: "back" | "forward") => void) | null = null;
+  /** The outline of the open document, read once (outline). */
+  private outlineOf: pdfjs.PDFDocumentProxy | null = null;
+  private outlineRead: Promise<OutlineEntry[]> = Promise.resolve([]);
   /** The query the view last searched for, and in which document. */
   private findQuery = "";
   private findDoc: pdfjs.PDFDocumentProxy | null = null;
@@ -146,6 +156,18 @@ export class PdfView {
       annotationMode: pdfjs.AnnotationMode.ENABLE,
     });
     this.linkService.setViewer(this.viewer);
+    // pdf.js tells its history the place a jump leaves, once it knows the
+    // destination is good and just before it scrolls there: the reader
+    // keeps its own (navigation.ts).
+    this.linkService.setHistory({
+      pushCurrentPosition: () => {
+        if (this.doc) this.onJump?.(this.viewState);
+      },
+      push: () => {},
+      pushPage: () => {},
+      back: () => this.onHistory?.("back"),
+      forward: () => this.onHistory?.("forward"),
+    });
     this.eventBus.on("pagesinit", () => {
       this.viewer.currentScaleValue = "page-width";
       this.settlePages();
@@ -386,6 +408,8 @@ export class PdfView {
       this.doc = null;
     }
     this.linkCache.clear();
+    this.outlineOf = null;
+    this.outlineRead = Promise.resolve([]);
     const task = this.loadingTask;
     this.loadingTask = null;
     if (task) await task.destroy().catch(() => {});
@@ -412,6 +436,31 @@ export class PdfView {
 
   get document() {
     return this.doc;
+  }
+
+  /** goToPage scrolls to the top of page n, as a link to it would: the
+   * place it leaves is told to onJump. A page the document lacks is
+   * ignored. */
+  goToPage(n: number) {
+    if (this.doc) this.linkService.goToPage(n);
+  }
+
+  /** goToDest scrolls to a destination of the document, named or
+   * explicit, as a link to it would (see goToPage). */
+  async goToDest(dest: string | unknown[]): Promise<void> {
+    if (this.doc) await this.linkService.goToDestination(dest).catch(() => {});
+  }
+
+  /** outline lists the open document's outline, each entry with the
+   * place it goes to once that is read; none for a document without. */
+  outline(): Promise<OutlineEntry[]> {
+    const doc = this.doc;
+    if (!doc) return Promise.resolve([]);
+    if (this.outlineOf !== doc) {
+      this.outlineOf = doc;
+      this.outlineRead = readOutline(doc);
+    }
+    return this.outlineRead;
   }
   get page() {
     return this.viewer.currentPageNumber;
@@ -530,6 +579,15 @@ export class PdfView {
     const page = Number(p?.dataset.pageNumber ?? this.page);
     const f = this.unitScale(page);
     return { page, y: p && f ? Math.max(0, (c.scrollTop - p.offsetTop) / f) : 0 };
+  }
+
+  /** placeAt is the place dy pixels below the view's top edge: the page
+   * there, and the fraction of it above that line. */
+  placeAt(dy: number): PagePlace {
+    const y = this.el.scrollTop + dy;
+    const p = this.pageAt(y);
+    if (!p || !p.offsetHeight) return { page: this.page, y: 0 };
+    return { page: Number(p.dataset.pageNumber ?? this.page), y: Math.max(0, Math.min(1, (y - p.offsetTop) / p.offsetHeight)) };
   }
 
   /** revealRect scrolls the view, if it must, to show a box given in the
@@ -722,6 +780,34 @@ async function readBody(resp: Response, stale: () => boolean, onProgress?: (p: L
     onProgress?.({ loaded, total });
   }
   return joinChunks(chunks, loaded);
+}
+
+/** readOutline reads a document's outline, and where each entry goes:
+ * the page, and how far down it, to tell the section shown. An entry whose
+ * destination cannot be read still goes there as a link would. */
+async function readOutline(doc: pdfjs.PDFDocumentProxy): Promise<OutlineEntry[]> {
+  const entries = flattenOutline(await doc.getOutline().catch(() => null));
+  await Promise.all(entries.map(async (e) => (e.at = e.dest ? await destPlace(doc, e.dest).catch(() => null) : null)));
+  return entries;
+}
+
+/** destPlace finds where a destination is: its page, and the fraction of
+ * the page's height above the point it shows at the top. */
+async function destPlace(doc: pdfjs.PDFDocumentProxy, dest: string | unknown[]): Promise<PagePlace | null> {
+  const explicit = typeof dest === "string" ? await doc.getDestination(dest) : dest;
+  if (!Array.isArray(explicit)) return null;
+  const ref = explicit[0];
+  const n = Number.isInteger(ref)
+    ? (ref as number) + 1
+    : ref && typeof ref === "object"
+      ? (doc.cachedPageNumber(ref as { num: number; gen: number }) || (await doc.getPageIndex(ref as { num: number; gen: number })) + 1)
+      : 0;
+  if (!(n >= 1 && n <= doc.numPages)) return null;
+  const { x, y } = destPoint(explicit);
+  if (y === null) return { page: n, y: 0 };
+  const vp = (await doc.getPage(n)).getViewport({ scale: 1 });
+  const [, top] = vp.convertToViewportPoint(x ?? 0, y);
+  return { page: n, y: vp.height ? Math.max(0, Math.min(1, top / vp.height)) : 0 };
 }
 
 /** A panel's edge is being dragged (see main.ts). */

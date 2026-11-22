@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LayerStack, isEditable, menuStep, peekKey } from "./keys";
+import { LayerStack, isEditable, menuStep, navKey, peekKey } from "./keys";
 
 const esc = { key: "Escape", isComposing: false, keyCode: 27 };
 
@@ -162,5 +162,37 @@ describe("menuStep", () => {
     expect(menuStep("ArrowLeft", 0, all)).toBeUndefined();
     expect(menuStep("ArrowDown", -1, [false, false])).toBeUndefined();
     expect(menuStep("Home", -1, [])).toBeUndefined();
+  });
+});
+
+describe("navKey", () => {
+  const key = (o: Partial<KeyboardEvent> & { target?: unknown } = {}) =>
+    ({ key: "[", code: "BracketLeft", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 219, target: null, ...o }) as Parameters<typeof navKey>[0];
+
+  it("goes back with ⌘[ and forward with ⌘]", () => {
+    expect(navKey(key())).toBe("back");
+    expect(navKey(key({ key: "]", code: "BracketRight" }))).toBe("forward");
+    expect(navKey(key({ metaKey: false, ctrlKey: true }))).toBe("back");
+  });
+
+  it("finds the keys by position where the layout types other characters", () => {
+    expect(navKey(key({ key: "【" }))).toBe("back");
+    expect(navKey(key({ key: "】", code: "BracketRight" }))).toBe("forward");
+  });
+
+  it("leaves other keys and other modifiers alone", () => {
+    expect(navKey(key({ metaKey: false }))).toBeUndefined();
+    expect(navKey(key({ shiftKey: true }))).toBeUndefined();
+    expect(navKey(key({ altKey: true }))).toBeUndefined();
+    expect(navKey(key({ key: "f", code: "KeyF" }))).toBeUndefined();
+    // A layout with another character on the key's place types that one.
+    expect(navKey(key({ key: "ü" }))).toBeUndefined();
+  });
+
+  it("does nothing while typing or composing", () => {
+    expect(navKey(key({ target: { tagName: "TEXTAREA" } as unknown as EventTarget }))).toBeUndefined();
+    expect(navKey(key({ target: { tagName: "INPUT" } as unknown as EventTarget }))).toBeUndefined();
+    expect(navKey(key({ isComposing: true }))).toBeUndefined();
+    expect(navKey(key({ keyCode: 229 }))).toBeUndefined();
   });
 });

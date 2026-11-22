@@ -8,9 +8,11 @@ import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pdfview";
 import { isActive, languageNames, markOpened, markRead, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
-import { clear, errorMessage, h, icon, iconButton, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
+import { clear, errorMessage, h, icon, iconButton, isIME, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
-import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
+import { byKeyboard, menuKey, navKey, openLayer, peekKey } from "./keys";
+import { NavHistory, parsePage } from "./navigation";
+import { OutlinePanel } from "./outlinepanel";
 import { texNode, texPlain } from "./texmeta";
 import { ZOOM_STEP } from "./zoom";
 import { preparingShare, preparingText, type Preparing } from "./loading";
@@ -26,9 +28,15 @@ export class Reader {
   /** The bar under the toolbar telling the translation is of an older
    * paragraph detection; it can be dismissed for each paper. */
   private notice: HTMLElement;
+  private body: HTMLElement;
   private stage: HTMLElement;
   private left = new PdfView();
   private right = new PdfView();
+  /** The per-paper history of jumps (links, outline, page numbers). */
+  private history = new NavHistory<ViewState>();
+  /** The outline panel shown beside the pages when the PDF has bookmarks. */
+  private outline: OutlinePanel;
+  private outlineFrame = 0;
   /** The translations over each view. */
   private ovLeft = new Overlay((n) => this.left.pageDiv(n), this.left.links);
   private ovRight = new Overlay((n) => this.right.pageDiv(n), this.right.links);
@@ -66,7 +74,16 @@ export class Reader {
   /** Where a view taken out of the stage was, in which document, to
    * return there. */
   private parked = new Map<PdfView, { doc: PdfView["document"]; state: ViewState }>();
-  private pageLabel = h("span.page-label", "–");
+  private outlineBtn: HTMLButtonElement;
+  private backBtn: HTMLButtonElement;
+  private forwardBtn: HTMLButtonElement;
+  private pageLabel: HTMLButtonElement;
+  private pageInput: HTMLInputElement;
+  private pageTotal = h("span.page-total");
+  private pageEdit: HTMLElement;
+  private pageJump: HTMLElement;
+  private editingPage = false;
+  private pageLayer: (() => void) | null = null;
   private scaleLabel = h("span.scale-label", "100%");
   /** The zoom controls, which a narrow toolbar leaves to the "更多" menu. */
   private zoomGroup = h(
@@ -75,9 +92,9 @@ export class Reader {
     this.scaleLabel,
     iconButton("plus", "放大 (⌘+)", () => this.zoom(ZOOM_STEP)),
     iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
-    this.pageLabel,
-    iconButton("search", "查找 (⌘F)", () => this.openFind(), "find-btn"),
   );
+  /** History, page-number jump and find controls; folded at the narrowest width. */
+  private navGroup: HTMLElement;
   /** The find bar under the toolbar (⌘F), and the side it searches in
    * split view: the one the user was in as it opened, or picked. */
   private find = new FindBar({
@@ -121,19 +138,65 @@ export class Reader {
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
+    this.outlineBtn = iconButton("list", "目录", () => this.toggleOutline(), "outline-btn");
+    this.outlineBtn.hidden = true;
+    this.outlineBtn.setAttribute("aria-pressed", "false");
+    this.backBtn = iconButton("chevronLeft", "返回 (⌘[)", () => void this.back(), "nav-btn");
+    this.forwardBtn = iconButton("chevronRight", "前进 (⌘])", () => void this.forward(), "nav-btn");
+    this.backBtn.disabled = true;
+    this.forwardBtn.disabled = true;
+    this.pageLabel = h(
+      "button.page-label",
+      { type: "button", disabled: true, title: "点击跳转页码", "aria-label": "页码", onclick: () => this.startPageEdit() },
+      "–",
+    );
+    this.pageInput = h("input.page-input", {
+      type: "text",
+      inputmode: "numeric",
+      spellcheck: false,
+      autocomplete: "off",
+      "aria-label": "跳转到页码",
+      oninput: () => this.pageInput.removeAttribute("aria-invalid"),
+      onblur: () => this.cancelPageEdit(),
+      onkeydown: (e: KeyboardEvent) => {
+        if (e.key !== "Enter" || isIME(e)) return;
+        e.preventDefault();
+        this.commitPageEdit();
+      },
+    });
+    this.pageEdit = h("span.page-edit", { hidden: true }, this.pageInput, this.pageTotal);
+    this.pageJump = h("div.page-jump", this.pageLabel, this.pageEdit);
+    this.navGroup = h(
+      "div.reader-nav",
+      this.backBtn,
+      this.forwardBtn,
+      this.pageJump,
+      iconButton("search", "查找 (⌘F)", () => this.openFind(), "find-btn"),
+    );
+    this.outline = new OutlinePanel({
+      goToDest: (dest) => void this.goToOutlineDest(dest),
+      openUrl: (url) => void LibraryService.openExternal(url),
+      onToggle: (open) => {
+        this.outlineBtn.classList.toggle("active", open);
+        this.outlineBtn.setAttribute("aria-pressed", String(open));
+      },
+    });
+    this.history.on(() => this.updateNavButtons());
     this.toolbar = h("div.reader-toolbar");
     this.notice = h("div.reader-notice", { hidden: true });
     this.stage = h("div.reader-stage");
+    this.body = h("div.reader-body", this.outline.el, this.stage);
     this.popover = h("div.sel-popover", { hidden: true });
-    this.el = h("section.reader", this.toolbar, this.find.el, this.notice, this.stage, this.popover);
+    this.el = h("section.reader", this.toolbar, this.find.el, this.notice, this.body, this.popover);
     this.left.el.append(this.statusLeft.el);
     this.right.el.append(this.statusRight.el);
 
     for (const [view, overlay] of [[this.left, this.ovLeft], [this.right, this.ovRight]] as const) {
       view.onPage = (page, total) => {
         if (view === this.primary) {
-          this.pageLabel.textContent = `${page} / ${total}`;
+          this.updatePageLabel(page, total);
           this.assistant.currentPage = page;
+          this.syncOutline();
         }
         if (view === this.left) this.scheduleSave();
       };
@@ -144,6 +207,14 @@ export class Reader {
       view.onPageRendered = (page, div, drawn) => overlay.attach(page, div, drawn);
       view.onStretch = (ms) => overlay.hold(ms);
       view.onUserInput = () => (this.driver = view);
+      view.onJump = (from) => {
+        this.driver = view;
+        this.history.push(from);
+      };
+      view.onHistory = (dir) => {
+        if (dir === "back") this.back();
+        else this.forward();
+      };
       // A pinch zooms the view under the pointer; the other follows, even
       // when the zoom leaves the scroll position as it was.
       view.onUserZoom = () => {
@@ -153,7 +224,10 @@ export class Reader {
       view.el.addEventListener("scroll", () => {
         this.follow(view);
         // The place within the page is remembered too.
-        if (view === this.left) this.scheduleSave();
+        if (view === this.left) {
+          this.scheduleSave();
+          this.syncOutline();
+        }
       }, { passive: true });
       // A right or control click keeps the selection that was there before
       // it; WebKit selects the word under the pointer as it opens a menu.
@@ -177,6 +251,15 @@ export class Reader {
     this.stage.addEventListener("scroll", () => this.scrolled(), { capture: true, passive: true });
     document.addEventListener("keydown", (e) => {
       if (!this.paper || !this.el.isConnected) return;
+      if (!this.away && !document.querySelector(".overlay")) {
+        const nav = navKey(e);
+        if (nav) {
+          e.preventDefault();
+          if (nav === "back") this.back();
+          else this.forward();
+          return;
+        }
+      }
       const mod = e.metaKey || e.ctrlKey;
       if (mod && (e.key === "=" || e.key === "+")) (e.preventDefault(), this.zoom(ZOOM_STEP));
       else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / ZOOM_STEP));
@@ -411,6 +494,7 @@ export class Reader {
     if (this.mode === "original") this.setMode("translated");
     const b = doc.blocks[id]!;
     const page = doc.pages[b.page - 1];
+    if (this.left.document) this.history.push(this.left.viewState);
     // The left view leads; in split view the right one follows it.
     this.driver = this.left;
     void this.left.setViewState(
@@ -531,7 +615,7 @@ export class Reader {
     // Left split meanwhile, the right view says nothing more.
     this.statusRight.done(rightSeq);
     const v = this.primary;
-    this.pageLabel.textContent = v.pages ? `${v.page} / ${v.pages}` : "–";
+    this.updatePageLabel(v.page, v.pages);
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
     this.find.setScope(this.findScope());
   }
@@ -619,6 +703,7 @@ export class Reader {
     // Put back before the right view, in split view, takes its place.
     await this.place(p, view, to);
     if (session !== this.session) return false;
+    if (view.document) void this.loadOutline(view.document, session);
     this.keepText(p, view, "original");
     // The page count is noted once known, for the library's progress.
     const pages = view.document?.numPages ?? 0;
@@ -836,6 +921,7 @@ export class Reader {
     const peekHint = "按住 ⌥ 键可临时查看原文";
     clear(
       this.toolbar,
+      this.outlineBtn,
       h(
         "div.reader-title",
         h("div.title-text", { title: texPlain(p.title) }, texNode(p.title)),
@@ -849,6 +935,7 @@ export class Reader {
         seg("hover", "悬浮", "pointer", !!tr, "鼠标停在段落上时显示译文，按下鼠标可划选原文"),
       ),
       this.zoomGroup,
+      this.navGroup,
       h("div.spacer"),
       translateArea,
       iconButton("more", "更多", (e) => this.moreMenu(e)),
@@ -885,6 +972,7 @@ export class Reader {
       (!!title && title.scrollWidth > title.clientWidth && title.clientWidth < TITLE_ROOM[this.folded]!);
     this.setFit(0);
     while (this.folded < FIT_LEVELS && cramped()) this.setFit(this.folded + 1);
+    if (this.editingPage && getComputedStyle(this.navGroup).display === "none") this.cancelPageEdit();
   }
 
   private setFit(level: number) {
@@ -920,14 +1008,30 @@ export class Reader {
     const p = this.paper!;
     const tr = this.translation(p);
     const items: MenuItem[] = [];
-    // A narrow toolbar leaves its zoom controls here.
-    if (getComputedStyle(this.zoomGroup).display === "none") {
-      items.push(["minus", `缩小 (⌘-)`, () => this.zoom(1 / ZOOM_STEP)]);
-      items.push(["plus", `放大 (⌘+)`, () => this.zoom(ZOOM_STEP)]);
-      items.push(["fit", "适合宽度 (⌘0)", () => this.fit()]);
-      items.push(["search", "查找… (⌘F)", () => this.openFind()]);
-      items.push(null);
+    // A narrow toolbar folds navigation and zoom controls here.
+    const foldedNav = getComputedStyle(this.navGroup).display === "none";
+    const foldedOutline = this.hasOutline && getComputedStyle(this.outlineBtn).display === "none";
+    const foldedZoom = getComputedStyle(this.zoomGroup).display === "none";
+    if (foldedOutline) {
+      items.push(["list", this.outline.isOpen ? "隐藏目录" : "显示目录", () => this.toggleOutline()]);
     }
+    if (foldedNav) {
+      items.push(
+        ["chevronLeft", "返回 (⌘[)", () => void this.back(), this.canBack ? undefined : "没有可返回的位置"],
+        ["chevronRight", "前进 (⌘])", () => void this.forward(), this.canForward ? undefined : "没有可前进的位置"],
+        ["file", "跳转页码…", () => this.promptGoToPage(), this.left.pages ? undefined : "文档尚未打开"],
+        ["search", "查找… (⌘F)", () => this.openFind()],
+      );
+    }
+    if (foldedZoom) {
+      if (foldedOutline || foldedNav) items.push(null);
+      items.push(
+        ["minus", `缩小 (⌘-)`, () => this.zoom(1 / ZOOM_STEP)],
+        ["plus", `放大 (⌘+)`, () => this.zoom(ZOOM_STEP)],
+        ["fit", "适合宽度 (⌘0)", () => this.fit()],
+      );
+    }
+    if (foldedOutline || foldedNav || foldedZoom) items.push(null);
     // ... and its notice of untranslated paragraphs.
     const note = this.failedCount?.parentElement;
     if (note?.isConnected && getComputedStyle(note).display === "none") {
@@ -1160,6 +1264,206 @@ export class Reader {
     if (p) void this.refresh(p);
   }
 
+  /** Whether there is a place in this paper's history to go back or forward to. */
+  get canBack(): boolean {
+    return this.history.canBack;
+  }
+
+  get canForward(): boolean {
+    return this.history.canForward;
+  }
+
+  /** Whether the open paper has a PDF outline (bookmarks). */
+  get hasOutline(): boolean {
+    return this.outline.hasEntries;
+  }
+
+  /** back returns to where the last jump (link, outline or page number) left from. */
+  back(): boolean {
+    return this.stepHistory("back");
+  }
+
+  /** forward goes on again to where back came from. */
+  forward(): boolean {
+    return this.stepHistory("forward");
+  }
+
+  /** goToPage jumps to page n (1-based), pushing the current view state onto
+   * the navigation history, and syncing the translation view in split mode. */
+  goToPage(n: number): boolean {
+    if (!this.paper || !this.left.document) return false;
+    const total = this.left.pages;
+    if (!Number.isInteger(n) || n < 1 || n > total) return false;
+    const cur = this.left.viewState;
+    if (cur.page === n && cur.top < 0.01) return true;
+    this.driver = this.left;
+    this.left.goToPage(n);
+    if (this.mode === "split" && this.right.document) void this.syncView(this.left);
+    this.syncOutline();
+    return true;
+  }
+
+  /** jumpToPage focuses the toolbar's page-number input, or opens a dialog
+   * when the toolbar is folded at a narrow width. */
+  jumpToPage() {
+    if (!this.paper || !this.left.pages) return;
+    if (getComputedStyle(this.navGroup).display === "none") this.promptGoToPage();
+    else this.startPageEdit();
+  }
+
+  /** toggleOutline opens or closes the outline panel when the paper has one. */
+  toggleOutline(show?: boolean) {
+    if (!this.hasOutline) return;
+    const here = this.left.document ? this.left.placeAt(48) : null;
+    if (show === true) this.outline.open(here, this.outlineBtn);
+    else if (show === false) this.outline.close();
+    else this.outline.toggle(here, this.outlineBtn);
+  }
+
+  private updateNavButtons() {
+    this.backBtn.disabled = !this.history.canBack;
+    this.forwardBtn.disabled = !this.history.canForward;
+  }
+
+  private stepHistory(dir: "back" | "forward"): boolean {
+    if (!this.paper || !this.left.document) return false;
+    const src = this.mode === "split" && this.driver === this.right && this.right.document ? this.right : this.left;
+    const to = dir === "back" ? this.history.back(src.viewState) : this.history.forward(src.viewState);
+    if (!to) return false;
+    this.goToState(to);
+    return true;
+  }
+
+  private goToState(to: ViewState) {
+    cancelAnimationFrame(this.syncFrame);
+    this.syncFrame = 0;
+    this.driver = null;
+    void this.left.setViewState(to, false).then(() => this.syncOutline());
+    if (this.mode === "split" && this.right.document) void this.right.setViewState(to, false);
+  }
+
+  private async goToOutlineDest(dest: string | unknown[]) {
+    if (!this.paper || !this.left.document) return;
+    this.driver = this.left;
+    await this.left.goToDest(dest);
+    if (this.mode === "split" && this.right.document) void this.syncView(this.left);
+    this.syncOutline();
+  }
+
+  private async loadOutline(doc: NonNullable<PdfView["document"]>, session: number) {
+    const entries = await this.left.outline();
+    if (session !== this.session || this.left.document !== doc) return;
+    this.outline.setEntries(entries);
+    this.outlineBtn.hidden = entries.length === 0;
+    if (entries.length) this.fitToolbar();
+  }
+
+  private syncOutline() {
+    if (!this.outline.isOpen || !this.left.document || this.outlineFrame) return;
+    this.outlineFrame = requestAnimationFrame(() => {
+      this.outlineFrame = 0;
+      if (this.outline.isOpen && this.left.document) this.outline.highlight(this.left.placeAt(48));
+    });
+  }
+
+  private updatePageLabel(page: number, total: number) {
+    if (total > 0) {
+      this.pageLabel.textContent = `${page} / ${total}`;
+      this.pageLabel.disabled = false;
+      this.pageLabel.setAttribute("aria-label", `第 ${page} 页，共 ${total} 页，点击跳转页码`);
+      this.pageTotal.textContent = `/ ${total}`;
+    } else {
+      this.pageLabel.textContent = "–";
+      this.pageLabel.disabled = true;
+      this.pageLabel.setAttribute("aria-label", "页码");
+      this.pageTotal.textContent = "";
+    }
+  }
+
+  private startPageEdit() {
+    if (!this.paper || !this.left.pages || this.editingPage) return;
+    this.editingPage = true;
+    this.pageLabel.hidden = true;
+    this.pageEdit.hidden = false;
+    this.pageInput.value = String(this.primary.page);
+    this.pageInput.removeAttribute("aria-invalid");
+    this.pageLayer = openLayer(this.pageEdit, () => this.cancelPageEdit(), this.pageLabel);
+    this.pageInput.focus();
+    this.pageInput.select();
+  }
+
+  private cancelPageEdit() {
+    if (!this.editingPage) return;
+    this.editingPage = false;
+    this.pageEdit.hidden = true;
+    this.pageLabel.hidden = false;
+    this.pageInput.removeAttribute("aria-invalid");
+    const off = this.pageLayer;
+    this.pageLayer = null;
+    off?.();
+  }
+
+  private commitPageEdit() {
+    if (!this.editingPage) return;
+    const raw = this.pageInput.value.trim();
+    if (!raw) {
+      this.cancelPageEdit();
+      return;
+    }
+    const total = this.left.pages;
+    const n = parsePage(raw, total);
+    if (n === null) {
+      this.pageInput.setAttribute("aria-invalid", "true");
+      this.pageInput.select();
+      toast(`请输入 1–${total} 之间的页码`, "info", 2200);
+      return;
+    }
+    this.cancelPageEdit();
+    this.goToPage(n);
+  }
+
+  private promptGoToPage() {
+    const total = this.left.pages;
+    if (!this.paper || !total) return;
+    const input = h("input", {
+      type: "text",
+      inputmode: "numeric",
+      spellcheck: false,
+      autocomplete: "off",
+      autofocus: true,
+      value: String(this.primary.page),
+      "aria-label": `页码（1–${total}）`,
+    });
+    const hint = h("p.field-hint", `共 ${total} 页，输入 1–${total} 之间的页码`);
+    const submit = () => {
+      const n = parsePage(input.value, total);
+      if (n === null) {
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        input.select();
+        return;
+      }
+      close();
+      this.goToPage(n);
+    };
+    input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+    input.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || isIME(e)) return;
+      e.preventDefault();
+      submit();
+    });
+    const close = modal(
+      "跳转页码",
+      h(
+        "div.confirm",
+        h("div.field", input, hint),
+        h("div.actions", h("button", { onclick: () => close() }, "取消"), h("button.primary", { onclick: submit }, "跳转")),
+      ),
+      { width: 340 },
+    );
+    input.select();
+  }
+
   /** hide takes the reader out of the window, keeping its paper and each
    * view's place, which open, for the same paper, shows again. */
   hide() {
@@ -1168,6 +1472,8 @@ export class Reader {
     this.flushSave();
     this.away = true;
     this.hidePopover();
+    this.cancelPageEdit();
+    this.outline.close();
     this.find.close();
     document.title = APP_TITLE;
     this.mount([]);
@@ -1177,10 +1483,7 @@ export class Reader {
    * that is the paper shown; in split view the translation follows. */
   showPage(id: string, n: number) {
     if (this.away || this.paper?.id !== id) return;
-    const v = this.primary;
-    // The view moved drives the other (see the scroll listener).
-    this.driver = v;
-    v.page = n;
+    this.goToPage(n);
   }
 
   /** The open paper, kept while the reader is hidden. */
@@ -1194,6 +1497,13 @@ export class Reader {
     // The paper going keeps the page it was left at.
     this.flushSave();
     this.session++;
+    this.cancelPageEdit();
+    this.outline.setEntries([]);
+    this.outlineBtn.hidden = true;
+    cancelAnimationFrame(this.outlineFrame);
+    this.outlineFrame = 0;
+    this.history.clear();
+    this.updatePageLabel(0, 0);
     this.find.close();
     this.placed = false;
     this.paper = null;
