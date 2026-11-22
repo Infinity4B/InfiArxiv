@@ -509,6 +509,14 @@ export const LibraryService = {
   deleteCategory(name: string): Promise<boolean> {
     return call("LibraryService.DeleteCategory", name);
   },
+  /**
+   * DeleteMany asks once, naming how many papers and conversations go, then
+   * removes the papers, as Delete does each; papers no longer in the library
+   * are passed over. It returns how many were removed.
+   */
+  deleteMany(ids: string[]): Promise<number> {
+    return call("LibraryService.DeleteMany", ids);
+  },
   /** Get returns a paper. */
   get(id: string): Promise<LibraryPaper> {
     return call("LibraryService.Get", id);

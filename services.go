@@ -453,47 +453,137 @@ func (*LibraryService) Delete(ctx context.Context, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	n, err := c.confirmDelete(ctx, []library.Paper{p})
+	return n > 0, err
+}
+
+// DeleteMany asks once, naming how many papers and conversations go, then
+// removes the papers, as Delete does each; papers no longer in the library
+// are passed over. It returns how many were removed.
+func (*LibraryService) DeleteMany(ctx context.Context, ids []string) (int, error) {
+	c, err := app.get()
+	if err != nil {
+		return 0, err
+	}
+	ps := make([]library.Paper, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if p, err := c.lib.Get(id); err == nil {
+			ps = append(ps, p)
+		}
+	}
+	if len(ps) == 0 {
+		return 0, nil
+	}
+	return c.confirmDelete(ctx, ps)
+}
+
+// confirmDelete asks once whether to delete papers, and their
+// conversations if they have any, then removes those papers.
+func (c *core) confirmDelete(ctx context.Context, ps []library.Paper) (int, error) {
+	threads := 0
+	for _, p := range ps {
+		threads += c.assistant.Count(p.ID)
+	}
+	q := deleteQuestion(ps, threads)
 	opts := mygo.MessageOptions{
 		Parent:             mygo.CallerWindow(ctx),
 		Type:               mygo.MessageWarning,
-		Message:            "从文献库删除这篇论文？",
-		Detail:             p.Title + "\n\n原文 PDF、译文和译文 PDF 会从文库文件夹中删除。",
+		Message:            q.Message,
+		Detail:             q.Detail,
 		Buttons:            []string{"取消", "删除"},
 		DestructiveButtons: []int{1},
-	}
-	// Conversations are kept apart from the library and stay unless the
-	// user asks: the panel still shows them.
-	threads := c.assistant.Count(id)
-	if threads > 0 {
-		opts.Detail += fmt.Sprintf("\n\n这篇论文有 %d 个对话。不勾选下面的选项时，对话会保留，仍可在论文助手面板中查看。", threads)
-		opts.CheckboxLabel = "同时删除这篇论文的对话"
+		CheckboxLabel:      q.Checkbox,
 	}
 	res, err := mygo.Dialog.Message(opts)
 	if err != nil || res.Button != 1 {
-		return false, err
+		return 0, err
 	}
-	if threads > 0 && !res.CheckboxChecked {
-		// Named by the paper's title once the paper is gone.
-		if err := c.assistant.KeepTitle(id, p.Title); err != nil {
-			return false, err
+	syncing := c.settings.Get().Sync.URL != ""
+	return removePapers(c.lib, c.assistant, ps, threads > 0 && res.CheckboxChecked, func(id string) {
+		if syncing {
+			// Deleted on the other computers too at the next sync.
+			c.sync.m.NoteDeleted(id)
 		}
-	}
-	if err := c.lib.Delete(id); err != nil {
-		return false, err
-	}
-	if c.settings.Get().Sync.URL != "" {
-		// Deleted on the other computers too at the next sync.
-		c.sync.m.NoteDeleted(id)
-	}
-	storage.RemovePaperFiles(c.paths, id)
-	if threads > 0 && res.CheckboxChecked {
-		if err := c.assistant.DeleteAll(id); err != nil {
-			_ = PaperRemoved.Broadcast(id)
-			return true, err
+		storage.RemovePaperFiles(c.paths, id)
+		_ = PaperRemoved.Broadcast(id)
+	})
+}
+
+// question is what the dialog asking to delete papers says.
+type question struct {
+	Message, Detail string
+	// Checkbox is the label of the box that also deletes the papers'
+	// conversations, or "" when they have none.
+	Checkbox string
+}
+
+// deleteQuestion is what the dialog asking to delete papers says: which
+// papers, a few of them by title, and how many conversations they have,
+// which stay unless the box is checked.
+func deleteQuestion(ps []library.Paper, threads int) question {
+	if len(ps) == 1 {
+		q := question{Message: "从文献库删除这篇论文？", Detail: ps[0].Title + "\n\n原文 PDF、译文和译文 PDF 会从文库文件夹中删除。"}
+		if threads > 0 {
+			q.Detail += fmt.Sprintf("\n\n这篇论文有 %d 个对话。不勾选下面的选项时，对话会保留，仍可在论文助手面板中查看。", threads)
+			q.Checkbox = "同时删除这篇论文的对话"
 		}
+		return q
 	}
-	_ = PaperRemoved.Broadcast(id)
-	return true, nil
+	const shown = 5
+	var titles []string
+	for i, p := range ps {
+		if i == shown {
+			titles = append(titles, fmt.Sprintf("……等 %d 篇", len(ps)))
+			break
+		}
+		titles = append(titles, "· "+p.Title)
+	}
+	q := question{
+		Message: fmt.Sprintf("从文献库删除这 %d 篇论文？", len(ps)),
+		Detail:  strings.Join(titles, "\n") + "\n\n它们的原文 PDF、译文和译文 PDF 会从文库文件夹中删除。",
+	}
+	if threads > 0 {
+		q.Detail += fmt.Sprintf("\n\n这些论文共有 %d 个对话。不勾选下面的选项时，对话会保留，仍可在论文助手面板中查看。", threads)
+		q.Checkbox = "同时删除这些论文的对话"
+	}
+	return q
+}
+
+// removePapers removes papers from the library, calling gone for each
+// once it is out. Their conversations go too with dropThreads; otherwise
+// they stay, named by the paper's title, as conversations of papers no
+// longer in the library. A paper that fails does not stop the others; it
+// returns how many were removed and what failed.
+func removePapers(lib *library.Library, asst *assistant.Assistant, ps []library.Paper, dropThreads bool, gone func(id string)) (int, error) {
+	n := 0
+	var errs []error
+	for _, p := range ps {
+		threads := asst.Count(p.ID)
+		if threads > 0 && !dropThreads {
+			// Named by the paper's title once the paper is gone.
+			if err := asst.KeepTitle(p.ID, p.Title); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		if err := lib.Delete(p.ID); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		n++
+		if threads > 0 && dropThreads {
+			if err := asst.DeleteAll(p.ID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		gone(p.ID)
+	}
+	return n, errors.Join(errs...)
 }
 
 // SetStarred stars or unstars a paper.
