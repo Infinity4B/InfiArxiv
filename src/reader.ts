@@ -26,6 +26,7 @@ import { night, setKeepImages, toggleNight } from "./night";
 import { keepImages } from "./nightimages";
 import { SplitPairing } from "./pairing";
 import { SplitDivider } from "./splitdivider";
+import { SelectPress, inSight, popoverPlace, pressedView } from "./selpopover";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -261,11 +262,17 @@ export class Reader {
         if (e.button === 2 || e.ctrlKey) hadSelection = !!view.selection();
       });
       view.el.addEventListener("contextmenu", (e) => this.contextMenu(e, view, hadSelection));
-      view.el.addEventListener("mouseup", (e) => {
-        if (e.button === 0 && !e.ctrlKey) setTimeout(() => this.onSelect(view), 0);
-      });
     }
     this.ovLeft.track(this.left.el);
+    // A selection made over a view's pages brings up its popover as the
+    // button comes up, wherever the drag ended (selpopover.ts): taken on the
+    // document, as the button may come up outside the view.
+    const press = new SelectPress<PdfView>();
+    document.addEventListener("mousedown", (e) => press.down(pressedView([this.left, this.right], e.target as Node), e), true);
+    document.addEventListener("mouseup", (e) => {
+      const view = press.up(e);
+      if (view) setTimeout(() => this.onSelect(view), 0);
+    }, true);
     document.addEventListener("mousedown", (e) => {
       if (this.popover.contains(e.target as Node)) return;
       // On a view's scroll bar, the press starts a scroll, which the
@@ -1296,11 +1303,7 @@ export class Reader {
       this.reshowView = null;
       if (!this.paper || this.away) return;
       const info = view.selection();
-      if (!info) return;
-      const box = view.el.getBoundingClientRect();
-      const r = info.rect;
-      const inSight = r.bottom > box.top && r.top < box.bottom && r.right > box.left && r.left < box.right;
-      if (inSight) this.showPopover(view, info);
+      if (info && inSight(info.rect, view.el.getBoundingClientRect())) this.showPopover(view, info);
     }, 250);
   }
 
@@ -1321,12 +1324,8 @@ export class Reader {
     this.popover.hidden = false;
     this.popoverView = view;
     this.popoverLayer ??= openLayer(this.popover, () => this.hidePopover());
-    const host = this.el.getBoundingClientRect();
-    const pw = this.popover.offsetWidth;
-    let x = info.rect.left + info.rect.width / 2 - pw / 2 - host.left;
-    x = Math.max(8, Math.min(x, host.width - pw - 8));
-    let y = info.rect.top - host.top - this.popover.offsetHeight - 8;
-    if (y < 48) y = info.rect.bottom - host.top + 8;
+    const size = { w: this.popover.offsetWidth, h: this.popover.offsetHeight };
+    const { x, y } = popoverPlace(info.rect, this.el.getBoundingClientRect(), size);
     this.popover.style.left = `${x}px`;
     this.popover.style.top = `${y}px`;
   }
