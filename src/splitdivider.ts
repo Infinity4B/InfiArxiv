@@ -4,9 +4,15 @@
 import { h } from "./ui";
 import { SPLIT_RATIO, clampRatio, ratioAt, ratioKey, splitMemory } from "./viewmemory";
 
+/** How soon a second press counts as a double click, in ms. */
+const DOUBLE_MS = 400;
+
 export class SplitDivider {
   readonly el: HTMLElement;
   private value = splitMemory.ratio;
+  /** The last press that let go without moving the divider, to take a
+   * second one soon after, at the same place, as a double click. */
+  private lastTap = { t: -Infinity, x: 0 };
 
   /** stage is the element whose width is split; changed is told when the
    * ratio comes to rest, after a drag, a key or a reset. */
@@ -60,17 +66,27 @@ export class SplitDivider {
   private drag(e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
+    // A double click resets, whether or not WebKit sends dblclick after a
+    // press whose default was prevented.
+    if (e.timeStamp - this.lastTap.t < DOUBLE_MS && Math.abs(e.clientX - this.lastTap.x) < 4) {
+      this.lastTap.t = -Infinity;
+      return this.set(SPLIT_RATIO.initial);
+    }
     const handle = this.el;
     handle.setPointerCapture(e.pointerId);
-    handle.focus({ preventScroll: true });
     const start = this.value;
+    const x0 = e.clientX;
+    let moved = false;
     document.body.classList.add("resizing");
     handle.classList.add("dragging");
     const move = (ev: PointerEvent) => {
+      if (!moved && Math.abs(ev.clientX - x0) < 2) return;
+      moved = true;
       const r = this.stage.getBoundingClientRect();
       this.apply(ratioAt(ev.clientX, r.left, r.width));
     };
-    const up = () => {
+    const up = (ev: PointerEvent) => {
+      this.lastTap = moved ? { t: -Infinity, x: 0 } : { t: ev.timeStamp, x: ev.clientX };
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointercancel", up);
       handle.removeEventListener("pointerup", up);
