@@ -4,7 +4,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { translationFont } from "./appearance";
-import { backdropAt, type Backdrop } from "./backdrop";
+import { backdropFor, colorAt, type Backdrop, type RGB } from "./backdrop";
 import { pagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
@@ -158,10 +158,13 @@ export class Overlay {
   private els = new Map<number, HTMLElement>();
   /** Each layer's scale probe. */
   private probes = new WeakMap<HTMLElement, HTMLElement>();
-  /** What each block's translation is set on, where the page under it is not
-   * white (sampleBackdrops), and the pages read. */
-  private backdrops = new Map<number, Backdrop>();
+  /** The colour of the page under each block, where it is not white
+   * (sampleBackdrops), as pdf.js drew it, and the pages read. */
+  private colors = new Map<number, RGB>();
   private sampled = new Set<number>();
+  /** Night reading (#81): the page is drawn inverted, and the colours the
+   * translations are set on with it (backdrop). */
+  private night = false;
   /** The blocks whose translation is yet to be fitted. */
   private pending = new Set<number>();
   private frame = 0;
@@ -193,6 +196,7 @@ export class Overlay {
   /** The popover that shows a block's translation whole, and the block. */
   private popId: number | null = null;
   private popOff: (() => void) | null = null;
+  private popEl: HTMLElement | null = null;
   /** Whether the blocks left untranslated are marked (setMarks), and the
    * mark of each, in the layer of its page (.tr-failed). */
   private marking = false;
@@ -291,7 +295,7 @@ export class Overlay {
     this.waits.clear();
     this.flashing = null;
     this.pending.clear();
-    this.backdrops.clear();
+    this.colors.clear();
     this.sampled.clear();
     this.links.clear();
     this.blockLinks.clear();
@@ -358,7 +362,7 @@ export class Overlay {
       w.className = "tr-wait";
       const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
       Object.assign(w.style, { left: px(b.x), top: px(b.y), width: px(b.w), height: px(b.h), animationDelay: pulseDelay(performance.now()) });
-      w.classList.toggle("on-dark", !!this.backdrops.get(b.id)?.dark);
+      w.classList.toggle("on-dark", !!this.backdrop(b.id)?.dark);
       this.waits.set(b.id, w);
     }
     if (w.parentElement !== layer) layer.appendChild(w);
@@ -388,7 +392,7 @@ export class Overlay {
       m = failedMark();
       const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
       Object.assign(m.style, { left: px(b.x), top: px(b.y), width: px(b.w), height: px(b.h) });
-      m.classList.toggle("on-dark", !!this.backdrops.get(b.id)?.dark);
+      m.classList.toggle("on-dark", !!this.backdrop(b.id)?.dark);
       this.marks.set(b.id, m);
     }
     if (m.parentElement !== layer) layer.appendChild(m);
@@ -461,23 +465,49 @@ export class Overlay {
   private sampleBackdrops(page: number, div: HTMLElement, layer: HTMLElement) {
     const doc = this.doc;
     const probe = this.probes.get(layer);
-    const canvas = div.querySelector<HTMLCanvasElement>(".canvasWrapper canvas");
+    // The page's own canvas, not a detail view or one night reading laid over it.
+    const canvas = div.querySelector<HTMLCanvasElement>(".canvasWrapper > canvas:not(.detailView)");
     if (!doc || !probe || !canvas) return;
     const scale = probe.getBoundingClientRect().width / PROBE;
     const r = layer.getBoundingClientRect();
     const read = scale > 0 ? pagePixels(canvas, r.width / scale, r.height / scale) : null;
     this.sampled.add(page);
     for (const b of doc.byPage.get(page) ?? []) {
-      const was = this.backdrops.get(b.id);
-      const now = read && backdropAt(read.img, { x: b.x * read.k, y: b.y * read.k, w: b.w * read.k, h: b.h * read.k });
-      if (was?.bg === now?.bg) continue;
-      if (now) this.backdrops.set(b.id, now);
-      else this.backdrops.delete(b.id);
-      const el = this.els.get(b.id);
-      if (el) paintBackdrop(el, now);
-      this.marks.get(b.id)?.classList.toggle("on-dark", !!now?.dark);
-      this.waits.get(b.id)?.classList.toggle("on-dark", !!now?.dark);
+      const was = this.colors.get(b.id);
+      const now = read && colorAt(read.img, { x: b.x * read.k, y: b.y * read.k, w: b.w * read.k, h: b.h * read.k });
+      if (String(was) === String(now ?? undefined)) continue;
+      if (now) this.colors.set(b.id, now);
+      else this.colors.delete(b.id);
+      this.repaint(b.id);
     }
+  }
+
+  /** backdrop is what a block's translation is set on: the colour of the
+   * page under it, as night reading draws it, or null for white paper by
+   * day. */
+  private backdrop(id: number): Backdrop | null {
+    return backdropFor(this.colors.get(id) ?? null, this.night);
+  }
+
+  /** repaint sets a block's translation, mark and placeholder in the
+   * colours of the page under them. */
+  private repaint(id: number) {
+    const bd = this.backdrop(id);
+    const el = this.els.get(id);
+    if (el) paintBackdrop(el, bd);
+    this.marks.get(id)?.classList.toggle("on-dark", !!bd?.dark);
+    this.waits.get(id)?.classList.toggle("on-dark", !!bd?.dark);
+  }
+
+  /** setNight sets the translations for night reading, on a page drawn
+   * inverted, or for the page as it is; and the magnifier's popover, if it
+   * is open. */
+  setNight(on: boolean) {
+    if (this.night === on) return;
+    this.night = on;
+    this.popEl?.classList.toggle("night", on);
+    const ids = new Set([...this.els.keys(), ...this.marks.keys(), ...this.waits.keys()]);
+    for (const id of ids) this.repaint(id);
   }
 
   /** refresh attaches the layers of the pages pdf.js has drawn. */
@@ -556,7 +586,7 @@ export class Overlay {
       }
       layer.insertBefore(el, next);
       this.els.set(b.id, el);
-      paintBackdrop(el, this.backdrops.get(b.id));
+      paintBackdrop(el, this.backdrop(b.id));
     }
     // The links go on words of the text, set as they are: the fit stays.
     const links = linksIn(b, this.links.get(b.page) ?? []);
@@ -615,6 +645,7 @@ export class Overlay {
     const pop = document.createElement("div");
     pop.className = "tr-pop";
     pop.classList.toggle("heading", el.classList.contains("heading"));
+    pop.classList.toggle("night", this.night);
     pop.lang = this.doc.language;
     pop.tabIndex = -1;
     pop.setAttribute("role", "dialog");
@@ -655,6 +686,7 @@ export class Overlay {
     document.addEventListener("scroll", scrolled, { capture: true, passive: true });
     window.addEventListener("resize", close);
     this.popId = id;
+    this.popEl = pop;
     this.popOff = () => {
       offLayer();
       document.removeEventListener("mousedown", pressed, true);
@@ -669,6 +701,7 @@ export class Overlay {
     const off = this.popOff;
     this.popOff = null;
     this.popId = null;
+    this.popEl = null;
     off?.();
   }
 
