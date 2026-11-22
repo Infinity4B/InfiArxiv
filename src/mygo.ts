@@ -156,7 +156,7 @@ export interface LocationChange {
 export interface MenuState {
   /**
    * Enabled are the commands that apply now; the menu turns the others
-   * off, except those that always apply.
+   * off.
    */
   enabled: string[];
   /**
@@ -826,7 +826,7 @@ export const SyncService = {
 export const MenuService = {
   /**
    * SetState turns the menu bar's commands on and off, and checks those that
-   * are on, as the page shows now. Commands it does not know are left alone.
+   * are on, as the page shows now. Names it does not know are ignored.
    */
   setState(s: MenuState): Promise<void> {
     return call("MenuService.SetState", s);
