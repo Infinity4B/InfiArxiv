@@ -9,6 +9,126 @@ export interface Messages {
    * `设置…`
    */
   settingsMenu(): string;
+  /**
+   * The menu bar's menu of the reader's commands.
+   *
+   * `阅读`
+   */
+  readingMenu(): string;
+  /**
+   * The View menu's item that shows or hides the sidebar.
+   *
+   * `侧边栏`
+   */
+  menuSidebar(): string;
+  /**
+   * The View menu's item that shows or hides the paper assistant.
+   *
+   * `论文助手`
+   */
+  menuAssistant(): string;
+  /**
+   * The View menu's item that goes to the discover page's search box.
+   *
+   * `搜索论文`
+   */
+  menuSearch(): string;
+  /**
+   * The View menu's item that shows the original PDF.
+   *
+   * `原文`
+   */
+  menuViewOriginal(): string;
+  /**
+   * The View menu's item that shows the translated PDF.
+   *
+   * `译文`
+   */
+  menuViewTranslated(): string;
+  /**
+   * The View menu's item that shows the original and the translation side by side.
+   *
+   * `并排`
+   */
+  menuViewSplit(): string;
+  /**
+   * The View menu's item that shows the translation of the paragraph under the pointer.
+   *
+   * `悬浮`
+   */
+  menuViewHover(): string;
+  /**
+   * The View menu's item that turns night reading on or off.
+   *
+   * `夜间阅读`
+   */
+  menuNight(): string;
+  /**
+   * The Reading menu's item that opens the find bar.
+   *
+   * `查找…`
+   */
+  menuFind(): string;
+  /**
+   * The Reading menu's item that goes to the next match.
+   *
+   * `查找下一个`
+   */
+  menuFindNext(): string;
+  /**
+   * The Reading menu's item that goes to the previous match.
+   *
+   * `查找上一个`
+   */
+  menuFindPrevious(): string;
+  /**
+   * The Reading menu's item that goes back to where the last jump left.
+   *
+   * `返回`
+   */
+  menuBack(): string;
+  /**
+   * The Reading menu's item that goes forward again after going back.
+   *
+   * `前进`
+   */
+  menuForward(): string;
+  /**
+   * The Reading menu's item that turns to the previous page.
+   *
+   * `上一页`
+   */
+  menuPreviousPage(): string;
+  /**
+   * The Reading menu's item that turns to the next page.
+   *
+   * `下一页`
+   */
+  menuNextPage(): string;
+  /**
+   * The Reading menu's item that asks for a page to go to.
+   *
+   * `跳转到页码…`
+   */
+  menuGoToPage(): string;
+  /**
+   * The Reading menu's item that shows or hides the paper's outline.
+   *
+   * `目录`
+   */
+  menuOutline(): string;
+  /**
+   * The Reading menu's item that translates the open paper.
+   *
+   * `翻译当前论文`
+   */
+  menuTranslate(): string;
+  /**
+   * The Reading menu's item that starts a new conversation with the paper assistant.
+   *
+   * `新对话`
+   */
+  menuNewChat(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -19,10 +139,50 @@ const catalog = createCatalog<Messages>({
   },
   params: {
     "settingsMenu": [],
+    "readingMenu": [],
+    "menuSidebar": [],
+    "menuAssistant": [],
+    "menuSearch": [],
+    "menuViewOriginal": [],
+    "menuViewTranslated": [],
+    "menuViewSplit": [],
+    "menuViewHover": [],
+    "menuNight": [],
+    "menuFind": [],
+    "menuFindNext": [],
+    "menuFindPrevious": [],
+    "menuBack": [],
+    "menuForward": [],
+    "menuPreviousPage": [],
+    "menuNextPage": [],
+    "menuGoToPage": [],
+    "menuOutline": [],
+    "menuTranslate": [],
+    "menuNewChat": [],
   },
   messages: {
     "zh-Hans": {
       "settingsMenu": "设置…",
+      "readingMenu": "阅读",
+      "menuSidebar": "侧边栏",
+      "menuAssistant": "论文助手",
+      "menuSearch": "搜索论文",
+      "menuViewOriginal": "原文",
+      "menuViewTranslated": "译文",
+      "menuViewSplit": "并排",
+      "menuViewHover": "悬浮",
+      "menuNight": "夜间阅读",
+      "menuFind": "查找…",
+      "menuFindNext": "查找下一个",
+      "menuFindPrevious": "查找上一个",
+      "menuBack": "返回",
+      "menuForward": "前进",
+      "menuPreviousPage": "上一页",
+      "menuNextPage": "下一页",
+      "menuGoToPage": "跳转到页码…",
+      "menuOutline": "目录",
+      "menuTranslate": "翻译当前论文",
+      "menuNewChat": "新对话",
     },
   },
 });
