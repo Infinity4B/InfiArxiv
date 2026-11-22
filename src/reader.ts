@@ -8,7 +8,7 @@ import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pdfview";
 import { isActive, languageNames, markOpened, markRead, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
-import { clear, errorMessage, h, icon, iconButton, isIME, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
+import { clear, errorMessage, estimateText, h, icon, iconButton, isIME, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 import { byKeyboard, menuKey, navKey, openLayer, peekKey } from "./keys";
 import { NavHistory, parsePage } from "./navigation";
@@ -847,7 +847,7 @@ export class Reader {
     const usage = h("span.task-pill-usage");
     const el = h("div.task-pill", bar, h("span.spinner"), text, usage, iconButton("x", "取消翻译", () => void run(() => TranslatorService.cancel(task.id))));
     const update = (t: Task) => {
-      setText(el, "title", [t.message, usageText(t.usage)].filter(Boolean).join("\n"));
+      setText(el, "title", [t.message, usageText(t.usage), estimateText(t.estimate, true)].filter(Boolean).join("\n"));
       const width = `${Math.max(t.percent, 0)}%`;
       if (bar.style.width !== width) bar.style.width = width;
       setText(text, "textContent", t.message || "翻译中");
@@ -915,19 +915,22 @@ export class Reader {
     } else if (this.preparing) {
       translateArea = this.prepareBox();
     } else if (!tr) {
-      translateArea = h(
-        "button.primary",
-        { title: `翻译为${targetName}`, onclick: () => void this.translate() },
-        icon("languages", 15),
-        h("span.tb-label", `翻译为${targetName}`),
-        h("span.tb-short", "翻译"),
+      translateArea = this.withEstimate(
+        h(
+          "button.primary",
+          { title: `翻译为${targetName}`, onclick: () => void this.translate() },
+          icon("languages", 15),
+          h("span.tb-label", `翻译为${targetName}`),
+          h("span.tb-short", "翻译"),
+        ),
+        false,
       );
     } else if (tr.partial) {
       // A translation of older paragraphs cannot go on: the notice offers to
       // translate again, as the "更多" menu does once it is dismissed.
       translateArea = this.outdated
         ? null
-        : h("button", { title: "继续翻译", onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "继续翻译"));
+        : this.withEstimate(h("button", { title: "继续翻译", onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "继续翻译")), true);
     } else {
       const usage = usageText(tr.usage, true);
       translateArea = h(
@@ -935,7 +938,10 @@ export class Reader {
         usage ? h("span.muted.small.usage-chip.tb-extra", { title: `翻译用量：${usageText(tr.usage)}` }, usage) : null,
         tr.review ? this.reviewNote(tr) : null,
         tr.review
-          ? h("button", { title: `补译：${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "补译"))
+          ? this.withEstimate(
+              h("button", { title: `补译：${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "补译")),
+              true,
+            )
           : null,
         makingPDF.value.has(p.id) && missing(tr)
           ? h("span.muted.small.row-tight.making-pdf", { title: "正在生成译文 PDF，生成后保存在文库文件夹中这篇论文的目录里" }, h("span.spinner"), h("span.tb-label", "正在生成译文 PDF"))
@@ -968,6 +974,22 @@ export class Reader {
       iconButton("more", "更多", (e) => this.moreMenu(e)),
     );
     this.fitToolbar();
+  }
+
+  /** withEstimate adds to a translate button's tooltip what translating is
+   * predicted to take (TranslatorService.estimate), once the paper's
+   * paragraphs are found: all of it, or with resume what is left. */
+  private withEstimate(btn: HTMLElement, resume: boolean): HTMLElement {
+    const id = this.paper?.id;
+    if (id) {
+      void TranslatorService.estimate(id, resume)
+        .then((e) => {
+          const note = estimateText(e);
+          if (note && this.paper?.id === id) btn.title = `${btn.title}\n${note}`;
+        })
+        .catch(() => {});
+    }
+    return btn;
   }
 
   /** reviewNote is the toolbar's notice of the paragraphs a translation
@@ -1170,7 +1192,7 @@ export class Reader {
         return;
       }
       const t = await run(() => TranslatorService.start(p.id, page));
-      if (t) toast("已加入翻译队列");
+      if (t) toast(["已加入翻译队列", estimateText(t.estimate)].filter(Boolean).join("，"));
     } finally {
       if (session === this.session) this.setPreparing(null);
     }

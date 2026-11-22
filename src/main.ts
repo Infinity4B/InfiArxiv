@@ -29,7 +29,7 @@ import {
   type SelectionState,
 } from "./selection";
 import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, paperURL, papers, readingProgress, setPapers, setSortKey, settings, sortKey, sortKeys, taskShape, tasks, upsertPaper, upsertTask } from "./state";
-import { clear, confirmDialog, errorMessage, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
+import { clear, confirmDialog, errorMessage, estimateText, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
 import { interruptedText, taskNotice, tasksBadge } from "./taskflow";
 import { syncClick, syncIndicator } from "./syncbadge";
@@ -802,6 +802,8 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
   const active = isActive(t);
   const msg = h("div.task-msg");
   const usage = h("div.task-usage");
+  // What the run was predicted to take, beside what it took.
+  const estimate = h("div.task-usage");
   const fill = h("div.fill");
   const bar = active ? h("div.bar", fill) : null;
   const foot = h("span.muted.small");
@@ -810,6 +812,9 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
     const u = usageText(t.usage);
     setText(usage, "textContent", u);
     if (usage.hidden !== !u) usage.hidden = !u;
+    const e = estimateText(t.estimate, true);
+    setText(estimate, "textContent", e);
+    if (estimate.hidden !== !e) estimate.hidden = !e;
     if (bar) {
       bar.classList.toggle("indeterminate", t.percent < 0);
       const width = `${t.percent < 0 ? 100 : t.percent}%`;
@@ -824,6 +829,7 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
     h("div.task-title", { onclick: () => paperById(t.paperId) && (closeTasks?.(), openPaperId.set(t.paperId)) }, texNode(t.title)),
     msg,
     usage,
+    estimate,
     bar,
     h(
       "div.task-foot",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isIME, setText } from "./ui";
+import { estimateText, isIME, setText } from "./ui";
 
 describe("isIME", () => {
   it("treats keys pressed while composing as the input method's", () => {
@@ -38,5 +38,28 @@ describe("setText", () => {
     expect([writes, text]).toEqual([1, "b"]);
     setText(el, "title", "t");
     expect(el.title).toBe("t");
+  });
+});
+
+describe("estimateText", () => {
+  const e = { blocks: 120, batches: 8, sourceChars: 90000, inputTokens: 80000, outputTokens: 40000 };
+
+  it("tells the tokens in 万 and the cost in the currency of the price", () => {
+    expect(estimateText({ ...e, cost: 0.15, currency: "CNY" })).toBe("预计约 12 万 tokens，约 ¥0.15");
+    expect(estimateText({ ...e, cost: 0.034, currency: "USD" })).toBe("预计约 12 万 tokens，约 $0.034");
+    expect(estimateText({ ...e, inputTokens: 23000, outputTokens: 11000 })).toBe("预计约 3.4 万 tokens");
+    expect(estimateText({ ...e, inputTokens: 6000, outputTokens: 2640 })).toBe("预计约 8,600 tokens");
+    expect(estimateText({ ...e, inputTokens: 600, outputTokens: 300 })).toBe("预计约 900 tokens");
+  });
+
+  it("leaves the cost out without a price, and says nothing with nothing to translate", () => {
+    expect(estimateText(e)).toBe("预计约 12 万 tokens");
+    expect(estimateText({ ...e, batches: 0 })).toBe("");
+    expect(estimateText(undefined)).toBe("");
+  });
+
+  it("tells input and output apart beside the usage", () => {
+    expect(estimateText({ ...e, cost: 0.15, currency: "CNY" }, true)).toBe("翻译前预计：输入 80,000 · 输出 40,000 tokens · 费用约 ¥0.15");
+    expect(estimateText(e, true)).toBe("翻译前预计：输入 80,000 · 输出 40,000 tokens");
   });
 });
