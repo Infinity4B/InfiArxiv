@@ -9,6 +9,25 @@ export interface PagePixels {
   k: number;
 }
 
+/** A box on the screen, as getBoundingClientRect gives it. */
+export interface ScreenBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** coversPage tells whether a canvas, at box c on the screen, is drawn over
+ * the whole of a page, at box page: pdf.js's own canvas of the page is; a
+ * detail view, which it draws over the part of a page zoomed far in that
+ * shows, is not, unless that part is all of it. Off by a pixel, or a
+ * hundredth of the page's width, is still over it: the boxes are rounded. */
+export function coversPage(c: ScreenBox, page: ScreenBox): boolean {
+  const slack = Math.max(1, (page.right - page.left) * 0.01);
+  const near = (a: number, b: number) => Math.abs(a - b) <= slack;
+  return near(c.left, page.left) && near(c.top, page.top) && near(c.right, page.right) && near(c.bottom, page.bottom);
+}
+
 let scratch: HTMLCanvasElement | null = null;
 
 /** pagePixels reads a page's canvas, scaled to one pixel per unit of the

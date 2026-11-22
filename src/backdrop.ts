@@ -47,6 +47,10 @@ const MIN_SHARE = 0.35;
 /** The share the samples inside the box need to be believed without those
  * just outside it. */
 const SURE_SHARE = 0.5;
+/** The share of white the samples inside a box need for the white just
+ * outside it to count (pickColor): a rounded corner of a shading the box
+ * fits may show a little. */
+const WHITE_INSIDE = 0.1;
 /** Samples are taken at most this far apart along an edge. */
 const EDGE_STEP = 6;
 const EDGE_MIN = 3;
@@ -72,6 +76,9 @@ export function contrast(a: RGB, b: RGB): number {
 }
 
 const css = ([r, g, b]: RGB) => `rgb(${r} ${g} ${b})`;
+
+/** isWhite tells a colour is the page's white paper. */
+const isWhite = (c: RGB) => c.every((v) => v >= WHITE_FROM);
 
 /** dominant returns the colour most samples are near, the mean of those
  * samples, and their share of all; the lighter one if two tie, as the
@@ -102,11 +109,16 @@ export function dominant(samples: readonly RGB[]): { color: RGB; share: number }
 
 /** pickColor finds the background of a box from pixels just inside its
  * edge, and, if those are no clear answer (text along the edge, a figure),
- * with those just outside it. It is null when there is none to be sure of. */
+ * with those just outside it. It is null when there is none to be sure of.
+ * The white paper just outside a box with next to no white inside it is
+ * left out: the box is not on it, but fits a shading tightly, which the
+ * paper is around (a title or an abstract in a shaded frame); it would
+ * outvote the shading, which the text inside splits the votes of. */
 export function pickColor(inside: readonly RGB[], outside: readonly RGB[] = []): RGB | null {
   const a = dominant(inside);
   if (a && a.share >= SURE_SHARE) return a.color;
-  const b = dominant([...inside, ...outside]);
+  const paper = inside.filter(isWhite).length >= inside.length * WHITE_INSIDE;
+  const b = dominant([...inside, ...(paper ? outside : outside.filter((c) => !isWhite(c)))]);
   return b && b.share >= MIN_SHARE ? b.color : null;
 }
 
@@ -136,9 +148,6 @@ export function nightColor([r, g, b]: RGB): RGB {
   const row = (m: RGB) => Math.round(Math.min(255, Math.max(0, m[0] * inv[0] + m[1] * inv[1] + m[2] * inv[2])));
   return [row(HUE_180[0]!), row(HUE_180[1]!), row(HUE_180[2]!)];
 }
-
-/** isWhite tells a colour is the page's white paper. */
-const isWhite = (c: RGB) => c.every((v) => v >= WHITE_FROM);
 
 /** backdropFor is what a translation is set on over a colour of the page
  * (null: white paper, or none to be sure of). By day white paper gives
