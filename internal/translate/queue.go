@@ -65,6 +65,10 @@ type Task struct {
 	// last; 0, as in tasks saved before it was kept, starts at the
 	// beginning. A retried task starts at it again.
 	StartPage int `json:"startPage,omitempty"`
+	// Estimate is the tokens and cost predicted for the task's run before
+	// it sent anything, the run under way or the last: on a resumed task,
+	// of what was left. Usage after the run is to be read against it.
+	Estimate *engine.Estimate `json:"estimate,omitempty"`
 
 	// resume keeps what an earlier run of the task translated.
 	resume bool
@@ -251,12 +255,19 @@ func (q *Queue) add(paperID string, resume bool, startPage int) (Task, error) {
 			return Task{}, errors.New("这篇论文的同语言翻译已在队列中")
 		}
 	}
+	q.mu.Unlock()
 	t := &Task{
 		ID: newID(), PaperID: paperID, Title: p.Title,
 		Source: s.SourceLanguage, Target: s.TargetLanguage,
 		Status: StatusQueued, Message: "等待翻译", Percent: -1,
 		CreatedAt: time.Now(), StartPage: max(startPage, 0), resume: resume,
 	}
+	// What it is expected to take, told as it is queued; the run predicts
+	// it again with the settings it starts with.
+	if est, err := q.Estimate(paperID, resume); err == nil && est.Batches > 0 {
+		t.Estimate = &est
+	}
+	q.mu.Lock()
 	q.tasks = append(q.tasks, t)
 	q.mu.Unlock()
 	q.changed(t, true)
@@ -321,6 +332,7 @@ func (q *Queue) Retry(id string) error {
 func (q *Queue) requeueLocked(t *Task, startPage int) {
 	t.Status, t.Message, t.Percent = StatusQueued, "等待翻译", -1
 	t.resume = true
+	t.Estimate = nil
 	if startPage > 0 {
 		t.StartPage = startPage
 	}
@@ -400,6 +412,56 @@ func (q *Queue) worker() {
 	}
 }
 
+// Estimate predicts the tokens and cost of translating a paper with the
+// current settings and the price of the model: all of it, or with resume
+// only what its saved translation into the target language lacks, as Run
+// would. Without paragraphs of the current version it is zero.
+func (q *Queue) Estimate(paperID string, resume bool) (engine.Estimate, error) {
+	p, err := q.lib.Get(paperID)
+	if err != nil {
+		return engine.Estimate{}, err
+	}
+	dir := q.lib.Dir(paperID)
+	layout := engine.LoadLayout(dir)
+	if !layout.Current() {
+		return engine.Estimate{}, nil
+	}
+	all := q.settings.Get()
+	s := all.Translation
+	var res *engine.Result
+	if resume {
+		name := ""
+		for _, prov := range all.Providers {
+			if prov.ID == s.ProviderID {
+				name = prov.Name
+			}
+		}
+		res = resumable(engine.LoadResult(dir, s.TargetLanguage), layout.Hash(), name+" · "+s.Model)
+	}
+	es := engineSettings(s, p, s.SourceLanguage, s.TargetLanguage, 0, nil)
+	return engine.EstimateLayout(layout, es, q.settings.Price(s.ProviderID, s.Model), res), nil
+}
+
+// resumable is res if a run goes on from it, a translation of the layout
+// of hash by model, else nil.
+func resumable(res *engine.Result, hash, model string) *engine.Result {
+	if res == nil || res.LayoutHash != hash || res.Model != model {
+		return nil
+	}
+	return res
+}
+
+// engineSettings are the engine's settings for translating paper p from
+// source into target with s, from page start on.
+func engineSettings(s store.TranslationSettings, p library.Paper, source, target string, start int, extra map[string]any) engine.Settings {
+	return engine.Settings{
+		Model: s.Model, SourceLanguage: source, TargetLanguage: target,
+		BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References,
+		Extra: extra, CustomPrompt: s.CustomPrompt, Title: p.Title, Abstract: p.Abstract,
+		StartPage: start,
+	}
+}
+
 func (q *Queue) execute(ctx context.Context, t *Task) error {
 	p, err := q.lib.Get(t.PaperID)
 	if err != nil {
@@ -469,8 +531,11 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	q.mu.Unlock()
 
 	hash := layout.Hash()
-	res := engine.LoadResult(q.lib.Dir(t.PaperID), t.Target)
-	if res == nil || !resume || res.LayoutHash != hash || res.Model != model {
+	var res *engine.Result
+	if resume {
+		res = resumable(engine.LoadResult(q.lib.Dir(t.PaperID), t.Target), hash, model)
+	}
+	if res == nil {
 		res = &engine.Result{Language: t.Target, Model: model, LayoutHash: hash, Items: map[int]string{}}
 	}
 	res.Complete = false
@@ -483,8 +548,21 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		u = u.Priced(price)
 		return &u
 	}
+	var extra map[string]any
+	if ep.Format == llm.FormatOpenAI {
+		extra = llm.ThinkingExtra(llm.ResolveThinking(s.ThinkingMode, ep.BaseURL, s.Model))
+	}
+	settings := engineSettings(s, p, t.Source, t.Target, start, extra)
+	// What this run is expected to take, before it sends anything: what is
+	// left of res, priced as its usage is.
+	est := engine.EstimateLayout(layout, settings, price, res)
+	before := res.Usage
 	q.mu.Lock()
 	t.Usage = usage(res.Usage)
+	t.Estimate = nil
+	if est.Batches > 0 {
+		t.Estimate = &est
+	}
 	q.mu.Unlock()
 	save := func() {
 		_ = q.lib.Files(t.PaperID, func(dir string) error { return engine.SaveResult(dir, res) })
@@ -515,10 +593,6 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		q.OnPaper(paper)
 	}
 
-	var extra map[string]any
-	if ep.Format == llm.FormatOpenAI {
-		extra = llm.ThinkingExtra(llm.ResolveThinking(s.ThinkingMode, ep.BaseURL, s.Model))
-	}
 	// What went wrong with requests goes to the paper's translation log,
 	// in the app's data folder rather than the library.
 	logPath := LogFile(q.logs, t.PaperID)
@@ -546,6 +620,9 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	if start > 1 {
 		logf("从第 %d 页开始，译到末尾后再回到开头", start)
 	}
+	if est.Batches > 0 {
+		logf("预计：%s", est)
+	}
 
 	var last engine.Progress
 	// Progress goes out at most every progressEvery; the first, which
@@ -555,12 +632,7 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	tl := &engine.Translator{
 		Logf:     logf,
 		Endpoint: ep,
-		Settings: engine.Settings{
-			Model: s.Model, SourceLanguage: t.Source, TargetLanguage: t.Target,
-			BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References,
-			Extra: extra, CustomPrompt: s.CustomPrompt, Title: p.Title, Abstract: p.Abstract,
-			StartPage: start,
-		},
+		Settings: settings,
 		OnSegments: func(segs []engine.Segment) {
 			if q.OnSegments != nil {
 				q.OnSegments(t.PaperID, t.Target, segs)
@@ -596,6 +668,15 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	tr.Usage = usage(res.Usage)
 	if tr.Usage != nil {
 		logf("用量：%s", tr.Usage)
+	}
+	// This run against what was predicted for it, to calibrate the
+	// estimate (engine.EstimateLayout).
+	if run := res.Usage.Since(before); est.Batches > 0 && run.Requests > 0 {
+		if run.Unreported >= run.Requests {
+			logf("本次用量与预计对比：服务未返回 token 用量，无法对比")
+		} else {
+			logf("本次用量与预计对比：%s", engine.CompareEstimate(est, run.Priced(price)))
+		}
 	}
 	switch {
 	case runErr != nil:

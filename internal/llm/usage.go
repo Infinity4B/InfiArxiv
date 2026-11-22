@@ -99,3 +99,17 @@ func FormatCost(v float64, currency string) string {
 	}
 	return fmt.Sprintf("%s%.*f", sign, digits, v)
 }
+
+// Since returns what t added after it was before, such as the usage of
+// one run of a translation that went on from an earlier one. Its cost is
+// left out; price it again.
+func (t Totals) Since(before Totals) Totals {
+	return Totals{
+		Requests:     max(t.Requests-before.Requests, 0),
+		Unreported:   max(t.Unreported-before.Unreported, 0),
+		InputTokens:  max(t.InputTokens-before.InputTokens, 0),
+		CachedTokens: max(t.CachedTokens-before.CachedTokens, 0),
+		OutputTokens: max(t.OutputTokens-before.OutputTokens, 0),
+		ReportedCost: max(t.ReportedCost-before.ReportedCost, 0),
+	}
+}
