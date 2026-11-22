@@ -831,10 +831,19 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .reader-stage.night .tr-layer { --tr-paper: #000; --tr-ink: #f2f2f2; }
 .tr-block {
   position: absolute; box-sizing: border-box; overflow: hidden; pointer-events: auto;
+  min-height: var(--tr-min-h, 0);
   background: var(--tr-bg, var(--tr-paper)); color: var(--tr-fg, var(--tr-ink)); padding: 0 0.5px;
   font-family: var(--tr-font);
   line-height: 1.32; text-align: justify; text-justify: inter-character; word-break: break-word;
   user-select: text; -webkit-user-select: text; cursor: text;
+}
+/* Edit-style replacement (#138): when original glyphs were stripped from the
+   canvas, the translation sits on a transparent background and no longer
+   needs min-height to cover the original box. Hover cards and fallback blocks
+   keep their sampled backdrop and min-height. */
+.tr-layer:not(.hover) .tr-block.stripped {
+  background: transparent;
+  min-height: 0;
 }
 .tr-block.heading { font-weight: 600; line-height: 1.2; text-align: left; }
 :is(.tr-block, .tr-pop) strong { font-weight: 600; }
@@ -994,6 +1003,15 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 }
 .tr-link.boxed.underline { --top: none; --side: none; }
 body.peek-original .tr-layer { visibility: hidden; }
+/* Original link borders covered by stripped transparent translations stay
+   hidden until ⌥ peek-original restores the original page. */
+.annotationLayer .linkAnnotation.tr-hidden-link { visibility: hidden; pointer-events: none; }
+body.peek-original .annotationLayer .linkAnnotation.tr-hidden-link { visibility: visible; }
+/* Temporary unstripped canvases shown on ⌥ peek-original (#138); as direct
+   children of .canvasWrapper they inherit night mode's invert filter and sit
+   under .night-images (z-index: 1). */
+.canvasWrapper > canvas.peek-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.canvasWrapper > canvas.peek-detail-canvas { position: absolute; pointer-events: none; }
 .tr-probe { position: absolute; left: 0; top: 0; height: 0; visibility: hidden; }
 /* Hover mode: the translations are laid out, to fit their boxes, but only
    the one under the pointer shows. None takes the pointer, so the original

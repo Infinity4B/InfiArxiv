@@ -16,6 +16,7 @@ import { pageText } from "./pagetext";
 import { blockAtPoint, paragraphBlocks, paragraphHead } from "./pairing";
 import { TranslatorService, events, type Block, type Page, type Paragraphs as DocData } from "./mygo";
 import { leading, pageRooms, type Room } from "./room";
+import { buildStripPlan, linkInBoxes, type StripPagePlan } from "./stripcanvas";
 import { pulseDelay, waitable } from "./waiting";
 
 /** extractLayout finds the paragraphs of a loaded PDF, telling as each
@@ -220,6 +221,15 @@ export class Overlay {
    * away, or put back in its page after pdf.js took the layer out: the
    * find bar marks its matches in them again (find.ts). */
   onBlocks: ((ids: number[]) => void) | null = null;
+  /** Told when the set of blocks to strip on pages changed: immediate on
+   * mode/doc switches, coalesced as streaming translations arrive (#138). */
+  onStripChange: ((pages: number[] | null, immediate: boolean) => void) | null = null;
+  /** Per-page block IDs whose original glyphs were stripped on the current
+   * canvas: those blocks sit on a transparent background without minHeight. */
+  private stripped = new Map<number, ReadonlySet<number>>();
+  /** Tracks which block IDs had a translation in doc.items, so streaming
+   * updates only ask PdfView to redraw pages whose translated set changed. */
+  private translatedIds = new Set<number>();
 
   constructor(
     private pageDiv: (page: number) => HTMLElement | null,
@@ -280,13 +290,17 @@ export class Overlay {
     });
   }
 
-  /** setHover switches hover mode on or off. */
+  /** setHover switches hover mode on or off. Hover mode keeps the original
+   * unstripped canvas and covers only the hovered card with its sampled
+   * backdrop, avoiding full-page redraws on every pointer move (#138). */
   setHover(on: boolean) {
     if (this.hover === on) return;
     this.hover = on;
     this.hideNow();
     for (const l of this.layers.values()) l.classList.toggle("hover", on);
     if (on) this.rehover();
+    this.syncAllLinks();
+    this.onStripChange?.(null, true);
   }
 
   setDoc(doc: TranslationDoc | null) {
@@ -305,18 +319,89 @@ export class Overlay {
     this.pending.clear();
     this.colors.clear();
     this.sampled.clear();
+    this.stripped.clear();
+    this.translatedIds = new Set(doc?.items.keys() ?? []);
     this.links.clear();
     this.blockLinks.clear();
     this.doc = doc;
     if (doc) this.offDoc = doc.on((ids) => this.update(ids));
     this.refresh();
+    this.onStripChange?.(null, true);
   }
 
   setVisible(v: boolean) {
+    const changed = this.visible !== v;
     this.visible = v;
     for (const l of this.layers.values()) l.hidden = !v;
     if (v) this.refresh();
     else (this.closeMagnifier(), this.hideNow());
+    if (changed) {
+      this.syncAllLinks();
+      this.onStripChange?.(null, true);
+    }
+  }
+
+  /** stripPlan returns which blocks on a page should have their original
+   * glyphs stripped during canvas rendering, or null when this overlay does
+   * not strip (hidden, no doc, or hover mode). */
+  stripPlan(page: number): StripPagePlan | null {
+    if (!this.doc || !this.visible || this.hover) return null;
+    return buildStripPlan(this.doc.byPage.get(page) ?? [], (id) => !!this.doc!.items.get(id));
+  }
+
+  /** setStripped records which blocks on page actually lost visible glyphs on
+   * the freshly drawn canvas: those switch to a transparent background; any
+   * others (scans, outlined glyphs, undetectable) stay on their sampled cover. */
+  setStripped(page: number, ids: ReadonlySet<number>) {
+    this.stripped.set(page, ids);
+    const doc = this.doc;
+    if (doc) {
+      for (const b of doc.byPage.get(page) ?? []) {
+        const el = this.els.get(b.id);
+        if (el) el.classList.toggle("stripped", ids.has(b.id));
+      }
+    }
+    const div = this.pageDiv(page);
+    if (div) this.syncLinks(page, div);
+  }
+
+  /** syncLinks hides original PDF link annotation boxes that lie inside
+   * stripped blocks so they do not bleed through transparent translations;
+   * peek-original CSS restores them while ⌥ is held. */
+  syncLinks(page: number, div: HTMLElement) {
+    const links = div.querySelectorAll<HTMLElement>(".annotationLayer .linkAnnotation");
+    if (!links.length) return;
+    const doc = this.doc;
+    const ids = this.visible && !this.hover ? this.stripped.get(page) : undefined;
+    const size = doc?.pages[page - 1];
+    if (!doc || !ids?.size || !size) {
+      for (const a of links) a.classList.remove("tr-hidden-link");
+      return;
+    }
+    const boxes = (doc.byPage.get(page) ?? []).filter((b) => ids.has(b.id)).map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h }));
+    if (!boxes.length) {
+      for (const a of links) a.classList.remove("tr-hidden-link");
+      return;
+    }
+    const pr = div.getBoundingClientRect();
+    if (!(pr.width > 0 && pr.height > 0)) return;
+    for (const a of links) {
+      const lr = a.getBoundingClientRect();
+      const rect = {
+        x: ((lr.left - pr.left) / pr.width) * size.w,
+        y: ((lr.top - pr.top) / pr.height) * size.h,
+        w: (lr.width / pr.width) * size.w,
+        h: (lr.height / pr.height) * size.h,
+      };
+      a.classList.toggle("tr-hidden-link", linkInBoxes(rect, boxes));
+    }
+  }
+
+  private syncAllLinks() {
+    for (const page of this.layers.keys()) {
+      const div = this.pageDiv(page);
+      if (div) this.syncLinks(page, div);
+    }
   }
 
   /** setMarks shows or hides the marks on the blocks the translation left
@@ -551,9 +636,16 @@ export class Overlay {
   private update(ids: number[]) {
     if (!this.doc) return;
     const touched = new Set<number>();
+    const stripPages = new Set<number>();
     for (const id of ids) {
       const b = this.doc.blocks[id];
       if (!b) continue;
+      const has = !!this.doc.items.get(id);
+      if (has !== this.translatedIds.has(id)) {
+        if (has) this.translatedIds.add(id);
+        else this.translatedIds.delete(id);
+        stripPages.add(b.page);
+      }
       const layer = this.layers.get(b.page);
       if (layer) this.render(layer, b);
       touched.add(b.page);
@@ -563,6 +655,7 @@ export class Overlay {
       const div = this.pageDiv(page);
       if (div?.querySelector("canvas, .canvasWrapper")) this.attach(page, div);
     }
+    if (stripPages.size && this.visible && !this.hover) this.onStripChange?.([...stripPages], false);
     this.schedule();
     // A paragraph under the pointer may have just been translated.
     this.rehover();
@@ -599,10 +692,12 @@ export class Overlay {
       el.className = `tr-block ${b.kind}`;
       el.dataset.id = String(b.id);
       const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
-      // At least the original's box, to cover it, and as much of its room
-      // as the translation takes: the room may hold what is not a block.
+      // Cover blocks keep at least the original's height (--tr-min-h); once
+      // glyphs are stripped (.stripped), CSS drops min-height and background.
       const room = doc.room(b);
-      Object.assign(el.style, { left: px(b.x), top: px(b.y), minHeight: px(b.h), maxHeight: px(room.h) });
+      Object.assign(el.style, { left: px(b.x), top: px(b.y), maxHeight: px(room.h) });
+      el.style.setProperty("--tr-min-h", px(b.h));
+      el.classList.toggle("stripped", !!this.stripped.get(b.page)?.has(b.id));
       if (room.w > b.w) Object.assign(el.style, { width: "fit-content", minWidth: px(b.w), maxWidth: px(room.w) });
       else el.style.width = px(b.w);
       // In reading order, for the assistant's context around a selection:
@@ -965,7 +1060,7 @@ function flashMark(m: HTMLElement) {
  * one night reading laid over it. Null while there is none: pdf.js takes
  * the canvas away as it cancels a drawing, until it draws the page again. */
 function pageCanvas(div: HTMLElement, r: DOMRect): HTMLCanvasElement | null {
-  for (const c of div.querySelectorAll<HTMLCanvasElement>(".canvasWrapper > canvas"))
+  for (const c of div.querySelectorAll<HTMLCanvasElement>(".canvasWrapper > canvas:not(.peek-canvas):not(.peek-detail-canvas)"))
     if (c.width && c.height && coversPage(c.getBoundingClientRect(), r)) return c;
   return null;
 }

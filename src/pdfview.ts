@@ -12,6 +12,7 @@ import { pageLinks } from "./pagetext";
 import { h } from "./ui";
 import { joinChunks, type LoadProgress } from "./loading";
 import { destPoint, flattenOutline, type OutlineEntry, type PagePlace } from "./outline";
+import { RedrawQueue, attachGlyphStripper, type StripPagePlan } from "./stripcanvas";
 import { Burst, PinchInput, anchoredScroll, clampScale, pagePoint, type Box, type Point } from "./zoom";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -98,6 +99,11 @@ export class PdfView {
    * drawn: the page's canvas has been drawn, not just stretched to a new
    * zoom or overlaid by a detail view, and a text layer is not the canvas. */
   onPageRendered: ((page: number, div: HTMLElement, drawn: boolean) => void) | null = null;
+  /** Called once a page's main canvas finishes drawing, with the block IDs
+   * whose original glyphs were actually stripped from that canvas. */
+  onPageStripped: ((page: number, stripped: ReadonlySet<number>) => void) | null = null;
+  /** Called once pdf.js finishes laying out a page's annotation layer (links). */
+  onAnnotationLayerRendered: ((page: number, div: HTMLElement) => void) | null = null;
   /** Called when the user scrolls this view: wheel, keys, touch, scroll bar. */
   onUserInput: (() => void) | null = null;
   /** Called when the user zooms this view with a pinch or ⌘-wheel. */
@@ -130,6 +136,27 @@ export class PdfView {
    * run of resizes settles. */
   private fitPending = false;
   private resizes = new Burst(RESIZE_SETTLE_MS, () => this.settleFit());
+  /** Returns the blocks whose original glyphs should be stripped on a page,
+   * or null when this view draws the unstripped original (#138). */
+  private stripper: ((page: number) => StripPagePlan | null) | null = null;
+  /** The plan key each page's current main canvas was drawn with ("" = unstripped). */
+  private renderedKey = new Map<number, string>();
+  /** The plan key of a page render currently running in pdf.js. */
+  private inFlightKey = new Map<number, string>();
+  /** Scale-1 viewport transforms per page, cached for glyph stripping. */
+  private pageTransforms = new Map<number, number[]>();
+  /** PDFPageView / PDFPageDetailView instances already hooked for stripping. */
+  private hookedViews = new WeakSet<object>();
+  /** Active in-place canvas redraw tasks, keyed by 1-based page number. */
+  private redrawTasks = new Map<number, { task: { cancel(): void }; key: string }>();
+  /** Coalesces and throttles page redraws as translations stream in. */
+  private redrawQueue = new RedrawQueue((pages) => {
+    for (const p of pages) this.redrawVisiblePage(p);
+  });
+  /** ⌥ peek-original state: renders and displays unstripped canvases on demand. */
+  private peeking = false;
+  private peekCanvases = new Map<number, { canvas: HTMLCanvasElement; detail?: HTMLCanvasElement; w: number; h: number; scale: number }>();
+  private peekTasks = new Map<number, { cancel(): void }[]>();
 
   constructor() {
     // pdf.js sizes its invisible text layer by measuring text on a canvas,
@@ -174,18 +201,25 @@ export class PdfView {
       forward: () => this.onHistory?.("forward"),
     });
     this.eventBus.on("pagesinit", () => {
+      this.hookPageViews();
       this.viewer.currentScaleValue = "page-width";
       this.settlePages();
     });
     this.eventBus.on("pagechanging", (e: { pageNumber: number }) => {
       this.onPage?.(e.pageNumber, this.viewer.pagesCount);
     });
-    this.eventBus.on("scalechanging", (e: { scale: number }) => this.onScale?.(e.scale));
+    this.eventBus.on("scalechanging", (e: { scale: number }) => {
+      this.clearPeek();
+      this.onScale?.(e.scale);
+    });
     this.eventBus.on("pagerendered", (e: { pageNumber: number; source: { div: HTMLElement }; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) =>
       this.onPageRendered?.(e.pageNumber, e.source.div, !e.cssTransform && !e.isDetailView && !e.error),
     );
     this.eventBus.on("textlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) =>
       this.onPageRendered?.(e.pageNumber, e.source.div, false),
+    );
+    this.eventBus.on("annotationlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) =>
+      this.onAnnotationLayerRendered?.(e.pageNumber, e.source.div),
     );
     // The matches found so far, as pdf.js reads the pages, and the one shown.
     this.eventBus.on("updatefindmatchescount", (e: { matchesCount: { current: number; total: number } }) => {
@@ -407,6 +441,7 @@ export class PdfView {
   private async teardown() {
     // Nothing waits for the pages of a document that is going away.
     this.settlePages();
+    this.resetStripState();
     if (this.doc) {
       this.viewer.setDocument(null as unknown as pdfjs.PDFDocumentProxy);
       this.linkService.setDocument(null);
@@ -691,6 +726,377 @@ export class PdfView {
     return this.scale !== before;
   }
 
+  /** setStripper sets the callback that provides each page's glyph-strip plan
+   * (#138), or null to always render the unstripped original. */
+  setStripper(fn: ((page: number) => StripPagePlan | null) | null) {
+    this.stripper = fn;
+  }
+
+  /** syncStripped ensures rendered pages reflect the current strip plan.
+   * Off-screen cached pages are reset cheaply so pdf.js draws them lazily if
+   * scrolled back into view; visible pages redraw in place, immediately on a
+   * mode switch or coalesced/throttled as streaming translations arrive. */
+  syncStripped(pages: Iterable<number> | null = null, immediate = false) {
+    if (!this.doc) return;
+    const total = this.viewer.pagesCount;
+    if (!total) return;
+    const list: number[] = [];
+    if (pages) {
+      for (const p of pages) if (p >= 1 && p <= total) list.push(p);
+    } else {
+      for (let p = 1; p <= total; p++) list.push(p);
+    }
+    const vis = this.visiblePages();
+    const visibleDirty: number[] = [];
+    for (const p of list) {
+      const pv = this.pageView(p);
+      if (!pv || pv.renderingState === 0) continue;
+      const wantKey = this.stripper?.(p)?.key ?? "";
+      const curKey = this.renderedKey.get(p) ?? "";
+      const activeRedraw = this.redrawTasks.get(p);
+      const flight = this.inFlightKey.get(p);
+      const upToDate =
+        pv.renderingState === 3
+          ? (activeRedraw ? activeRedraw.key === wantKey : curKey === wantKey)
+          : flight === wantKey;
+      if (upToDate) continue;
+      if (vis.has(p)) {
+        visibleDirty.push(p);
+      } else {
+        this.cancelRedraw(p);
+        this.redrawQueue.clear([p]);
+        this.renderedKey.delete(p);
+        this.inFlightKey.delete(p);
+        this.clearPeek(p);
+        pv.reset?.();
+      }
+    }
+    if (!visibleDirty.length) return;
+    if (immediate) this.redrawQueue.flushNow(visibleDirty);
+    else this.redrawQueue.mark(visibleDirty);
+  }
+
+  /** setPeeking toggles temporary unstripped canvases for visible stripped
+   * pages while ⌥ is held (peek-original). */
+  setPeeking(on: boolean) {
+    if (this.peeking === on) return;
+    this.peeking = on;
+    if (!on) {
+      for (const tasks of this.peekTasks.values()) for (const t of tasks) t.cancel();
+      this.peekTasks.clear();
+      for (const entry of this.peekCanvases.values()) {
+        entry.canvas.hidden = true;
+        if (entry.detail) {
+          entry.detail.remove();
+          entry.detail.width = entry.detail.height = 0;
+          entry.detail = undefined;
+        }
+      }
+      // Keep at most two recently peeked pages hidden for instant repeat ⌥ taps.
+      while (this.peekCanvases.size > PEEK_CACHE_MAX) {
+        const oldest = this.peekCanvases.keys().next().value!;
+        this.clearPeek(oldest);
+      }
+      return;
+    }
+    if (!this.doc || !this.stripper) return;
+    for (const p of this.visiblePages()) {
+      if ((this.renderedKey.get(p) ?? "") !== "") this.showPeekForPage(p);
+    }
+  }
+
+  private pageView(n: number): PageViewLike | undefined {
+    return this.viewer.getPageView(n - 1) as PageViewLike | undefined;
+  }
+
+  private pageTransform(page: number, pdfPage: pdfjs.PDFPageProxy): number[] {
+    let t = this.pageTransforms.get(page);
+    if (!t) {
+      t = pdfPage.getViewport({ scale: 1 }).transform;
+      this.pageTransforms.set(page, t);
+    }
+    return t;
+  }
+
+  private hookPageViews() {
+    const total = this.viewer.pagesCount;
+    for (let i = 1; i <= total; i++) {
+      const pv = this.pageView(i);
+      if (pv) this.hookPageView(pv);
+    }
+  }
+
+  private hookPageView(pv: PageViewLike) {
+    if (typeof pv._drawCanvas !== "function" || this.hookedViews.has(pv)) return;
+    this.hookedViews.add(pv);
+    const self = this;
+    const origDraw = pv._drawCanvas;
+    pv._drawCanvas = function (options: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) {
+      const page = this.id;
+      self.cancelRedraw(page);
+      self.redrawQueue.clear([page]);
+      self.clearPeek(page);
+      const plan = self.stripper?.(page) ?? null;
+      const key = plan?.key ?? "";
+      self.inFlightKey.set(page, key);
+      let getStripped: () => Set<number> = () => EMPTY_SET;
+      const wrappedFinish = (rt: unknown) => {
+        if (self.inFlightKey.get(page) === key) self.inFlightKey.delete(page);
+        self.renderedKey.set(page, key);
+        self.onPageStripped?.(page, getStripped());
+        onFinish(rt);
+      };
+      const wrappedCancel = () => {
+        if (self.inFlightKey.get(page) === key) self.inFlightKey.delete(page);
+        onCancel();
+      };
+      const p = origDraw.call(this, options, wrappedCancel, wrappedFinish);
+      if (plan && plan.zones.length > 0 && this.renderTask && this.pdfPage) {
+        const hook = attachGlyphStripper(this.renderTask, self.pageTransform(page, this.pdfPage), plan);
+        if (hook.ok) getStripped = hook.stripped;
+      }
+      return p;
+    };
+    if (typeof pv.updateVisibleArea === "function") {
+      const origUpdate = pv.updateVisibleArea;
+      pv.updateVisibleArea = function (...args: unknown[]) {
+        const r = origUpdate.apply(this, args);
+        if (this.detailView) self.hookDetailView(this.detailView);
+        return r;
+      };
+    }
+  }
+
+  private hookDetailView(dv: DetailViewLike) {
+    if (typeof dv._drawCanvas !== "function" || this.hookedViews.has(dv)) return;
+    this.hookedViews.add(dv);
+    const self = this;
+    const origDraw = dv._drawCanvas;
+    dv._drawCanvas = function (options: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) {
+      const page = this.id;
+      const plan = self.stripper?.(page) ?? null;
+      const p = origDraw.call(this, options, onCancel, onFinish);
+      if (plan && plan.zones.length > 0 && this.renderTask && this.pdfPage) {
+        attachGlyphStripper(this.renderTask, self.pageTransform(page, this.pdfPage), plan);
+      }
+      return p;
+    };
+  }
+
+  /** redrawVisiblePage redraws a visible page's canvas in place without
+   * tearing down .textLayer, .annotationLayer or .tr-layer, so selection,
+   * find highlights and translations never flicker during streaming. */
+  private redrawVisiblePage(page: number) {
+    if (!this.doc) return;
+    const pv = this.pageView(page);
+    if (!pv || !pv.pdfPage || pv.renderingState === 0) return;
+    const plan = this.stripper?.(page) ?? null;
+    const wantKey = plan?.key ?? "";
+    if (pv.renderingState === 1 || pv.renderingState === 2) {
+      if (this.inFlightKey.get(page) === wantKey) return;
+      pv.reset?.({
+        keepAnnotationLayer: true,
+        keepAnnotationEditorLayer: true,
+        keepXfaLayer: true,
+        keepTextLayer: true,
+        keepCanvasWrapper: true,
+      });
+      this.viewer.update();
+      return;
+    }
+    const prevCanvas = pv.canvas;
+    const viewport = pv.viewport;
+    if (!prevCanvas || !prevCanvas.isConnected || !viewport || !prevCanvas.width || !prevCanvas.height) return;
+    if (this.redrawTasks.get(page)?.key === wantKey) return;
+    if (!this.redrawTasks.has(page) && (this.renderedKey.get(page) ?? "") === wantKey) return;
+    this.cancelRedraw(page);
+
+    const newCanvas = document.createElement("canvas");
+    newCanvas.setAttribute("role", "presentation");
+    newCanvas.width = prevCanvas.width;
+    newCanvas.height = prevCanvas.height;
+    if (prevCanvas.style.transform) newCanvas.style.transform = prevCanvas.style.transform;
+
+    const os = pv.outputScale;
+    const transform = os?.scaled ? [os.sx, 0, 0, os.sy, 0, 0] : null;
+    const opts = pv._getRenderingContext?.(newCanvas, transform, false, false);
+    if (!opts) return;
+    const task = pv.pdfPage.render(opts as Parameters<pdfjs.PDFPageProxy["render"]>[0]);
+    let getStripped: () => Set<number> = () => EMPTY_SET;
+    if (plan && plan.zones.length > 0) {
+      const hook = attachGlyphStripper(task, this.pageTransform(page, pv.pdfPage), plan);
+      if (hook.ok) getStripped = hook.stripped;
+    }
+    const entry = { task, key: wantKey };
+    this.redrawTasks.set(page, entry);
+    this.redrawQueue.begin(page);
+    void task.promise
+      .then(
+        () => {
+          if (this.redrawTasks.get(page) !== entry) return;
+          if (!this.doc || pv.canvas !== prevCanvas || !prevCanvas.isConnected || pv.viewport !== viewport || pv.renderingState !== 3) {
+            newCanvas.width = newCanvas.height = 0;
+            return;
+          }
+          // Keep pdf.js's structTree accessibility nodes attached inside the canvas.
+          if (prevCanvas.firstChild) newCanvas.append(...prevCanvas.childNodes);
+          prevCanvas.replaceWith(newCanvas);
+          prevCanvas.width = prevCanvas.height = 0;
+          pv.canvas = newCanvas;
+          this.renderedKey.set(page, wantKey);
+          if (wantKey === "") this.clearPeek(page);
+          this.onPageStripped?.(page, getStripped());
+          this.onPageRendered?.(page, pv.div, true);
+          if (pv.detailView?.canvas) {
+            pv.detailView.reset?.({ keepCanvas: true });
+            this.viewer.update();
+          }
+        },
+        () => {
+          newCanvas.width = newCanvas.height = 0;
+        },
+      )
+      .finally(() => {
+        if (this.redrawTasks.get(page) === entry) this.redrawTasks.delete(page);
+        this.redrawQueue.end(page);
+      });
+  }
+
+  private cancelRedraw(page: number) {
+    const r = this.redrawTasks.get(page);
+    if (!r) return;
+    this.redrawTasks.delete(page);
+    r.task.cancel();
+  }
+
+  private visiblePages(): Set<number> {
+    const out = new Set<number>();
+    const cr = this.el.getBoundingClientRect();
+    if (!cr.width || !cr.height) return out;
+    for (const div of this.viewerEl.querySelectorAll<HTMLElement>(".page[data-page-number]")) {
+      const r = div.getBoundingClientRect();
+      if (r.bottom > cr.top && r.top < cr.bottom && r.right > cr.left && r.left < cr.right) {
+        out.add(Number(div.dataset.pageNumber));
+      }
+    }
+    return out;
+  }
+
+  private showPeekForPage(page: number) {
+    const pv = this.pageView(page);
+    if (!pv?.canvas || !pv.pdfPage || !pv.viewport || !pv._getRenderingContext) return;
+    const wrapper = pv.div.querySelector<HTMLElement>(":scope > .canvasWrapper");
+    if (!wrapper) return;
+    const w = pv.canvas.width;
+    const h = pv.canvas.height;
+    const scale = pv.viewport.scale;
+    const viewport = pv.viewport;
+    if (!w || !h) return;
+
+    const nightLayer = wrapper.querySelector(":scope > .night-images");
+    const insert = (c: HTMLCanvasElement) => (nightLayer ? wrapper.insertBefore(c, nightLayer) : wrapper.appendChild(c));
+    const tasks: { cancel(): void }[] = [];
+
+    let cached = this.peekCanvases.get(page);
+    if (cached && cached.w === w && cached.h === h && cached.scale === scale && cached.canvas.parentElement === wrapper) {
+      cached.canvas.hidden = false;
+    } else {
+      this.clearPeek(page);
+      const peek = document.createElement("canvas");
+      peek.className = "peek-canvas";
+      peek.hidden = true;
+      peek.width = w;
+      peek.height = h;
+      if (pv.canvas.style.transform) peek.style.transform = pv.canvas.style.transform;
+      insert(peek);
+      cached = { canvas: peek, w, h, scale };
+      this.peekCanvases.set(page, cached);
+      const os = pv.outputScale;
+      const transform = os?.scaled ? [os.sx, 0, 0, os.sy, 0, 0] : null;
+      const task = pv.pdfPage.render(pv._getRenderingContext(peek, transform, false, false) as Parameters<pdfjs.PDFPageProxy["render"]>[0]);
+      tasks.push(task);
+      void task.promise.then(
+        () => {
+          if (this.peeking && peek.isConnected && pv.viewport === viewport) peek.hidden = false;
+        },
+        () => {},
+      );
+    }
+
+    // At high zoom, also render an unstripped detail canvas over the visible crop.
+    const d = pv.detailView?.canvas;
+    if (d && d.isConnected && d.width && d.height) {
+      const lf = parseFloat(d.style.left) / 100;
+      const tf = parseFloat(d.style.top) / 100;
+      const wf = parseFloat(d.style.width) / 100;
+      const hf = parseFloat(d.style.height) / 100;
+      if (Number.isFinite(lf) && Number.isFinite(tf) && wf > 0 && hf > 0) {
+        const pd = document.createElement("canvas");
+        pd.className = "peek-detail-canvas";
+        pd.hidden = true;
+        pd.width = d.width;
+        pd.height = d.height;
+        Object.assign(pd.style, { left: d.style.left, top: d.style.top, width: d.style.width, height: d.style.height });
+        insert(pd);
+        cached.detail = pd;
+        const sx = d.width / (wf * viewport.width);
+        const sy = d.height / (hf * viewport.height);
+        const transform = [sx, 0, 0, sy, -lf * viewport.width * sx, -tf * viewport.height * sy];
+        const dTask = pv.pdfPage.render(pv._getRenderingContext(pd, transform, false, false) as Parameters<pdfjs.PDFPageProxy["render"]>[0]);
+        tasks.push(dTask);
+        void dTask.promise.then(
+          () => {
+            if (this.peeking && pd.isConnected && pv.viewport === viewport) pd.hidden = false;
+          },
+          () => {},
+        );
+      }
+    }
+    if (tasks.length) this.peekTasks.set(page, tasks);
+  }
+
+  private clearPeek(page?: number) {
+    if (page !== undefined) {
+      const ts = this.peekTasks.get(page);
+      if (ts) {
+        for (const t of ts) t.cancel();
+        this.peekTasks.delete(page);
+      }
+      const entry = this.peekCanvases.get(page);
+      if (entry) {
+        entry.canvas.remove();
+        entry.canvas.width = entry.canvas.height = 0;
+        if (entry.detail) {
+          entry.detail.remove();
+          entry.detail.width = entry.detail.height = 0;
+        }
+        this.peekCanvases.delete(page);
+      }
+      return;
+    }
+    for (const ts of this.peekTasks.values()) for (const t of ts) t.cancel();
+    this.peekTasks.clear();
+    for (const entry of this.peekCanvases.values()) {
+      entry.canvas.remove();
+      entry.canvas.width = entry.canvas.height = 0;
+      if (entry.detail) {
+        entry.detail.remove();
+        entry.detail.width = entry.detail.height = 0;
+      }
+    }
+    this.peekCanvases.clear();
+  }
+
+  private resetStripState() {
+    for (const r of this.redrawTasks.values()) r.task.cancel();
+    this.redrawTasks.clear();
+    this.redrawQueue.clear();
+    this.renderedKey.clear();
+    this.inFlightKey.clear();
+    this.pageTransforms.clear();
+    this.clearPeek();
+  }
+
   /** imageCoords returns where a page (1-based) drew its images, as
    * pdf.js records them on its first draw (see nightimages.ts), or null
    * before it is drawn. */
@@ -761,6 +1167,44 @@ export class PdfView {
     }
     return { text, page, before, after, rect: range.getBoundingClientRect(), translated: !!trLayer };
   }
+}
+
+/** Maximum number of recently peeked pages whose unstripped canvas is kept
+ * hidden for instant repeat ⌥ presses. */
+const PEEK_CACHE_MAX = 2;
+const EMPTY_SET: Set<number> = new Set();
+
+/** Internal shape of pdf.js's PDFPageDetailView used for glyph stripping. */
+interface DetailViewLike {
+  id: number;
+  canvas: HTMLCanvasElement | null;
+  pdfPage: pdfjs.PDFPageProxy | null;
+  renderTask: unknown;
+  _drawCanvas?: (options: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) => Promise<void>;
+  reset?: (opts?: { keepCanvas?: boolean }) => void;
+}
+
+/** Internal shape of pdf.js's PDFPageView used for glyph stripping and in-place redraw. */
+interface PageViewLike {
+  id: number;
+  div: HTMLElement;
+  canvas: HTMLCanvasElement | null;
+  pdfPage: pdfjs.PDFPageProxy | null;
+  viewport?: { width: number; height: number; scale: number; userUnit?: number };
+  outputScale?: { sx: number; sy: number; scaled: boolean };
+  renderingState: number;
+  renderTask: unknown;
+  detailView?: DetailViewLike | null;
+  _drawCanvas?: (options: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) => Promise<void>;
+  _getRenderingContext?: (canvas: HTMLCanvasElement, transform: number[] | null, recordOps: boolean, recordImages: boolean) => unknown;
+  updateVisibleArea?: (...args: unknown[]) => unknown;
+  reset?: (opts?: {
+    keepAnnotationLayer?: boolean;
+    keepAnnotationEditorLayer?: boolean;
+    keepXfaLayer?: boolean;
+    keepTextLayer?: boolean;
+    keepCanvasWrapper?: boolean;
+  }) => void;
 }
 
 /** clipboardText is the text to copy for a selection's text: the
