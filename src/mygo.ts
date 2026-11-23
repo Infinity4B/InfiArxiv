@@ -29,6 +29,7 @@ export interface Block {
   size: number;
   lines: number;
   kind: string;
+  align?: string;
   text: string;
   next?: number;
 }

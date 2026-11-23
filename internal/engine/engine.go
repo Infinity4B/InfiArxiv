@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 11
+const LayoutVersion = 12
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -41,8 +41,12 @@ type Block struct {
 	Size float64 `json:"size"`
 	// Lines is how many lines the block has.
 	Lines int `json:"lines"`
-	// Kind is "text", "heading", "caption" or "reference".
+	// Kind is "text", "heading", "caption", "reference" or "cell": a cell
+	// of a table, translated on its own and laid out in the cell's box.
 	Kind string `json:"kind"`
+	// Align tells how a cell is set in its box: "center", "right", or
+	// flush left ("").
+	Align string `json:"align,omitempty"`
 	// Text is the block's text, with the spans set in bold within it marked
 	// <b>…</b>, those in italics <i>…</i>, the underlined ones <u>…</u>, and
 	// its sub- and superscripts written $_{…}$ and $^{…}$; see Plain.
@@ -870,6 +874,7 @@ Rules:
 - Keep citations ([12], (Vaswani et al., 2017)), numbers, URLs, code, and the names of people, models, datasets and methods unchanged.
 - Write mathematics as inline LaTeX between $ signs, e.g. $O(n^2 \cdot d)$ or $d_{\text{model}}$, repairing symbols the extraction garbled. Never use $$ or \[ \].
 - A segment with kind="heading" is a heading: keep its numbering and translate it concisely. kind="caption" is a figure or table caption: keep its label, e.g. "Figure 1:", translated.
+- A segment with kind="cell" is one cell of a table (a row or column name, a heading, the name of a group of rows). Consecutive cells are separate cells, not a sentence: translate each on its own as a short phrase, as concise as the source; never merge it with its neighbours, never complete it into a sentence, and add no punctuation.
 - Keep short labels that open a paragraph, such as "Q1:", "A1:", "C1." or "RQ2:", exactly as written, the same in every segment of the paper; translate only the text after them.
 - Text set in bold is marked <b>…</b>, text set in italics <i>…</i>, and underlined text <u>…</u>. Put the same tags around the words of your translation that render that text, as many spans of each as the segment has, nested as in the source: never add <b>, <i> or <u> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
 - Sub- and superscripts of the text are written as inline math, e.g. H$_{2}$ or a footnote mark problem$^{1}$: keep each one, on the word it goes with in your translation.
@@ -888,7 +893,7 @@ func userPrompt(l *Layout, ids []int) string {
 	for _, u := range units(l.Blocks, ids) {
 		blk := l.Blocks[u[0]]
 		kind := ""
-		if blk.Kind == "heading" || blk.Kind == "caption" {
+		if blk.Kind == "heading" || blk.Kind == "caption" || blk.Kind == "cell" {
 			kind = ` kind="` + blk.Kind + `"`
 		}
 		parts := make([]string, len(u))

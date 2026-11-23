@@ -272,3 +272,44 @@ func TestSaveLayoutChecksNext(t *testing.T) {
 		t.Fatalf("loaded %+v", got)
 	}
 }
+
+// The cells of a table (#146) go to the model one segment each, marked as
+// cells, and the system prompt asks for each on its own, as a short phrase;
+// a cell's alignment is kept with the layout.
+func TestTableCellsAreSeparateSegments(t *testing.T) {
+	l := &Layout{Version: LayoutVersion, Pages: []Page{{W: 612, H: 792}}}
+	for i, c := range []struct{ kind, align, text string }{
+		{"text", "", "Table 5 Results of the harness with additional models."},
+		{"cell", "center", "<i>Unseen objects</i>"},
+		{"cell", "", "pick up carrot"},
+		{"cell", "", "tomato near potato"},
+	} {
+		l.Blocks = append(l.Blocks, Block{ID: i, Page: 1, Kind: c.kind, Align: c.align, Text: c.text})
+	}
+	p := userPrompt(l, []int{0, 1, 2, 3})
+	for _, want := range []string{
+		`<seg id="0">Table 5`,
+		`<seg id="1" kind="cell"><i>Unseen objects</i></seg>`,
+		`<seg id="2" kind="cell">pick up carrot</seg>`,
+		`<seg id="3" kind="cell">tomato near potato</seg>`,
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("prompt lacks %q:\n%s", want, p)
+		}
+	}
+	sys := systemPrompt(Settings{TargetLanguage: "zh-Hans"})
+	if !strings.Contains(sys, `kind="cell"`) || !strings.Contains(sys, "never merge it with its neighbours") {
+		t.Fatalf("system prompt does not explain cells:\n%s", sys)
+	}
+	dir := t.TempDir()
+	if err := SaveLayout(dir, l); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(dir + "/" + layoutFile)
+	if strings.Count(string(data), `"align"`) != 1 {
+		t.Fatalf("saved %s", data)
+	}
+	if got := LoadLayout(dir); got == nil || got.Blocks[1].Align != "center" || got.Blocks[1].Kind != "cell" || got.Blocks[2].Align != "" {
+		t.Fatalf("loaded %+v", got)
+	}
+}
