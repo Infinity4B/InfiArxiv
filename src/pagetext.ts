@@ -61,7 +61,7 @@ export async function pageText(page: PDFPageProxy): Promise<PageText> {
 export function monoName(name: string): boolean {
   const n = name.replace(/^[A-Z]{6}\+/, "");
   return (
-    /mono|courier|typewriter|consol|menlo|inconsolata|lucidaconsole|andale|lettergothic|cousine|sourcecode|firacode|jetbrains|cascadia|sfmono/i.test(n.replace(/[\s_-]/g, "")) ||
+    /mono(?!type)|courier|typewriter|consol|menlo|inconsolata|lucidaconsole|andale|lettergothic|cousine|sourcecode|firacode|jetbrains|cascadia|sfmono/i.test(n.replace(/[\s_-]/g, "")) ||
     /^(?:CMTT|CMSLTT|CMITT|CMTCSC|SFTT|SFIT|SFST|ECTT|ECIT|ECST|TCTT|LMTypewriter|LMMono|rtxtt|txtt|t1xtt|pcrr|ul9r|zi4|NimbusMon|BeraSansMono|TeXGyreCursor|Hack\b)/i.test(n)
   );
 }
@@ -313,7 +313,8 @@ export function paintOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
         // Upright only: no rotation or skew.
         const upright = sx > 0 && sy > 0 && Math.abs(m[1]!) <= 0.01 * sx && Math.abs(m[2]!) <= 0.01 * sy;
         const fills = filled.has(op);
-        const strokes = stroked.has(op) && g.lw > 0;
+        // A line width of 0 is the thinnest line the device draws: it shows.
+        const strokes = stroked.has(op);
         const b = bounds(data);
         if (b) {
           const box = boxOf(m, b[0], b[1], b[2], b[3]);

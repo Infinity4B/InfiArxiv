@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { OPS, rulesOf } from "./pagetext";
+import type { TextItem } from "./layout";
+import { hexOf, inkItems, monoName, OPS, paintOf, rulesOf, type Glyph } from "./pagetext";
 
 // The viewport of a US Letter page at scale 1: PDF space to top-left.
 const T = [1, 0, 0, -1, 0, 792];
@@ -86,5 +87,140 @@ describe("rulesOf", () => {
       [320, 350, 471.6, 472],
       [320, 420, 391.6, 392],
     ]);
+  });
+});
+
+/** showText of glyphs: their unicode, a TJ's spacing as numbers. */
+const show = (...parts: (string | number)[]): [number, unknown] => [OPS.showText, [parts.flatMap((p): unknown[] => (typeof p === "number" ? [p] : [...p].map((c) => ({ unicode: c }))))]];
+const inks = (o: ReturnType<typeof list>) => paintOf(o.fns, o.args, T).glyphs.map((g) => `${g.text}${g.color}${g.heavy ? "!" : ""}`).join(" ");
+
+describe("paintOf: the colours of glyphs", () => {
+  it("reads every colour space as #rrggbb", () => {
+    expect(hexOf(["#70AD47"])).toBe("#70ad47");
+    expect(hexOf([0.5])).toBe("#808080");
+    expect(hexOf([1, 0, 0])).toBe("#ff0000");
+    expect(hexOf(new Float32Array([0, 1, 1, 0]))).toBe("#ff0000");
+    expect(hexOf([0, 0, 0, 1])).toBe("#000000");
+    // A pattern's, or none.
+    expect(hexOf(["TilingPattern", {}])).toBe("");
+    expect(hexOf([])).toBe("");
+  });
+
+  it("gives each glyph the fill colour, through save and restore and forms", () => {
+    expect(inks(list(
+      show("a"),
+      [OPS.setFillRGBColor, ["#70ad47"]],
+      show("b", -120, "c"),
+      [OPS.save],
+      [OPS.setFillGray, [0.5]],
+      show("d"),
+      [OPS.setFillCMYKColor, [0, 1, 1, 0]],
+      show("e"),
+      [OPS.restore],
+      show("f"),
+      [OPS.paintFormXObjectBegin, [[1, 0, 0, 1, 0, 0], [0, 0, 100, 100]]],
+      [OPS.setFillColor, [0, 0, 1]],
+      [OPS.nextLineSetSpacingShowText, [0, 0, [{ unicode: "g" }]]],
+      [OPS.paintFormXObjectEnd],
+      show("h"),
+    ))).toBe("a#000000 b#70ad47 c#70ad47 d#808080 e#ff0000 f#70ad47 g#0000ff h#70ad47");
+  });
+
+  it("takes a stroked glyph's colour from the stroke, and marks filled and stroked ones heavy", () => {
+    expect(inks(list(
+      [OPS.setFillRGBColor, ["#111111"]],
+      [OPS.setStrokeRGBColor, ["#c00000"]],
+      [OPS.setTextRenderingMode, [1]],
+      show("a"),
+      [OPS.setTextRenderingMode, [2]],
+      show("b"),
+      [OPS.save],
+      [OPS.setTextRenderingMode, [3]],
+      show("c"),
+      [OPS.restore],
+      show("d"),
+      // Spaces are no glyphs of the text content's.
+      show(" "),
+    ))).toBe("a#c00000 b#111111! c d#111111!");
+  });
+
+  it("leaves out the glyphs of annotations", () => {
+    expect(inks(list([OPS.beginAnnotation, []], show("a"), [OPS.endAnnotation], show("b")))).toBe("b#000000");
+  });
+});
+
+describe("paintOf: frames", () => {
+  const frames = (o: ReturnType<typeof list>) => paintOf(o.fns, o.args, T).frames.map((f) => [f.x0, f.y0, f.x1, f.y1].map(Math.round).concat(+f.fill, +f.shows, +!!f.image));
+
+  it("finds boxes that show, white ones that only hide, lines down the page, and images", () => {
+    expect(frames(list(
+      [OPS.setFillRGBColor, ["#e7e6e6"]],
+      path(rect(100, 500, 100, 80)),
+      [OPS.setFillRGBColor, ["#ffffff"]],
+      path(rect(110, 510, 50, 50)),
+      // Stroked: it shows whatever its fill.
+      [OPS.setStrokeRGBColor, ["#000000"]],
+      [OPS.setLineWidth, [0]],
+      path(rect(300, 500, 40, 40), OPS.stroke),
+      // A line down the page, and one across it (a rule, no frame).
+      [OPS.setFillRGBColor, ["#000000"]],
+      path(rect(400, 400, 0.5, 100)),
+      path(rect(400, 300, 100, 0.5)),
+      // Too small: a plot's marker.
+      path(rect(50, 50, 4, 4)),
+      [OPS.save],
+      [OPS.transform, [50, 0, 0, 40, 200, 100]],
+      [OPS.paintImageXObject, ["img", 10, 10]],
+      [OPS.restore],
+    ))).toEqual([
+      [100, 212, 200, 292, 1, 1, 0],
+      [110, 232, 160, 282, 1, 0, 0],
+      [300, 252, 340, 292, 0, 1, 0],
+      [400, 292, 401, 392, 1, 1, 0],
+      [200, 652, 250, 692, 0, 1, 1],
+    ]);
+  });
+
+  it("keeps what the clip shows of a frame", () => {
+    expect(frames(list(
+      [OPS.paintFormXObjectBegin, [[1, 0, 0, 1, 0, 0], [0, 0, 150, 800]]],
+      [OPS.setFillRGBColor, ["#e6f3dc"]],
+      path(rect(100, 500, 100, 80)),
+      [OPS.paintFormXObjectEnd],
+    ))).toEqual([[100, 212, 150, 292, 1, 1, 0]]);
+  });
+});
+
+describe("inkItems", () => {
+  const item = (str: string): TextItem => ({ str, transform: [10, 0, 0, 10, 0, 0], width: 10 * str.length, fontName: "f" });
+  const g = (text: string, color: string, heavy = false): Glyph => ({ text, color, heavy });
+
+  it("gives items their glyphs' colours by their characters, once or for each", () => {
+    const items = [item("Prev tool output:"), item(" "), item("grasp(“red cube”)")];
+    inkItems(items, [
+      ..."Prevtooloutput".split("").map((c) => g(c, "#000000", true)), g(":", "#000000"),
+      ..."grasp(“".split("").map((c) => g(c, "#70ad47")), ..."redcube".split("").map((c) => g(c, "#c00000")), ..."”)".split("").map((c) => g(c, "#70ad47")),
+    ]);
+    expect(items[0]!.color).toBe("#000000");
+    expect(items[0]!.heavy).toEqual([...Array(16).fill(true), false]);
+    expect(items[1]!.color).toBeUndefined();
+    expect((items[2]!.color as string[]).join(",")).toBe(
+      [...Array(7).fill("#70ad47"), ...Array(8).fill("#c00000"), ...Array(2).fill("#70ad47")].join(","),
+    );
+    expect(items[2]!.heavy).toBe(false);
+  });
+
+  it("lines up a ligature written out, and finds its place again past a glyph the text left out", () => {
+    const items = [item("figure"), item("ab")];
+    inkItems(items, [g("ﬁ", "#ff0000"), g("g", "#ff0000"), g("u", "#ff0000"), g("r", "#ff0000"), g("e", "#ff0000"), g("•", "#000000"), g("a", "#0000ff"), g("b", "#0000ff")]);
+    expect(items.map((i) => i.color)).toEqual(["#ff0000", "#0000ff"]);
+  });
+});
+
+describe("monoName", () => {
+  it("knows the monospaced faces code is set in", () => {
+    for (const n of ["AAAAAF+Consolas", "Consolas-Bold", "Menlo-Regular", "SFMono-Regular", "Courier", "CourierNewPSMT", "SFTT1000", "CMTT10", "LMMono10-Regular", "LMMono12-Regular", "Inconsolata-zi4r", "txtt", "NimbusMonL-Regu", "DejaVuSansMono", "SourceCodePro-Regular", "FiraCode-Regular", "JetBrainsMono-Regular"])
+      expect(monoName(n), n).toBe(true);
+    for (const n of ["Avenir-Book", "NimbusRomNo9L-Regu", "CMR10", "CMSS10", "Helvetica", "SFRM1000", "OptimisticDisp-Bd", "Monotype-Corsiva-Hack"]) expect(monoName(n), n).toBe(false);
   });
 });

@@ -44,8 +44,9 @@ var styles = []struct {
 }
 
 // tagRE finds the tags of a block's text, which the reader writes: its
-// groups are the closing slash, the tag's name and a colour's value.
-var tagRE = regexp.MustCompile(`<(/?)(b|i|u|code|c)(?:=(#[0-9a-fA-F]{6}))?>`)
+// groups are the closing slash and the tag's name, or a colour's value;
+// </c> has none. A <c> without a colour is the text's own.
+var tagRE = regexp.MustCompile(`<(/?)(b|i|u|code)>|<c=(#[0-9a-fA-F]{6})>|</c>`)
 
 // looseTagRE finds what reads as a tag in a model's answer: <b>, </i>, <u>,
 // <code>, <c=#aabbcc>, in either case, with stray spaces or quotes, or as
@@ -84,11 +85,29 @@ func colorsOf(text string) []string {
 		return out
 	}
 	for _, m := range tagRE.FindAllStringSubmatch(text, -1) {
-		if m[2] == "c" && m[1] == "" && m[3] != "" && !slices.Contains(out, strings.ToLower(m[3])) {
+		if m[3] != "" && !slices.Contains(out, strings.ToLower(m[3])) {
 			out = append(out, strings.ToLower(m[3]))
 		}
 	}
 	return out
+}
+
+// tagOf reads the tag m matched in text (tagRE or looseTagRE): its style,
+// whether it closes a span, and a colour's value; ok is false for what is
+// no tag of ours (<c> without a colour, </c=…>, <b=…>).
+func tagOf(text string, m []int) (st style, closing bool, color string, ok bool) {
+	if m[4] < 0 { // tagRE's <c=#…> or </c>
+		if m[6] >= 0 {
+			return colored, false, strings.ToLower(text[m[6]:m[7]]), true
+		}
+		return colored, true, "", true
+	}
+	st, closing = tagStyle(text[m[4]:m[5]]), m[3] > m[2]
+	if m[6] >= 0 {
+		color = strings.ToLower(text[m[6]:m[7]])
+	}
+	ok = st == colored && (closing == (color == "")) || st != colored && color == ""
+	return st, closing, color, ok
 }
 
 // tagStyle is the style a tag's name stands for.
@@ -122,10 +141,10 @@ func codeRanges(text string, re *regexp.Regexp) [][2]int {
 	var out [][2]int
 	open := -1
 	for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
-		if tagStyle(text[m[4]:m[5]]) != code {
+		st, closing, _, ok := tagOf(text, m)
+		if !ok || st != code {
 			continue
 		}
-		closing := m[3] > m[2]
 		switch {
 		case !closing && open < 0:
 			open = m[0]
@@ -140,8 +159,9 @@ func codeRanges(text string, re *regexp.Regexp) [][2]int {
 // parseInline splits text into its plain runes and the well-formed spans
 // over them, finding tags with re; each style pairs its own tags. A tag
 // inside math, one that opens a span of its style already open or closes
-// none, a colour's without a colour, and a span left open are dropped; so
-// are empty spans, and white space at a span's edges is taken out of it.
+// none, and a span left open are dropped; so are empty spans, and white
+// space at a span's edges is taken out of it. What re takes for a tag but
+// is none (a colour's without a colour) is text.
 // Spans of a style that touch, or that only white space parts, are joined,
 // a colour's if they are of one colour. Math is found outside code.
 func parseInline(text string, re *regexp.Regexp) ([]rune, []span) {
@@ -172,19 +192,14 @@ func parseInline(text string, re *regexp.Regexp) ([]rune, []span) {
 	last := 0
 	add := func(s string) { plain = append(plain, []rune(s)...) }
 	for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+		st, closing, color, ok := tagOf(text, m)
+		if !ok {
+			continue // left in the text
+		}
 		add(text[last:m[0]])
 		last = m[1]
 		if inMath(m[0]) {
 			continue
-		}
-		closing := m[3] > m[2]
-		st := tagStyle(text[m[4]:m[5]])
-		color := ""
-		if m[6] >= 0 {
-			color = strings.ToLower(text[m[6]:m[7]])
-		}
-		if st == colored && !closing && color == "" || color != "" && (st != colored || closing) {
-			continue // <c> without a colour, </c=…>, <b=…>
 		}
 		o, isOpen := open[st]
 		switch {

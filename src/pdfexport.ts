@@ -340,8 +340,10 @@ class Face {
   readonly font: PDFFont;
   constructor(font: PDFFont) {
     this.font = font;
-    // The fontkit font behind pdf-lib's embedder, to ask for glyphs.
-    this.fk = (font as unknown as { embedder?: { font?: FontkitFont } }).embedder?.font ?? null;
+    // The fontkit font behind pdf-lib's embedder, to ask for glyphs; a
+    // standard font's embedder has an AFM font instead.
+    const kit = (font as unknown as { embedder?: { font?: FontkitFont } }).embedder?.font;
+    this.fk = typeof kit?.hasGlyphForCodePoint === "function" ? kit : null;
     if (!this.fk) this.chars = new Set(font.getCharacterSet());
     // Map characters to glyphs by the font's cmap alone. fontkit's shaping
     // applies the font's substitutions whatever features are asked for, and

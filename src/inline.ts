@@ -16,7 +16,7 @@ export interface InlineRun {
 
 /** Inline math, as the translation view renders it. */
 const MATH = /\$[^$\n]{1,400}?\$/g;
-const TAG = /<(\/?)(b|i|u|code|c)(?:=(#[0-9a-fA-F]{6}))?>/g;
+const TAG = /<(\/?)(b|i|u|code)>|<c=(#[0-9a-fA-F]{6})>|<\/c>/g;
 
 type Style = "b" | "i" | "u" | "code" | "c";
 type Tag = { style: Style; close: boolean; color?: string; ok?: boolean };
@@ -26,8 +26,8 @@ type Token = { text: string } | Tag;
  * italics or not, underlined or not, code or not and in a colour or not,
  * with the tags taken out. Each style pairs its own tags, so they may nest
  * one in another; only whole spans count, not one inside another of its
- * style. Any other tag, a colour's without a colour, and one inside $…$, is
- * dropped, so that it never shows. A run never splits $…$ math, which is
+ * style. A tag inside $…$ is dropped, so that it never shows; anything
+ * else, a <c> without a colour too, is text. A run never splits $…$ math, which is
  * found outside code. */
 export function inlineRuns(text: string): InlineRun[] {
   if (!text.includes("<")) return text ? [{ text, bold: false, italic: false, underline: false, code: false }] : [];
@@ -52,10 +52,9 @@ export function inlineRuns(text: string): InlineRun[] {
     if (inMath(m.index)) continue;
     words(text.slice(last, m.index));
     last = m.index + m[0].length;
-    const style = m[2] as Style;
-    const close = m[1] === "/";
+    const style = (m[2] ?? "c") as Style;
+    const close = m[1] === "/" || m[0] === "</c>";
     const color = m[3]?.toLowerCase();
-    if ((style === "c" && !close && !color) || (color && (style !== "c" || close))) continue;
     tokens.push({ style, close, ...(color ? { color } : {}) });
   }
   words(text.slice(last));

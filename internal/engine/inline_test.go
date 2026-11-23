@@ -2,7 +2,10 @@ package engine
 
 import (
 	"context"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -546,5 +549,78 @@ func TestRunPreservesLineListBreaks(t *testing.T) {
 	loaded := LoadLayout(dir)
 	if loaded == nil || loaded.Version != LayoutVersion-1 || loaded.Current() {
 		t.Fatalf("LoadLayout(old) = %+v", loaded)
+	}
+}
+
+func TestPromptTextWritesCodeAndColours(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"<b>Prev tool output</b>:\n<code><c=#7aa044>aligned above</c></code>", "<b>Prev tool output</b>:\n<code><c=#7aa044>aligned above</c></code>"},
+		{"<code><c=#70ad47>grasp(“</c><c=#c00000>red cube</c><c=#70ad47>”)</c></code>", "<code><c=#70ad47>grasp(“</c><c=#c00000>red cube</c><c=#70ad47>”)</c></code>"},
+		// A $ in code is no math, so the tags after it are kept.
+		{"<code>echo $HOME</code> and <i>x$</i>", "<code>echo $HOME</code> and <i>x$</i>"},
+		// A colour's tag without a colour is the text's own (the reader
+		// writes a </c> of the text's as ‹/c›).
+		{"a <c>b</c>", "a &lt;c&gt;b"},
+	} {
+		if got := promptText(c.in); got != c.want {
+			t.Errorf("promptText(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	if got := Plain("<b>Tool</b>: <code><c=#70ad47>grasp()</c></code>"); got != "Tool: grasp()" {
+		t.Errorf("Plain = %q", got)
+	}
+	if got := stylesOf("<code><c=#70ad47>x</c></code>"); got != code|colored {
+		t.Errorf("stylesOf = %v", got)
+	}
+	if got := colorsOf("<c=#70ad47>a</c><c=#C00000>b</c><c=#70ad47>c</c>"); !slices.Equal(got, []string{"#70ad47", "#c00000"}) {
+		t.Errorf("colorsOf = %v", got)
+	}
+}
+
+func TestCleanSegmentKeepsCodeAndTheSourcesColours(t *testing.T) {
+	keep := bold | code | colored
+	src := []string{"#7aa044"}
+	for _, c := range []struct{ in, want string }{
+		{"<b>上一工具输出</b>：\n<code><c=#7aa044>aligned above</c></code>", "<b>上一工具输出</b>：\n<code><c=#7aa044>aligned above</c></code>"},
+		// Loosely written: <tt>, quotes and spaces, upper case.
+		{`<tt><c = "#7AA044">aligned</c></tt>`, "<code><c=#7aa044>aligned</c></code>"},
+		// A colour the source has not is dropped, its text kept.
+		{"<c=#ff0000>红</c>色", "红色"},
+		// Code written as math is code again.
+		{"状态：<code>$[x,y,z]$</code>", "状态：<code>[x,y,z]</code>"},
+		{"状态：$<code>[x,y,z]</code>$", "状态：<code>[x,y,z]</code>"},
+	} {
+		if got := cleanSegment(c.in, keep, true, src...); got != c.want {
+			t.Errorf("cleanSegment(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	// Without code in the source, a translation's <code> goes.
+	if got := cleanSegment("<code>x</code> 与 $y$", bold, false); got != "x 与 $y$" {
+		t.Errorf("cleanSegment = %q", got)
+	}
+}
+
+func TestSplitTranslationCutsColourSpans(t *testing.T) {
+	got := splitTranslation("<c=#c00000>甲乙丙丁戊己庚辛</c>", []int{4, 4})
+	if len(got) != 2 || got[0] != "<c=#c00000>甲乙丙丁</c>" || got[1] != "<c=#c00000>戊己庚辛</c>" {
+		t.Fatalf("splitTranslation = %q", got)
+	}
+}
+
+func TestLayoutVersionMatchesTheReaders(t *testing.T) {
+	src, err := os.ReadFile("../../src/layout.ts")
+	if err != nil {
+		t.Skip(err)
+	}
+	m := regexp.MustCompile(`export const LAYOUT_VERSION = (\d+);`).FindSubmatch(src)
+	if m == nil || string(m[1]) != strconv.Itoa(LayoutVersion) {
+		t.Fatalf("src/layout.ts has LAYOUT_VERSION %s, the engine %d", m[1], LayoutVersion)
+	}
+}
+
+func TestSystemPromptKeepsCode(t *testing.T) {
+	p := systemPrompt(Settings{TargetLanguage: "zh-Hans"})
+	if !strings.Contains(p, "<code>…</code>") || !strings.Contains(p, "<c=#rrggbb>…</c>") || !strings.Contains(p, "never write it as $…$ math") {
+		t.Fatalf("system prompt says nothing of code or colours:\n%s", p)
 	}
 }

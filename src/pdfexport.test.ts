@@ -3,7 +3,7 @@ import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString }
 import { describe, expect, it } from "vitest";
 import { markLinks, matchLinks, toRect, type PageLink } from "./links";
 import { atomsOf, breakLines, exportPDF, inFaces, latex, lineOffsets, lineSpacing, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
-import { rulesOf } from "./pagetext";
+import { paintOf, rulesOf } from "./pagetext";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
 // everything else 0.5.
@@ -630,5 +630,44 @@ describe("glyphs the font lacks", () => {
   it("uses stand-ins where no face has the glyph, and drops what has none", () => {
     expect(inFaces("S ⊂ ℝ, ∅ ☃", songti).map((s) => s.text).join("")).toBe("S < R, Ø ");
     expect(inFaces("∅", songti, symbols)).toEqual([{ text: "Ø", face: songti }]);
+  });
+});
+
+describe("code and colours", () => {
+  // Courier has Latin glyphs alone; Chinese falls back to the text's face.
+  const mono = { ...font("mono"), has: (ch: string) => ch.charCodeAt(0) < 0x2000 };
+  const monoBold = { ...font("monoBold"), has: mono.has };
+
+  it("sets code in the monospaced face, the text's where it has no glyph, with no math in it", () => {
+    const atoms = atomsOf(runsOf("说 <code>$x$ 甲</code> <b><code>y</code></b>"), regular, bold, undefined, { regular: mono, bold: monoBold });
+    expect(atoms.map((a) => `${a.text}:${(a.face as { name: string }).name}`)).toEqual(["说:regular", " :regular", "$x$:mono", " :mono", "甲:regular", " :regular", "y:monoBold"]);
+    // Without a monospaced face, code is set in the text's.
+    expect(atomsOf(runsOf("<code>x</code>"), regular, bold).map((a) => (a.face as { name: string }).name)).toEqual(["regular"]);
+  });
+
+  it("carries colours to the atoms", () => {
+    expect(runsOf("<c=#c00000>红</c>色").map((r) => [r.text, r.color])).toEqual([["红", "#c00000"], ["色", undefined]]);
+    expect(atomsOf(runsOf("<c=#c00000>红</c>色"), regular, bold).map((a) => a.color)).toEqual(["#c00000", undefined]);
+  });
+
+  it("exports code in Courier and colours as the original's", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([300, 300]);
+    const out = await exportPDF({
+      original: await doc.save(),
+      pages: [{ transform: [1, 0, 0, -1, 0, 300], width: 300, height: 300 }],
+      blocks: [{ id: 0, page: 1, x: 20, y: 30, w: 260, h: 40, size: 10, lines: 2, kind: "text", text: "Tool: <code>grasp()</code>" }],
+      items: new Map([[0, "Tool: <code><c=#70ad47>grasp(</c><c=#c00000>cube</c><c=#70ad47>)</c></code> ok"]]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: false,
+    });
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const page = await (await pdfjs.getDocument({ data: out.translated, verbosity: 0, fontExtraProperties: true }).promise).getPage(1);
+    const ops = await page.getOperatorList();
+    const glyphs = paintOf(ops.fnArray, ops.argsArray, [1, 0, 0, -1, 0, 300]).glyphs;
+    expect(glyphs.map((g) => g.text + g.color).join(" ")).toBe("T#141414 o#141414 o#141414 l#141414 :#141414 g#70ad47 r#70ad47 a#70ad47 s#70ad47 p#70ad47 (#70ad47 c#c00000 u#c00000 b#c00000 e#c00000 )#70ad47 o#141414 k#141414");
+    const fonts = ops.fnArray.flatMap((fn, i) => (fn === pdfjs.OPS.setFont ? [(page.commonObjs.get(ops.argsArray[i][0]) as { name: string }).name] : []));
+    expect(fonts.some((n) => /Courier/.test(n))).toBe(true);
   });
 });
