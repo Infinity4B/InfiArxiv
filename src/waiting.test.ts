@@ -13,6 +13,7 @@ describe("waitable", () => {
   it("counts letters without the style tags", () => {
     expect(waitable({ kind: "text", text: "<b>x</b>" }, false)).toBe(false);
     expect(waitable({ kind: "text", text: "<i>xy</i>" }, false)).toBe(true);
+    expect(waitable({ kind: "text", text: "<code><c=#70ad47>1</c></code>" }, false)).toBe(false);
     expect(waitable({ kind: "text", text: "注意" }, false)).toBe(true);
   });
   it("leaves references out unless they are translated", () => {

@@ -897,17 +897,20 @@ export function edgesOf(p: PageText): Edges {
   if (!fs.length) return NO_EDGES;
   const big = PAGE_FRAME * p.width * p.height;
   const out: Edges = { h: [], v: [], boxes: [] };
+  // The fills, by their place in paint order: those painted over a frame
+  // may hide its edges.
+  const fills = fs.flatMap((g, j) => (g.fill && !g.image ? [j] : []));
   fs.forEach((f, i) => {
     const w = f.x1 - f.x0;
     const h = f.y1 - f.y0;
     if (!f.shows || w * h >= big) return;
-    // The fills painted over it, which may hide its edges.
-    const over = fs.slice(i + 1).filter((g) => g.fill && !g.image);
     const add = (list: Edge[], at: number, from: number, to: number, across: boolean) => {
       let parts: [number, number][] = [[from, to]];
-      for (const g of over) {
+      for (const j of fills) {
+        if (j <= i) continue;
+        const g = fs[j]!;
         const [lo, hi, a, b] = across ? [g.y0, g.y1, g.x0, g.x1] : [g.x0, g.x1, g.y0, g.y1];
-        if (!(lo < at - 0.5 && hi > at + 0.5)) continue;
+        if (!(lo < at - 0.5 && hi > at + 0.5) || a >= to || b <= from) continue;
         parts = parts.flatMap(([x, y]): [number, number][] => (b <= x || a >= y ? [[x, y]] : ([[x, Math.min(y, a)], [Math.max(x, b), y]] as [number, number][]).filter(([u, v]) => v - u > 0)));
         if (!parts.length) return;
       }

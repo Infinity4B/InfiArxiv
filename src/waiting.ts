@@ -9,7 +9,7 @@ import type { Block, Task, Translation } from "./mygo";
  * only text with two letters or more, its style tags aside. */
 export function waitable(b: Pick<Block, "kind" | "text">, references: boolean): boolean {
   if (b.kind === "reference" && !references) return false;
-  const letters = b.text.replace(/<\/?[biu]>/g, "").match(/\p{L}/gu);
+  const letters = b.text.replace(/<\/?(?:[biu]|code)>|<c=#[0-9a-fA-F]{6}>|<\/c>/g, "").match(/\p{L}/gu);
   return (letters?.length ?? 0) >= 2;
 }
 
