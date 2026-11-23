@@ -1,7 +1,8 @@
+import fontkit from "@pdf-lib/fontkit";
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { markLinks, matchLinks, toRect, type PageLink } from "./links";
-import { atomsOf, breakLines, exportPDF, inFaces, latex, lineSpacing, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
+import { atomsOf, breakLines, exportPDF, inFaces, latex, lineOffsets, lineSpacing, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
 import { rulesOf } from "./pagetext";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
@@ -200,6 +201,60 @@ describe("breakLines", () => {
     const word = set("一二三四五六七八九十一二三四五 Supercalifragilistic 一二三四五六七八九十一二三", 10.4);
     expect(word.map((l) => l.atoms.map((a) => a.text).join(""))).toEqual(["一二三四五六七八九十", "一二三四五", "Supercalifragilistic", "一二三四五六七八九十", "一二三"]);
     expect(lineSpacing(word, 10.4, 1, false).map((s) => s > 0)).toEqual([true, false, true, true, false]);
+  });
+
+  it("sets a table's cell centred or flush right in its box, as the original cell is", () => {
+    const lines = breakLines(atomsOf(runsOf("一二三四五六七八九十一二"), regular, bold), 10.4);
+    expect(lines.map((l) => l.w)).toEqual([10, 2]);
+    expect(lineOffsets(lines, 10.4)).toEqual([0, 0]);
+    expect(lineOffsets(lines, 10.4, "center").map((x) => +x.toFixed(2))).toEqual([0.2, 4.2]);
+    expect(lineOffsets(lines, 10.4, "right").map((x) => +x.toFixed(2))).toEqual([0.4, 8.4]);
+    // Links and underlines go with the line where it is set.
+    const box = { id: 0, x: 0, y: 0, w: 6, h: 2, size: 1, lines: 1, kind: "cell" };
+    const set = setBlock(atomsOf(runsOf("完<u>整</u>"), regular, bold), box, { x: 0, y: 0, w: 6, h: 2 });
+    const dx = lineOffsets(set.lines, 5, "center");
+    expect(dx).toEqual([1.5]);
+    expect(underlineRects(set, 0.5, 0.5, () => 0, (n) => dx[n]!).map((r) => r.x)).toEqual([3]);
+  });
+});
+
+describe("table cells", () => {
+  it("cuts off a cell too long for its box at its box, and takes no number below it off the page", async () => {
+    // A narrow cell, "Pos", with a number below it in its column that is in
+    // no block, and the next row's cell beside the number.
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const sans = await doc.embedFont(liberation, { subset: true });
+    const p = doc.addPage([300, 300]);
+    p.drawText("Pos", { x: 100, y: 300 - 31, size: 8, font: sans });
+    p.drawText("0.60", { x: 100, y: 300 - 42, size: 8, font: sans });
+    const T = [1, 0, 0, -1, 0, 300];
+    const cell = { id: 0, page: 1, x: 99, y: 24, w: 19, h: 8, size: 8, lines: 1, kind: "cell", text: "Pos" };
+    const next = { id: 1, page: 1, x: 40, y: 35, w: 50, h: 8, size: 8, lines: 1, kind: "cell", text: "libero-goal" };
+    const original = await doc.save();
+    const exp = (tr: string) =>
+      exportPDF({
+        original: original.slice(), pages: [{ transform: T, width: 300, height: 300, links: [] }], blocks: [cell, next],
+        items: new Map([[0, tr]]), regular: liberation, bold: liberation, bilingual: false,
+      });
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const read = async (bytes: Uint8Array) => {
+      const page = await (await pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise).getPage(1);
+      const ops = await page.getOperatorList();
+      const words = (await page.getTextContent()).items.map((it) => ("str" in it ? it.str : "")).filter((s) => s.trim());
+      return { clips: ops.fnArray.filter((op) => op === pdfjs.OPS.clip).length, words };
+    };
+    // A short translation fits, and is not cut off. (The stand-in font
+    // has no Chinese.)
+    const short = await read((await exp("Ort")).translated);
+    expect(short.clips).toBe(0);
+    expect(short.words).toEqual(["0.60", "Ort"]);
+    // One far too long for the box even at half size is cut off at it, and
+    // the number below it stays.
+    const long = await read((await exp("Ort Ort Ort Ort Ort Ort Ort Ort Ort Ort")).translated);
+    expect(long.clips).toBe(1);
+    expect(long.words).toContain("0.60");
+    expect(long.words).not.toContain("Pos");
   });
 });
 

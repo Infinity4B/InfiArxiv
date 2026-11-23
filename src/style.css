@@ -851,6 +851,14 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 /* Chinese fonts have no italics: WebKit slants the glyphs, as the exported
    PDF does (see drawBlock in pdfexport.ts). */
 :is(.tr-block, .tr-pop) em { font-style: italic; font-synthesis: style weight; }
+/* An inline element's box is as tall as its font's ascent and descent,
+   about 1.29em in Songti, and stands out of a line set tighter (1.15em,
+   TIGHT in room.ts): WebKit counts that in scrollHeight, so the fit
+   (measure in overlay.ts) took a one-line block with a word in italics,
+   such as the name of a group of a table's rows (#146), as too tall at
+   every size. Trimmed to the text's own height, it takes no more room than
+   plain text; these elements draw no box, so nothing shows of it. */
+.tr-block :is(em, strong, u) { text-box: trim-both cap alphabetic; }
 /* Underlined text of the original, a thin rule set as far below the
    baseline as LaTeX's (\underline, ulem): about 0.2em, 0.05em thick, as the
    exported PDF draws it (see drawBlock in pdfexport.ts). It is a
@@ -862,6 +870,13 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 }
 :is(.tr-block, .tr-pop) u .tr-link:hover { text-decoration: none; }
 .tr-block.caption { text-align: left; }
+/* A table's cell (#146): a short phrase in the cell's own box, flush left,
+   or centred or flush right as the original cell is set (Block.align, as
+   drawBlock in pdfexport.ts sets it). It shrinks to fit, never runs into
+   the next column. */
+.tr-block.cell { text-align: left; }
+.tr-block.cell.center { text-align: center; }
+.tr-block.cell.right { text-align: right; }
 /* Each translation lays out and paints apart from the rest: setting one
    to a size while fitting it (fitPending in overlay.ts) lays out that one
    alone. Paint containment clips as overflow: hidden does. */

@@ -17,10 +17,13 @@ import {
   type PDFFont,
   type PDFObject,
   type PDFPage,
+  clip,
   concatTransformationMatrix,
   degrees,
+  endPath,
   popGraphicsState,
   pushGraphicsState,
+  rectangle,
   rgb,
   setCharacterSpacing,
 } from "pdf-lib";
@@ -925,12 +928,15 @@ export function setBlock<F extends Metrics>(atoms: Atom<F>[], b: Box, room: Room
 /** linkRects finds where the links of set lines are: a rect for each
  * stretch of a link on a line, from the top of the line to its bottom, in
  * top-left page units. x0 is where the lines start, tc the spacing added
- * after each character of a line (see drawBlock). */
-export function linkRects<F extends Metrics>(set: SetBlock<F>, x0: number, y0: number, tc: (line: number) => number): { link: number; rect: Rect }[] {
+ * after each character of a line (see drawBlock), and dx how far a line
+ * is set in from x0 (lineOffsets). */
+export function linkRects<F extends Metrics>(
+  set: SetBlock<F>, x0: number, y0: number, tc: (line: number) => number, dx: (line: number) => number = () => 0,
+): { link: number; rect: Rect }[] {
   const out: { link: number; rect: Rect }[] = [];
   set.lines.forEach((line, n) => {
     const c = tc(n);
-    let x = x0;
+    let x = x0 + dx(n);
     let prev: number | undefined;
     for (const a of line.atoms) {
       const len = [...a.text].length;
@@ -949,14 +955,16 @@ export function linkRects<F extends Metrics>(set: SetBlock<F>, x0: number, y0: n
  * for each stretch of underlined atoms on a line, from the start of its
  * first glyph to the end of its last, under the baseline (UNDER_OFFSET,
  * UNDER_WIDTH), in top-left page units. A space at a stretch's edge is
- * left out. x0, y0 and tc are as linkRects takes them. */
-export function underlineRects<F extends Metrics>(set: SetBlock<F>, x0: number, y0: number, tc: (line: number) => number): Rect[] {
+ * left out. x0, y0, tc and dx are as linkRects takes them. */
+export function underlineRects<F extends Metrics>(
+  set: SetBlock<F>, x0: number, y0: number, tc: (line: number) => number, dx: (line: number) => number = () => 0,
+): Rect[] {
   const out: Rect[] = [];
   const { size, lineH } = set;
   set.lines.forEach((line, n) => {
     const c = tc(n);
     const y = y0 + n * lineH + baseline(lineH, size) + (UNDER_OFFSET - UNDER_WIDTH / 2) * size;
-    let x = x0;
+    let x = x0 + dx(n);
     let cur: Rect | undefined;
     for (const a of line.atoms) {
       const len = [...a.text].length;
@@ -983,19 +991,29 @@ interface Laid {
 /** layBlock sets a block's translation in face, its bold spans in bold, in
  * its room, and tells what of the page it takes: no more of its room than
  * it needs, which may hold what is not a block, and what overflowing text
- * takes below that. */
+ * takes below that. A table's cell never takes more than its room, even
+ * overflowing: below it is the next row (drawBlock cuts it off there). */
 function layBlock(b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face): Laid {
   const set = setBlock(atomsOf(runsOf(text), face, bold, symbols), b, room);
   const { lines, h, over } = set;
-  const boxH = Math.max(b.h, over ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
+  const boxH = Math.max(b.h, over && b.kind !== "cell" ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
   const boxW = Math.max(b.w, Math.min(room.w, Math.max(0, ...lines.map((l) => l.w)) + 2 * PAD));
   return { set, cover: { x: b.x, y: b.y, w: boxW, h: boxH }, room };
+}
+
+/** lineOffsets is how far drawBlock sets each line in from the left of its
+ * room, max wide: none flush left, and for a table's cell set centred or
+ * flush right in its box (Block.align), as the reader does (.tr-block.cell),
+ * half or all of what the line leaves. */
+export function lineOffsets<F extends Metrics>(lines: readonly Line<F>[], max: number, align?: string): number[] {
+  const k = align === "center" ? 0.5 : align === "right" ? 1 : 0;
+  return lines.map((line) => k * Math.max(0, max - line.w));
 }
 
 /** lineSpacing is the spacing drawBlock adds after each character of each
  * line, to justify it: none on the last line, nor on a loose one, which
  * the reader sets flush left too (loose), nor in a block set flush left
- * (flush: headings, captions and line lists). */
+ * (flush: headings, captions, line lists and table cells). */
 export function lineSpacing<F extends Metrics>(lines: readonly Line<F>[], max: number, size: number, flush: boolean): number[] {
   return lines.map((line, n) => {
     const chars = line.atoms.reduce((k, a) => k + [...a.text].length, 0);
@@ -1007,18 +1025,24 @@ export function lineSpacing<F extends Metrics>(lines: readonly Line<F>[], max: n
 /** drawBlock draws a block's translation as layBlock set it, its italic
  * spans slanted, its underlined ones underlined, and the words of links
  * the original draws no box around in blue (linkInk), and tells where the
- * links marked in it are. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid, links: readonly PageLink[]): { links: { link: number; rect: Rect }[] } {
-  // Flush left, as in the reader (.tr-block.heading, .caption, .lines).
-  const flush = b.kind === "heading" || b.kind === "caption" || isLineList(b.text);
+ * links marked in it are. A table's cell too long for its box even at the
+ * smallest size is cut off at its box, as the reader cuts it (.overflow),
+ * not to run over the row below it. */
+function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room, cover }: Laid, links: readonly PageLink[]): { links: { link: number; rect: Rect }[] } {
+  const clipped = b.kind === "cell" && set.over;
+  if (clipped) page.pushOperators(pushGraphicsState(), rectangle(cover.x, pageH - cover.y - cover.h, cover.w, cover.h), clip(), endPath());
+  // Flush left, as in the reader (.tr-block.heading, .caption, .lines,
+  // .cell), or a cell centred or flush right.
+  const flush = b.kind === "heading" || b.kind === "caption" || b.kind === "cell" || isLineList(b.text);
   const maxW = Math.max(1, room.w - 2 * PAD);
   const { size, lines, lineH } = set;
   // Justify full lines of prose by spacing their characters.
   const spacing = lineSpacing(lines, maxW, size, flush);
+  const offsets = lineOffsets(lines, maxW, b.kind === "cell" ? b.align : undefined);
   lines.forEach((line, n) => {
     const tc = spacing[n]!;
     const base = pageH - (b.y + PAD + n * lineH + baseline(lineH, size));
-    let x = b.x + PAD;
+    let x = b.x + PAD + offsets[n]!;
     page.pushOperators(setCharacterSpacing(tc));
     // Atoms of one script, face, slant and colour go out as one string.
     const colorOf = (a: Atom) => (a.link !== undefined && !links[a.link]?.box ? linkInk : ink);
@@ -1041,10 +1065,11 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid, 
       x += w + tc * [...s].length;
     }
   });
-  for (const u of underlineRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!)) {
+  for (const u of underlineRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!, (n) => offsets[n]!)) {
     page.drawRectangle({ x: u.x, y: pageH - u.y - u.h, width: u.w, height: u.h, color: ink });
   }
-  return { links: linkRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!) };
+  if (clipped) page.pushOperators(popGraphicsState());
+  return { links: linkRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!, (n) => offsets[n]!) };
 }
 
 /** toBase64 encodes bytes for the Go bridge, which takes []byte as base64. */
