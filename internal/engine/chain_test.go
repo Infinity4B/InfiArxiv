@@ -313,3 +313,43 @@ func TestTableCellsAreSeparateSegments(t *testing.T) {
 		t.Fatalf("loaded %+v", got)
 	}
 }
+
+// A run translates a table's cells (#146) one segment each, beside the
+// prose, and each cell gets back its own translation.
+func TestRunTranslatesTableCellsApart(t *testing.T) {
+	var requests atomic.Int32
+	var bodies []string
+	var mu sync.Mutex
+	srv := mockModel(t, nil, &requests, &bodies, &mu)
+	defer srv.Close()
+	l := &Layout{Version: LayoutVersion, Pages: []Page{{W: 612, H: 792}}}
+	for i, c := range []struct{ kind, text string }{
+		{"text", "We evaluate the harness on seven tasks, as the table below shows."},
+		{"cell", "<i>Unseen objects</i>"},
+		{"cell", "pick up carrot"},
+		{"cell", "tomato near potato"},
+		{"cell", "lemon in bin"},
+		{"text", "The results show that the harness carries over to new objects."},
+	} {
+		l.Blocks = append(l.Blocks, Block{ID: i, Page: 1, Kind: c.kind, Text: c.text})
+	}
+	res := &Result{Items: map[int]string{}}
+	tr := &Translator{
+		Endpoint: llm.Endpoint{Format: llm.FormatOpenAI, BaseURL: srv.URL},
+		Settings: Settings{Model: "m", TargetLanguage: "zh-Hans", BatchChars: 6000, Concurrency: 1},
+	}
+	if err := tr.Run(context.Background(), l, res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 6 || len(res.Failed) != 0 || requests.Load() != 1 {
+		t.Fatalf("translated %d, failed %d, in %d requests", len(res.Items), len(res.Failed), requests.Load())
+	}
+	for i, b := range l.Blocks {
+		if res.Items[i] != "译"+b.Text {
+			t.Fatalf("item %d = %q", i, res.Items[i])
+		}
+	}
+	if n := strings.Count(bodies[0], `kind="cell"`); n != 4 {
+		t.Fatalf("%d segments marked as cells:\n%s", n, bodies[0])
+	}
+}
