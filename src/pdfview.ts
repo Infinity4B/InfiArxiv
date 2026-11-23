@@ -155,7 +155,7 @@ export class PdfView {
   });
   /** ⌥ peek-original state: renders and displays unstripped canvases on demand. */
   private peeking = false;
-  private peekCanvases = new Map<number, { canvas: HTMLCanvasElement; detail?: HTMLCanvasElement; w: number; h: number; scale: number }>();
+  private peekCanvases = new Map<number, PeekEntry>();
   private peekTasks = new Map<number, { cancel(): void }[]>();
 
   constructor() {
@@ -205,6 +205,8 @@ export class PdfView {
       this.viewer.currentScaleValue = "page-width";
       this.settlePages();
     });
+    // Pages scrolled into view while ⌥ is held show the original too.
+    this.eventBus.on("updateviewarea", () => this.peekVisible());
     this.eventBus.on("pagechanging", (e: { pageNumber: number }) => {
       this.onPage?.(e.pageNumber, this.viewer.pagesCount);
     });
@@ -377,6 +379,11 @@ export class PdfView {
         enableXfa: false,
         // Fonts keep their real names, which tell bold text apart (see pageText).
         fontExtraProperties: true,
+        // Pages are drawn on this thread, where the translated paragraphs'
+        // glyphs can be left out (stripcanvas.ts); a renderer worker would
+        // only leave the sampled covers. pdf.js uses one only when given its
+        // script, which this app does not, so this just keeps it that way.
+        disableWorkerRendering: true,
       });
     } catch (err) {
       if (stale()) return null;
@@ -784,7 +791,12 @@ export class PdfView {
     if (!on) {
       for (const tasks of this.peekTasks.values()) for (const t of tasks) t.cancel();
       this.peekTasks.clear();
-      for (const entry of this.peekCanvases.values()) {
+      for (const [page, entry] of this.peekCanvases) {
+        // A draw cut short is of no use for the next press.
+        if (!entry.ready) {
+          this.clearPeek(page);
+          continue;
+        }
         entry.canvas.hidden = true;
         if (entry.detail) {
           entry.detail.remove();
@@ -799,9 +811,19 @@ export class PdfView {
       }
       return;
     }
-    if (!this.doc || !this.stripper) return;
+    this.peekVisible();
+  }
+
+  /** peekVisible shows the unstripped original on the visible pages drawn
+   * stripped that do not show it yet: on ⌥, and as pages scroll into view or
+   * are drawn again while ⌥ is held. */
+  private peekVisible() {
+    if (!this.peeking || !this.doc || !this.stripper) return;
     for (const p of this.visiblePages()) {
-      if ((this.renderedKey.get(p) ?? "") !== "") this.showPeekForPage(p);
+      if ((this.renderedKey.get(p) ?? "") === "" || this.peekTasks.has(p)) continue;
+      const entry = this.peekCanvases.get(p);
+      if (entry && !entry.canvas.hidden) continue;
+      this.showPeekForPage(p);
     }
   }
 
@@ -845,6 +867,8 @@ export class PdfView {
         self.renderedKey.set(page, key);
         self.onPageStripped?.(page, getStripped());
         onFinish(rt);
+        // Drawn again while ⌥ is held: the original shows on it too.
+        if (key) self.peekVisible();
       };
       const wrappedCancel = () => {
         if (self.inFlightKey.get(page) === key) self.inFlightKey.delete(page);
@@ -945,6 +969,7 @@ export class PdfView {
           pv.canvas = newCanvas;
           this.renderedKey.set(page, wantKey);
           if (wantKey === "") this.clearPeek(page);
+          else this.peekVisible();
           this.onPageStripped?.(page, getStripped());
           this.onPageRendered?.(page, pv.div, true);
           if (pv.detailView?.canvas) {
@@ -996,9 +1021,27 @@ export class PdfView {
     const nightLayer = wrapper.querySelector(":scope > .night-images");
     const insert = (c: HTMLCanvasElement) => (nightLayer ? wrapper.insertBefore(c, nightLayer) : wrapper.appendChild(c));
     const tasks: { cancel(): void }[] = [];
+    // Until the original is drawn, the page keeps its translations showing
+    // (.peek-wait): the stripped canvas alone would show blank paragraphs.
+    let waiting = 0;
+    const settle = () => {
+      if (--waiting === 0) pv.div.classList.remove("peek-wait");
+    };
+    const track = (task: { promise: Promise<unknown>; cancel(): void }, done: () => void) => {
+      tasks.push(task);
+      waiting++;
+      pv.div.classList.add("peek-wait");
+      void task.promise.then(
+        () => {
+          if (this.peeking && pv.viewport === viewport) done();
+          settle();
+        },
+        settle,
+      );
+    };
 
     let cached = this.peekCanvases.get(page);
-    if (cached && cached.w === w && cached.h === h && cached.scale === scale && cached.canvas.parentElement === wrapper) {
+    if (cached?.ready && cached.w === w && cached.h === h && cached.scale === scale && cached.canvas.parentElement === wrapper) {
       cached.canvas.hidden = false;
     } else {
       this.clearPeek(page);
@@ -1009,23 +1052,22 @@ export class PdfView {
       peek.height = h;
       if (pv.canvas.style.transform) peek.style.transform = pv.canvas.style.transform;
       insert(peek);
-      cached = { canvas: peek, w, h, scale };
-      this.peekCanvases.set(page, cached);
+      const entry: PeekEntry = { canvas: peek, w, h, scale, ready: false };
+      cached = entry;
+      this.peekCanvases.set(page, entry);
       const os = pv.outputScale;
       const transform = os?.scaled ? [os.sx, 0, 0, os.sy, 0, 0] : null;
       const task = pv.pdfPage.render(pv._getRenderingContext(peek, transform, false, false) as Parameters<pdfjs.PDFPageProxy["render"]>[0]);
-      tasks.push(task);
-      void task.promise.then(
-        () => {
-          if (this.peeking && peek.isConnected && pv.viewport === viewport) peek.hidden = false;
-        },
-        () => {},
-      );
+      track(task, () => {
+        if (!peek.isConnected) return;
+        entry.ready = true;
+        peek.hidden = false;
+      });
     }
 
     // At high zoom, also render an unstripped detail canvas over the visible crop.
     const d = pv.detailView?.canvas;
-    if (d && d.isConnected && d.width && d.height) {
+    if (d && d.isConnected && d.width && d.height && !cached.detail) {
       const lf = parseFloat(d.style.left) / 100;
       const tf = parseFloat(d.style.top) / 100;
       const wf = parseFloat(d.style.width) / 100;
@@ -1043,13 +1085,9 @@ export class PdfView {
         const sy = d.height / (hf * viewport.height);
         const transform = [sx, 0, 0, sy, -lf * viewport.width * sx, -tf * viewport.height * sy];
         const dTask = pv.pdfPage.render(pv._getRenderingContext(pd, transform, false, false) as Parameters<pdfjs.PDFPageProxy["render"]>[0]);
-        tasks.push(dTask);
-        void dTask.promise.then(
-          () => {
-            if (this.peeking && pd.isConnected && pv.viewport === viewport) pd.hidden = false;
-          },
-          () => {},
-        );
+        track(dTask, () => {
+          if (pd.isConnected) pd.hidden = false;
+        });
       }
     }
     if (tasks.length) this.peekTasks.set(page, tasks);
@@ -1172,6 +1210,18 @@ export class PdfView {
 /** Maximum number of recently peeked pages whose unstripped canvas is kept
  * hidden for instant repeat ⌥ presses. */
 const PEEK_CACHE_MAX = 2;
+
+/** A page's unstripped canvas for ⌥ peek-original, and the size it was drawn
+ * at; ready once pdf.js finished drawing it, so a draw cut short by letting
+ * go of ⌥ is never shown on the next press. */
+interface PeekEntry {
+  canvas: HTMLCanvasElement;
+  detail?: HTMLCanvasElement;
+  w: number;
+  h: number;
+  scale: number;
+  ready: boolean;
+}
 const EMPTY_SET: Set<number> = new Set();
 
 /** Internal shape of pdf.js's PDFPageDetailView used for glyph stripping. */

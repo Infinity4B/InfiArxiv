@@ -1003,6 +1003,10 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 }
 .tr-link.boxed.underline { --top: none; --side: none; }
 body.peek-original .tr-layer { visibility: hidden; }
+/* A page drawn with its translated paragraphs' glyphs stripped (#138) keeps
+   its translations until the original is drawn for the peek, so it never
+   shows blank paragraphs in between. */
+body.peek-original .page.peek-wait .tr-layer { visibility: visible; }
 /* Original link borders covered by stripped transparent translations stay
    hidden until ⌥ peek-original restores the original page. */
 .annotationLayer .linkAnnotation.tr-hidden-link { visibility: hidden; pointer-events: none; }
