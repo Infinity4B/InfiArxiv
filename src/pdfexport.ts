@@ -17,10 +17,13 @@ import {
   type PDFFont,
   type PDFObject,
   type PDFPage,
+  clip,
   concatTransformationMatrix,
   degrees,
+  endPath,
   popGraphicsState,
   pushGraphicsState,
+  rectangle,
   rgb,
   setCharacterSpacing,
 } from "pdf-lib";
@@ -988,11 +991,12 @@ interface Laid {
 /** layBlock sets a block's translation in face, its bold spans in bold, in
  * its room, and tells what of the page it takes: no more of its room than
  * it needs, which may hold what is not a block, and what overflowing text
- * takes below that. */
+ * takes below that. A table's cell never takes more than its room, even
+ * overflowing: below it is the next row (drawBlock cuts it off there). */
 function layBlock(b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face): Laid {
   const set = setBlock(atomsOf(runsOf(text), face, bold, symbols), b, room);
   const { lines, h, over } = set;
-  const boxH = Math.max(b.h, over ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
+  const boxH = Math.max(b.h, over && b.kind !== "cell" ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
   const boxW = Math.max(b.w, Math.min(room.w, Math.max(0, ...lines.map((l) => l.w)) + 2 * PAD));
   return { set, cover: { x: b.x, y: b.y, w: boxW, h: boxH }, room };
 }
@@ -1021,8 +1025,12 @@ export function lineSpacing<F extends Metrics>(lines: readonly Line<F>[], max: n
 /** drawBlock draws a block's translation as layBlock set it, its italic
  * spans slanted, its underlined ones underlined, and the words of links
  * the original draws no box around in blue (linkInk), and tells where the
- * links marked in it are. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid, links: readonly PageLink[]): { links: { link: number; rect: Rect }[] } {
+ * links marked in it are. A table's cell too long for its box even at the
+ * smallest size is cut off at its box, as the reader cuts it (.overflow),
+ * not to run over the row below it. */
+function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room, cover }: Laid, links: readonly PageLink[]): { links: { link: number; rect: Rect }[] } {
+  const clipped = b.kind === "cell" && set.over;
+  if (clipped) page.pushOperators(pushGraphicsState(), rectangle(cover.x, pageH - cover.y - cover.h, cover.w, cover.h), clip(), endPath());
   // Flush left, as in the reader (.tr-block.heading, .caption, .lines,
   // .cell), or a cell centred or flush right.
   const flush = b.kind === "heading" || b.kind === "caption" || b.kind === "cell" || isLineList(b.text);
@@ -1060,6 +1068,7 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid, 
   for (const u of underlineRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!, (n) => offsets[n]!)) {
     page.drawRectangle({ x: u.x, y: pageH - u.y - u.h, width: u.w, height: u.h, color: ink });
   }
+  if (clipped) page.pushOperators(popGraphicsState());
   return { links: linkRects(set, b.x + PAD, b.y + PAD, (n) => spacing[n]!, (n) => offsets[n]!) };
 }
 
