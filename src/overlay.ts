@@ -9,6 +9,7 @@ import { coversPage, pagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
+import { asLaidOut, isLineList, lineBoxes, loose, splitBreakable, supFormula, type LineRect } from "./linebreak";
 import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, type LinkState, type PageLink } from "./links";
 import { openLayer } from "./keys";
 import { placePopover } from "./magnify";
@@ -722,9 +723,12 @@ export class Overlay {
       this.els.set(b.id, el);
       paintBackdrop(el, this.backdrop(b.id));
     }
+    // A line list keeps its lines, flush left (white-space: pre-line).
+    el.classList.toggle("lines", isLineList(b.text));
     // The links go on words of the text, set as they are: the fit stays.
     const links = linksIn(b, this.links.get(b.page) ?? []);
-    const marked = markLinks(text, matchLinks(text, links, b.text));
+    const shown = asLaidOut(b.text, text);
+    const marked = markLinks(shown, matchLinks(shown, links, b.text));
     this.blockLinks.set(b.id, links);
     if (this.made.get(el) !== marked) {
       this.made.set(el, marked);
@@ -734,6 +738,7 @@ export class Overlay {
     const fit = fitted.get(fitKey(doc, b, text));
     if (fit === undefined) {
       el.classList.remove("overflow");
+      setBreaks(el, []);
       this.setMagnifier(el, false);
       this.setFont(el, b, 1, false);
       this.pending.add(b.id);
@@ -748,6 +753,7 @@ export class Overlay {
     // Cut off at the box (.overflow), with a hint of it; the magnifier
     // shows the rest. Both are set from the fit, with no layout read.
     el.classList.toggle("overflow", fit.over);
+    setBreaks(el, fit.breaks ?? []);
     this.setMagnifier(el, needsMagnifier(fit));
   }
 
@@ -779,6 +785,7 @@ export class Overlay {
     const pop = document.createElement("div");
     pop.className = "tr-pop";
     pop.classList.toggle("heading", el.classList.contains("heading"));
+    pop.classList.toggle("lines", el.classList.contains("lines"));
     pop.classList.toggle("night", this.night);
     pop.lang = this.doc.language;
     pop.tabIndex = -1;
@@ -904,18 +911,28 @@ export class Overlay {
   }
 
   /** fitGroup fits translations together, all of each round's sizes set
-   * before any is measured. */
+   * before any is measured, and then finds the loose lines of those that
+   * are prose, set flush left (.flush) all at once to read their lines. */
   private fitGroup(doc: TranslationDoc, group: [HTMLElement, Block][]) {
-    for (const [el] of group) el.classList.remove("overflow");
+    for (const [el] of group) (el.classList.remove("overflow"), setBreaks(el, []));
     const fits = fitAll(
       group.length,
       (i, t) => this.setFont(group[i]![0], group[i]![1], t.scale, t.tight),
       (i) => measure(group[i]![0]),
       MIN_FIT,
     );
+    const prose = fits.map(({ scale, tight }, i) => {
+      const [el, b] = group[i]!;
+      this.setFont(el, b, scale, tight);
+      const justified = b.kind !== "heading" && b.kind !== "caption" && !isLineList(b.text);
+      el.classList.toggle("flush", justified);
+      return justified;
+    });
+    const breaks = prose.map((justified, i) => (justified ? looseBreaks(group[i]![0]) : []));
     fits.forEach(({ scale, tight, over }, i) => {
       const [el, b] = group[i]!;
-      const fit = { scale, tight, over };
+      el.classList.remove("flush");
+      const fit: Fitted = { scale, tight, over, ...(breaks[i]!.length ? { breaks: breaks[i] } : {}) };
       this.pending.delete(b.id);
       keepFit(fitKey(doc, b, doc.items.get(b.id) ?? ""), fit);
       this.setFit(el, b, fit);
@@ -1098,6 +1115,117 @@ function measure(el: HTMLElement): Measure {
   };
 }
 
+/** textUnits lists what of a block's text looseBreaks counts, in order:
+ * its text nodes, a character each, and its formulas, one each. */
+function textUnits(el: HTMLElement): (Text | HTMLElement)[] {
+  const out: (Text | HTMLElement)[] = [];
+  const walk = (n: Node) => {
+    for (let c = n.firstChild; c; c = c.nextSibling) {
+      if (c instanceof Text) out.push(c);
+      else if (c instanceof HTMLElement && !c.classList.contains("tr-mag") && !c.classList.contains("tr-br")) {
+        if (c.classList.contains("katex")) out.push(c);
+        else walk(c);
+      }
+    }
+  };
+  walk(el);
+  return out;
+}
+
+const unitLength = (u: Text | HTMLElement) => (u instanceof Text ? u.length : 1);
+
+/** looseBreaks finds the loose lines of a block of prose set flush left
+ * (loose), as the export finds them (lineSpacing), and tells where the
+ * line after each starts, as an offset in its text (textUnits). A line
+ * break there (setBreaks) keeps the loose line flush left in a justified
+ * block. Read after the blocks of a group are set, it lays out once for
+ * them all. */
+function looseBreaks(el: HTMLElement): number[] {
+  const style = getComputedStyle(el);
+  const size = parseFloat(style.fontSize);
+  const padL = parseFloat(style.paddingLeft) || 0;
+  const max = el.clientWidth - padL - (parseFloat(style.paddingRight) || 0);
+  const box = el.getBoundingClientRect();
+  // The boxes are on screen, the size and width in layout px.
+  const k = el.offsetWidth ? box.width / el.offsetWidth : 1;
+  if (!(max > 0 && size > 0 && k > 0)) return [];
+  const units = textUnits(el);
+  const range = document.createRange();
+  const rects = units.map((u): LineRect[] => {
+    if (!(u instanceof Text)) return [u.getBoundingClientRect()];
+    range.selectNodeContents(u);
+    return [...range.getClientRects()];
+  });
+  const lines = lineBoxes(rects.flat(), size * k);
+  const left = box.left + (el.clientLeft + padL) * k;
+  const out: number[] = [];
+  for (let n = 0; n + 1 < lines.length; n++) {
+    const [line, next] = [lines[n]!, lines[n + 1]!];
+    if (!loose((line.right - left) / k, max, size)) continue;
+    // The first character below halfway to the next line, or, for a space
+    // with no box of its own, the first one after it with a box.
+    const y = (line.top + line.bottom + next.top + next.bottom) / 4;
+    const below = (r: LineRect) => r.bottom - r.top > 0.5 && (r.top + r.bottom) / 2 > y;
+    const charBelow = (t: Text, i: number) => {
+      for (; i < t.length; i++) {
+        range.setStart(t, i);
+        range.setEnd(t, i + 1);
+        const r = range.getBoundingClientRect();
+        if (r.height > 0.5) return below(r);
+      }
+      return true;
+    };
+    let at = 0;
+    for (let i = 0; i < units.length; i++) {
+      const u = units[i]!;
+      if (!rects[i]!.some(below)) {
+        at += unitLength(u);
+        continue;
+      }
+      if (u instanceof Text) {
+        let [lo, hi] = [0, u.length - 1];
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (charBelow(u, mid)) hi = mid;
+          else lo = mid + 1;
+        }
+        at += lo;
+      }
+      out.push(at);
+      break;
+    }
+  }
+  return out;
+}
+
+/** setBreaks puts a line break (br.tr-br) in a block's text at each offset
+ * looseBreaks found, and takes away those it put before. A line that ends
+ * in one is not justified. */
+function setBreaks(el: HTMLElement, at: readonly number[]) {
+  const key = at.join();
+  // A new translation replaced the text, and its breaks with it.
+  const old = el.querySelectorAll(".tr-br");
+  if ((old.length ? el.dataset.breaks : "") === key) return;
+  for (const br of old) br.remove();
+  el.normalize();
+  el.dataset.breaks = key;
+  const units = textUnits(el);
+  let i = 0;
+  let start = 0; // where units[i] starts
+  for (const off of at) {
+    while (i < units.length && start + unitLength(units[i]!) <= off) start += unitLength(units[i++]!);
+    let u = units[i];
+    if (!u) break;
+    if (u instanceof Text && off > start) {
+      units[i] = u = u.splitText(off - start);
+      start = off;
+    }
+    const br = document.createElement("br");
+    br.className = "tr-br";
+    u.before(br);
+  }
+}
+
 /** The fits found, by paper, language, block, its box, its text and the
  * font: kept across overlays and documents, as both views of a paper lay
  * out the same translations, and a paper opened again, a language shown
@@ -1105,12 +1233,14 @@ function measure(el: HTMLElement): Measure {
  * (setFont), so a zoom keeps them. */
 const fitted = new Map<string, Fitted>();
 
-/** A translation's font scale and line height in its room, and whether it
- * is too tall for it even at the smallest size. */
+/** A translation's font scale and line height in its room, whether it
+ * is too tall for it even at the smallest size, and where the lines after
+ * its loose ones start (looseBreaks). */
 interface Fitted {
   scale: number;
   tight: boolean;
   over: boolean;
+  breaks?: number[];
 }
 
 function fitKey(doc: TranslationDoc, b: Block, text: string): string {
@@ -1143,10 +1273,40 @@ const glueBefore = /[（「『《〈【〔［｛]?(?:[^\s⺀-鿿豈-﫿　-〿�
 /** What may not break from the formula before it: the rest of the word,
  * and closing punctuation. */
 const glueAfter = /^(?:[^\s⺀-鿿豈-﫿　-〿＀-￯]|[\uE000-\uEFFF])*(?:[，。、；：？！）」』》〉】〕］｝％～]|[\uE000-\uEFFF])*/;
+/** What may not break from a superscript alone that opens an item, a
+ * footnote's or an affiliation's ($^{3}$滑铁卢大学, $^{3}$ 滑铁卢大学): the
+ * first character or word of the item. */
+const glueOpened = /^[ \t]?(?:[\uE000-\uEFFF]*[（「『《〈【〔［｛]?[⺀-鿿豈-﫿　-〿＀-￯]|(?:[^\s⺀-鿿豈-﫿　-〿＀-￯]|[\uE000-\uEFFF])+)(?:[，。、；：？！）」』》〉】〕］｝％～]|[\uE000-\uEFFF])*/;
 /** Closing punctuation alone. Each of the three takes the marks of links
  * (markLinks) with what it takes: a link on 图 2 ends in the group of the
  * formula after it, as 2 does. */
 const closers = /^(?:[，。、；：？！）」』》〉】〕］｝％～]|[\uE000-\uEFFF])*/;
+
+const han = "⺀-鿿豈-﫿　-〿＀-￯";
+const sups = "[⁰¹²³⁴⁵⁶⁷⁸⁹]+(?:[,，][⁰¹²³⁴⁵⁶⁷⁸⁹∗†‡§*]+)*";
+const word = `(?:[（「『《〈【〔［｛]?[${han}]|[^\\s${han}]+)`;
+/** The markers in text that may not break from what they go on, as the
+ * export glues them (atomsOf): a superscript or a mark with the first
+ * character or word of the item it opens, at the start of a line or after
+ * a space (³滑铁卢大学, ³ 滑铁卢大学, ∗共同第一作者), a mark and a space
+ * only at the start of a line (∗ 共同第一作者, but not a ∗ b), and a
+ * superscript with the character it is set on (问题¹). */
+const markers = new RegExp(`(?<=^|\\s)(?:${sups}[ \\t]?|[∗†‡§*])${word}|(?<=^|\\n)[∗†‡§*][ \\t]${word}|[${han}]${sups}`, "gu");
+
+/** plainHTML writes text as HTML, its markers (markers) unbreakable and a
+ * <wbr> where its URLs and e-mails may break (splitBreakable); nothing of
+ * the kind in an unbreakable group, nobr. */
+function plainHTML(text: string, nobr: boolean): string {
+  if (nobr) return escapeHTML(text);
+  const breaks = (s: string) => splitBreakable(s).map((c) => (c.allowBreak ? "<wbr>" : "") + escapeHTML(c.text)).join("");
+  let html = "";
+  let last = 0;
+  for (const m of text.matchAll(markers)) {
+    html += breaks(text.slice(last, m.index)) + `<span class="tr-nobr">${escapeHTML(m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return html + breaks(text.slice(last));
+}
 
 /** renderInline turns a translation into HTML, with <b>…</b> as bold,
  * <i>…</i> as italics, <u>…</u> underlined, $…$ as KaTeX and the stretches markLinks marked as
@@ -1154,7 +1314,8 @@ const closers = /^(?:[，。、；：？！）」』》〉】〕］｝％～]|[\
  * draws around links[index], if any); everything else is text. WebKit may break a line on either
  * side of a formula's boxes whatever is next to them, so each formula goes
  * in an unbreakable span with the punctuation and letters it holds on to:
- * （$H_2$）。 never leaves ）。 at the start of a line. */
+ * （$H_2$）。 never leaves ）。 at the start of a line, nor $^{3}$ the end of
+ * one with 滑铁卢大学 on the next. */
 export function renderInline(text: string, links?: readonly PageLink[]): string {
   const pieces: Piece[] = [];
   for (const r of inlineRuns(text)) {
@@ -1173,6 +1334,8 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
     }
     const prev = out[out.length - 1];
     const g = prev?.math ? prev.nobr! : ++groups;
+    // A superscript alone opens an item at the start or after a space.
+    const opens = supFormula.test(stripLinks(p.text)) && (!prev || (!prev.math && /(?:^|\s)$/.test(stripLinks(prev.text))));
     if (prev && !prev.math && prev.nobr === undefined) {
       const tail = glueBefore.exec(prev.text)![0];
       if (tail) {
@@ -1183,9 +1346,9 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
     out.push({ ...p, nobr: g });
     // What follows, on past the edge of a bold, italic or underlined span:
     // （$H_2$）。 with ） in italics.
-    for (let k = i + 1, re = glueAfter; pieces[k] && !pieces[k]!.math; k++, re = closers) {
+    for (let k = i + 1, re = opens ? glueOpened : glueAfter; pieces[k] && !pieces[k]!.math; k++, re = closers) {
       const next = pieces[k]!;
-      const head = re.exec(next.text)![0];
+      const head = re.exec(next.text)?.[0] ?? "";
       if (head) {
         out.push({ text: head, math: false, bold: next.bold, italic: next.italic, underline: next.underline, nobr: g });
         next.text = next.text.slice(head.length);
@@ -1210,9 +1373,10 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
       if (p.nobr !== undefined) html += `<span class="tr-nobr">`;
       open = p.nobr;
     }
+    const nobr = p.nobr !== undefined;
     let inner = p.math
       ? inLink === undefined ? tex(stripLinks(p.text)) : linkSpan(inLink, tex(stripLinks(p.text)), links)
-      : parts.map((t) => (t.link === undefined ? escapeHTML(t.text) : linkSpan(t.link, escapeHTML(t.text), links))).join("");
+      : parts.map((t) => (t.link === undefined ? plainHTML(t.text, nobr) : linkSpan(t.link, plainHTML(t.text, nobr), links))).join("");
     if (p.italic) inner = `<em>${inner}</em>`;
     if (p.underline) inner = `<u>${inner}</u>`;
     html += p.bold ? `<strong>${inner}</strong>` : inner;

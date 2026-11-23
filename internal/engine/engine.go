@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 10
+const LayoutVersion = 11
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -708,10 +708,14 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 				continue
 			}
 			var keep style
+			keepLines := false
 			for _, bid := range u {
 				keep |= stylesOf(l.Blocks[bid].Text)
+				if strings.Contains(l.Blocks[bid].Text, "\n") {
+					keepLines = true
+				}
 			}
-			body := cleanSegment(text[m[4]:m[5]], keep)
+			body := cleanSegment(text[m[4]:m[5]], keep, keepLines)
 			if body == "" {
 				continue
 			}
@@ -794,13 +798,34 @@ func atoi(s string) int {
 	return n
 }
 
+var brRE = regexp.MustCompile(`(?i)<\s*br\s*/?>`)
+
 // cleanSegment trims a translation and undoes escapes models sometimes add.
 // It keeps the translation's well-formed spans of the styles the source has
-// (keep), and drops any other tags.
-func cleanSegment(s string, keep style) string {
+// (keep), and drops any other tags. When keepLines is true (a line-list
+// block whose source has explicit line breaks), line breaks in the answer
+// are kept and normalized; otherwise accidental line breaks in ordinary
+// prose are joined back into a single line.
+func cleanSegment(s string, keep style, keepLines bool) string {
 	s = strings.TrimSpace(s)
-	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
-	return strings.TrimSpace(cleanInline(s, keep))
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
+	if keepLines {
+		s = brRE.ReplaceAllString(s, "\n")
+	}
+	s = strings.TrimSpace(cleanInline(s, keep))
+	if !strings.Contains(s, "\n") {
+		return s
+	}
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if keepLines {
+		return strings.Join(lines, "\n")
+	}
+	return joinParts(lines)
 }
 
 var languageNames = map[string]string{
@@ -839,7 +864,8 @@ func systemPrompt(s Settings) string {
 The input is a run of consecutive segments in reading order, each written as <seg id="N">…</seg>. The text was extracted from a PDF, so it may contain line-break hyphens, stray spaces and garbled math symbols. A paragraph that a column or page break, or a table or figure beside it, broke apart has been joined back into one segment: translate it as one paragraph.
 
 Rules:
-- Answer with every segment, in the same order, as <seg id="N">translation</seg>, one per line, and nothing else: no notes, no code fences.
+- Answer with every segment, in the same order, as <seg id="N">translation</seg>, and nothing else: no notes, no code fences.
+- A segment with lines="preserve" spans multiple lines (such as affiliations, metadata or a list): keep the exact same line breaks in your translation, one translated line per source line. Keep single-line segments on one line.
 - Translate faithfully and fluently, in the style of academic writing in ` + target + `. Use the same translation for a term throughout. On a key technical term's first use, you may add the original term in parentheses.
 - Keep citations ([12], (Vaswani et al., 2017)), numbers, URLs, code, and the names of people, models, datasets and methods unchanged.
 - Write mathematics as inline LaTeX between $ signs, e.g. $O(n^2 \cdot d)$ or $d_{\text{model}}$, repairing symbols the extraction garbled. Never use $$ or \[ \].
@@ -870,7 +896,11 @@ func userPrompt(l *Layout, ids []int) string {
 			parts[i] = l.Blocks[id].Text
 		}
 		text := promptText(joinParts(parts))
-		fmt.Fprintf(&b, "<seg id=\"%d\"%s>%s</seg>\n", u[0], kind, text)
+		if strings.Contains(text, "\n") {
+			fmt.Fprintf(&b, "<seg id=\"%d\"%s lines=\"preserve\">\n%s\n</seg>\n", u[0], kind, text)
+		} else {
+			fmt.Fprintf(&b, "<seg id=\"%d\"%s>%s</seg>\n", u[0], kind, text)
+		}
 	}
 	return b.String()
 }

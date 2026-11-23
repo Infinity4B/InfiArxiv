@@ -5,7 +5,7 @@
 import { guess } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 10;
+export const LAYOUT_VERSION = 11;
 
 export interface TextItem {
   str: string;
@@ -764,9 +764,9 @@ function inside(a: RawBlock, b: RawBlock): boolean {
   return (w * h) / ((a.x1 - a.x0) * (a.bottom - a.top)) > 0.6;
 }
 
-function joinLines(lines: Line[]): Styled {
+function joinLines(lines: Line[], breaks?: ReadonlySet<number>): Styled {
   const out: Styled = { text: "", fonts: [], scripts: [], under: [] };
-  for (const l of lines) {
+  lines.forEach((l, i) => {
     const s = out.text;
     const t = l.text;
     if (!s) {
@@ -774,9 +774,11 @@ function joinLines(lines: Line[]): Styled {
       out.fonts = l.fonts.slice();
       out.scripts = l.scripts.slice();
       out.under = l.under.slice();
-      continue;
+      return;
     }
-    if (/\p{L}-$/u.test(s) && /^\p{Ll}/u.test(t)) {
+    if (breaks?.has(i)) {
+      append(out, "\n", "");
+    } else if (/\p{L}-$/u.test(s) && /^\p{Ll}/u.test(t)) {
       // hyphenated at the line's end
       out.text = s.slice(0, -1);
       out.fonts.pop();
@@ -789,8 +791,129 @@ function joinLines(lines: Line[]): Styled {
     out.fonts.push(...l.fonts);
     out.scripts.push(...l.scripts);
     out.under.push(...l.under);
-  }
+  });
   return out;
+}
+
+/** normalizeBlockText is a block's text in NFKC, its white space squeezed,
+ * but for the line breaks of a line list (lineBreaks). */
+function normalizeBlockText(s: string): string {
+  const n = s.normalize("NFKC");
+  if (!n.includes("\n")) return n.replace(/\s+/g, " ").trim();
+  return n
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+// A line opening with a Unicode superscript/footnote mark or an explicit
+// numbered/bracketed item marker (e.g. `¹University`, `∗ Equal contribution`,
+// `[12] Author`, `(a) ...`).
+const lineMarkerRE = /^(?:[¹²³⁴⁵⁶⁷⁸⁹⁰∗†‡§¶*]\s*\S|\[\d{1,3}\]\s+\S|\(\d{1,2}\)\s+\S|\([a-z]\)\s+\S)/;
+// A numbered bibliography entry opening a line inside a reference block.
+const refEntryRE = /^\[\d{1,3}\]\s+\S/;
+// A short "Label: value" metadata line (e.g. `Date: June 18, 2026`,
+// `Author E-mails: ...`, `Project Page: https://...`, `Code: https://...`).
+const labelLineRE = /^[\p{Lu}][\p{L}\p{N}\s\-_/().]{0,26}:\s+\S/u;
+// Words that leave a prose sentence hanging at the end of a wrapped line.
+const hangsRE = /(?:\p{L}-|\b(?:a|an|the|of|in|on|at|for|to|with|and|or|by|from|that|which|is|are|as|but|not|their|our|its|this|these|those))$/iu;
+
+function isLabelLine(l: Line): boolean {
+  if (!labelLineRE.test(l.text)) return false;
+  const label = l.text.slice(0, l.text.indexOf(":"));
+  if (/[.?!;,]/.test(label)) return false;
+  return label.trim().split(/\s+/).length <= 4;
+}
+
+function isMarkerLine(l: Line): boolean {
+  return l.scripts[0] === 1 || lineMarkerRE.test(l.text);
+}
+
+/** Conservative upper bound on the width of a line's first word, used to
+ * check whether the preceding line had room to keep going without wrapping. */
+function firstWordWidth(l: Line): number {
+  const tok = l.text.split(" ")[0] ?? "";
+  return tok.length * l.size * 0.55;
+}
+
+/**
+ * lineBreaks finds the lines of a line list that its text starts on a line
+ * of their own, by their index in b.lines: each item of a list of
+ * affiliations or notes with superscripts or marks, each "Label: value"
+ * line of metadata (Date: …, Code: …), each entry of a block of
+ * references, and each line of a short list whose lines end well short of
+ * its edge with no sentence going on past them. A paragraph of prose, a
+ * heading or a caption has none.
+ */
+function lineBreaks(b: RawBlock): Set<number> {
+  const empty = new Set<number>();
+  const ls = b.lines;
+  if (ls.length < 2 || b.kind === "heading" || b.kind === "caption" || b.kind === "skip") return empty;
+  const s = b.size;
+  // Every line must sit on its own baseline (skip paragraphs with inline
+  // math fragments merged in by inside()).
+  for (let i = 1; i < ls.length; i++) if (ls[i]!.base - ls[i - 1]!.base < 0.6 * s) return empty;
+  const minX = Math.min(...ls.map((l) => l.x0));
+  const maxX = Math.max(...ls.map((l) => l.x1));
+  const midX = (minX + maxX) / 2;
+  const leftAligned = ls.every((l) => l.x0 - minX <= 2.5 * s);
+  const centered = ls.every((l) => Math.abs((l.x0 + l.x1) / 2 - midX) <= 2.5 * s);
+  if (!leftAligned && !centered) return empty;
+
+  // 1. Marked items: leading superscripts (affiliations), footnote marks, or
+  // numbered/bracketed entries. Only break before marked lines, so a long
+  // item that wraps onto a second line stays joined with its continuation.
+  const markers = ls.map(isMarkerLine);
+  const markerCount = markers.filter(Boolean).length;
+  if (markerCount >= 2) {
+    const out = new Set<number>();
+    for (let i = 1; i < ls.length; i++) if (markers[i]) out.add(i);
+    if (out.size) return out;
+  }
+  if (b.kind === "reference") {
+    const out = new Set<number>();
+    for (let i = 1; i < ls.length; i++) if (refEntryRE.test(ls[i]!.text)) out.add(i);
+    if (out.size) return out;
+  }
+
+  // 2. Key-value metadata blocks (`Date: ...`, `Author E-mails: ...`, etc.).
+  const labels = ls.map(isLabelLine);
+  const labelCount = labels.filter(Boolean).length;
+  if (labelCount >= 2 && labelCount >= ls.length * 0.5) {
+    const out = new Set<number>();
+    for (let i = 1; i < ls.length; i++) if (labels[i]) out.add(i);
+    if (out.size) return out;
+  }
+
+  // 3. Short ragged non-wrapping lines: no sentence continues across a line
+  // break, and most non-last lines leave clear room for the next line's
+  // first word within the block's own measure.
+  const allLower = ls.every((l) => /^\p{Ll}/u.test(l.text));
+  const nonLast = ls.length - 1;
+  let forced = 0;
+  let continuations = 0;
+  for (let i = 0; i < nonLast; i++) {
+    const a = ls[i]!;
+    const next = ls[i + 1]!;
+    const cont =
+      (/\p{L}-$/u.test(a.text) && /^\p{Ll}/u.test(next.text)) ||
+      (urlTail.test(a.text) && urlHead.test(next.text)) ||
+      (!allLower && !terminal.test(a.text) && (/^\p{Ll}/u.test(next.text) || hangsRE.test(a.text)));
+    if (cont) {
+      continuations++;
+      continue;
+    }
+    const avail = leftAligned ? maxX - a.x1 : maxX - minX - (a.x1 - a.x0);
+    if (avail > firstWordWidth(next) + 1.2 * s) forced++;
+  }
+  const enough = forced >= Math.max(1, Math.ceil(nonLast * 0.6)) && (ls.length >= 3 || maxX - minX < 26 * s);
+  if (continuations === 0 && enough) {
+    const out = new Set<number>();
+    for (let i = 1; i < ls.length; i++) out.add(i);
+    return out;
+  }
+  return empty;
 }
 
 function finishBlock(b: RawBlock, st: Stats) {
@@ -960,6 +1083,14 @@ export function analyze(pages: PageText[]): Layout {
     if (inRefs && b.kind !== "skip") b.kind = "reference";
   }
 
+  // Line-list blocks keep their explicit line breaks in block text.
+  for (const b of ordered) {
+    const breaks = lineBreaks(b);
+    if (!breaks.size) continue;
+    b.styled = joinLines(b.lines, breaks);
+    b.text = normalizeBlockText(b.styled.text);
+  }
+
   // Paragraphs a break cut in two, to be translated as one.
   const next = new Map<RawBlock, RawBlock>();
   ordered.forEach((a, i) => {
@@ -1062,7 +1193,8 @@ function goesOn(ordered: RawBlock[], i: number, j: number, labels: boolean, st: 
   const b = ordered[j]!;
   const s = a.size;
   // Body text only, in the same fonts (emphasis aside): not table cells,
-  // figure text, an algorithm or a theorem set in italics.
+  // figure text, line lists, an algorithm or a theorem set in italics.
+  if (a.text.includes("\n") || b.text.includes("\n")) return false;
   if (a.size < 0.9 * st.size || !sameSize(a, b) || overlap(a.fonts, b.fonts) < 0.4) return false;
   if (ends.test(a.text) || !prose(a.text)) return false;
   // The last line with words in it: a stray math glyph (the radical of a
@@ -1132,7 +1264,7 @@ function inlineItem(a: string, b: string): boolean {
 /** prose reports whether text reads as running text, not a table's row
  * of names: in a cased script, many words are in lower case. */
 function prose(text: string): boolean {
-  const words = text.split(" ").filter((w) => /^[(\[“"‘']?[\p{Lu}\p{Ll}]/u.test(w));
+  const words = text.split(/\s+/).filter((w) => /^[(\[“"‘']?[\p{Lu}\p{Ll}]/u.test(w));
   if (words.length < 3) return true;
   return words.filter((w) => /^[(\[“"‘']?\p{Ll}/u.test(w)).length >= 0.4 * words.length;
 }
@@ -1223,10 +1355,11 @@ function unmarked(text: string): string {
   return text.replace(tagRE, (t) => t.replace("<", "‹").replace(">", "›"));
 }
 
-/** spaced marks each space as the characters on both sides of it are. */
+/** spaced marks each horizontal space as the characters on both sides of it
+ * are; line breaks stay unmarked so styles do not cross them. */
 function spaced(text: string, on: boolean[]) {
   const n = text.length;
-  const space = (i: number) => /\s/.test(text[i]!);
+  const space = (i: number) => text[i] === " " || text[i] === "\t";
   let before = false;
   for (let i = 0; i < n; i++) {
     if (!space(i)) before = on[i]!;
@@ -1313,6 +1446,10 @@ function bridge({ text, fonts }: Styled, on: boolean[], stops: (c: string, font:
     let chars = 0;
     let stop = false;
     for (; j < n && !on[j]; j++) {
+      if (text[j] === "\n") {
+        stop = true;
+        continue;
+      }
       if (/\s/.test(text[j]!)) continue;
       chars++;
       if (stops(text[j]!, fonts[j]!)) stop = true;
@@ -1365,18 +1502,24 @@ function markup(styled: Styled, plain: string, f: Faces): string {
     pieces.push({ text: t, flat: t, bold: bold[i]!, italic: italic[i]!, under: under[i]! });
     i = j;
   }
-  // As characters, white space squeezed.
+  // As characters, horizontal white space squeezed and explicit line breaks kept.
   const chars: { c: string; bold: boolean; italic: boolean; under: boolean }[] = [];
   let flat = "";
   for (const p of pieces) {
     flat += p.flat;
     for (const c of p.text) {
-      if (!/\s/.test(c)) chars.push({ c, bold: p.bold, italic: p.italic, under: p.under });
-      else if (chars.length && chars[chars.length - 1]!.c !== " ") chars.push({ c: " ", bold: p.bold, italic: p.italic, under: p.under });
+      if (c === "\n") {
+        if (chars[chars.length - 1]?.c === " ") chars.pop();
+        if (chars.length && chars[chars.length - 1]!.c !== "\n") chars.push({ c: "\n", bold: false, italic: false, under: false });
+      } else if (!/\s/.test(c)) {
+        chars.push({ c, bold: p.bold, italic: p.italic, under: p.under });
+      } else if (chars.length && chars[chars.length - 1]!.c !== " " && chars[chars.length - 1]!.c !== "\n") {
+        chars.push({ c: " ", bold: p.bold, italic: p.italic, under: p.under });
+      }
     }
   }
-  if (chars[chars.length - 1]?.c === " ") chars.pop();
-  if (flat.replace(/\s+/g, " ").trim() !== plain) return unmarked(plain);
+  while (chars.length && (chars[chars.length - 1]!.c === " " || chars[chars.length - 1]!.c === "\n")) chars.pop();
+  if (normalizeBlockText(flat) !== plain) return unmarked(plain);
   // A space keeps a style only between characters that both have it.
   chars.forEach((ch, i) => {
     if (ch.c !== " ") return;

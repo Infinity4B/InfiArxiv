@@ -120,4 +120,40 @@ describe("renderInline", () => {
       `组合问题<span class="tr-nobr"><span class="tr-link" data-link="0"><k>^{1}</k></span>。</span>此外 <span class="tr-nobr"><k>x</k></span>`,
     );
   });
+
+  it("keeps explicit line breaks and inserts <wbr> after /, . and @ in URLs and e-mails", () => {
+    const text = "日期：2026年6月18日\n作者邮箱：hwl@umd.edu\n项目主页：https://guava-harness.github.io\n代码：https://github.com/hdacnw/guava-release";
+    expect(renderInline(text)).toBe(
+      "日期：2026年6月18日\n" +
+        "作者邮箱：hwl@<wbr>umd.<wbr>edu\n" +
+        "项目主页：https://guava-<wbr>harness.<wbr>github.<wbr>io\n" +
+        "代码：https://github.<wbr>com/<wbr>hdacnw/<wbr>guava-<wbr>release",
+    );
+    // Decimals and abbreviations stay whole, and linked URLs still carry <wbr>.
+    const url = "见 https://example.com/a/b（版本 3.14，e.g. 测试）。";
+    const start = url.indexOf("https://");
+    const end = url.indexOf("（");
+    expect(renderInline(markLinks(url, [{ start, end, link: 0 }]))).toBe(
+      `见 <span class="tr-link" data-link="0">https://example.<wbr>com/<wbr>a/<wbr>b</span>（版本 3.14，e.g. 测试）。`,
+    );
+  });
+
+  it("glues prefix superscripts and footnote markers to the following text, not mid-line operators", () => {
+    // LaTeX prefix superscripts (with or without a space).
+    expect(renderInline("$^{1}$马里兰大学\n$^{3}$ 滑铁卢大学\n$^{6}$Amazon FAR")).toBe(
+      `<span class="tr-nobr"><k>^{1}</k>马</span>里兰大学\n` +
+        `<span class="tr-nobr"><k>^{3}</k> 滑</span>铁卢大学\n` +
+        `<span class="tr-nobr"><k>^{6}</k>Amazon</span> FAR`,
+    );
+    // Unicode superscripts and footnote symbols.
+    expect(renderInline("¹马里兰大学 ³滑铁卢大学\n∗ 共同第一作者\n*Co-first Authors")).toBe(
+      `<span class="tr-nobr">¹马</span>里兰大学 <span class="tr-nobr">³滑</span>铁卢大学\n` +
+        `<span class="tr-nobr">∗ 共</span>同第一作者\n` +
+        `<span class="tr-nobr">*Co-first</span> Authors`,
+    );
+    // Suffix Unicode superscript stays with the CJK character before it.
+    expect(renderInline("组合问题¹，以及 a ∗ b 与 2 * 3")).toBe(
+      `组合问<span class="tr-nobr">题¹</span>，以及 a ∗ b 与 2 * 3`,
+    );
+  });
 });

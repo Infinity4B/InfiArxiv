@@ -66,8 +66,8 @@ func TestCleanSegmentRepairsBoldTags(t *testing.T) {
 		{"当 a &lt; b 且 c > d", 0, "当 a < b 且 c > d"},
 		{"当 a < b 时 <b>成立</b>", bold, "当 a < b 时 <b>成立</b>"},
 	} {
-		if got := cleanSegment(c.in, c.keep); got != c.want {
-			t.Errorf("cleanSegment(%q, %v) = %q, want %q", c.in, c.keep, got, c.want)
+		if got := cleanSegment(c.in, c.keep, false); got != c.want {
+			t.Errorf("cleanSegment(%q, %v, false) = %q, want %q", c.in, c.keep, got, c.want)
 		}
 	}
 }
@@ -257,9 +257,9 @@ func TestCleanSegmentRepairsItalicTags(t *testing.T) {
 		{"<b>粗<i>粗斜</b>斜</i>正", bold | italic, "<b>粗<i>粗斜</i></b><i>斜</i>正"},
 		{"<b><i>都有</b></i>后", bold | italic, "<b><i>都有</i></b>后"},
 	} {
-		got := cleanSegment(c.in, c.keep)
+		got := cleanSegment(c.in, c.keep, false)
 		if got != c.want {
-			t.Errorf("cleanSegment(%q, %v) = %q, want %q", c.in, c.keep, got, c.want)
+			t.Errorf("cleanSegment(%q, %v, false) = %q, want %q", c.in, c.keep, got, c.want)
 		}
 		if !wellFormed(got) {
 			t.Errorf("cleanSegment(%q) = %q, not well formed", c.in, got)
@@ -358,9 +358,9 @@ func TestCleanSegmentRepairsUnderlineTags(t *testing.T) {
 		{"<i>斜<u>斜下</i>下</u>正", italic | underline, "<i>斜<u>斜下</u></i><u>下</u>正"},
 		{"<b><i><u>三者</u></i>粗</b>", bold | italic | underline, "<b><i><u>三者</u></i>粗</b>"},
 	} {
-		got := cleanSegment(c.in, c.keep)
+		got := cleanSegment(c.in, c.keep, false)
 		if got != c.want {
-			t.Errorf("cleanSegment(%q, %v) = %q, want %q", c.in, c.keep, got, c.want)
+			t.Errorf("cleanSegment(%q, %v, false) = %q, want %q", c.in, c.keep, got, c.want)
 		}
 		if !wellFormed(got) {
 			t.Errorf("cleanSegment(%q) = %q, not well formed", c.in, got)
@@ -458,5 +458,93 @@ func TestRunKeepsItalicsAndScripts(t *testing.T) {
 	}
 	if res.Items[2] != "译$^{1}$Belady’s Algorithm is optimal for standard cache." {
 		t.Fatalf("item 2 = %q", res.Items[2])
+	}
+}
+
+func TestUserPromptMarksLineListSegments(t *testing.T) {
+	l := &Layout{Version: LayoutVersion, Pages: []Page{{W: 612, H: 792}}}
+	l.Blocks = []Block{
+		{ID: 0, Page: 1, Kind: "text", Text: "$^{1}$University of Maryland\n$^{2}$University of Waterloo"},
+		{ID: 1, Page: 1, Kind: "text", Text: "Ordinary prose paragraph stays on one line."},
+		{ID: 2, Page: 1, Kind: "text", Text: "<b>Date:</b> June 18, 2026\n<b>Code:</b> https://example.com"},
+	}
+	p := userPrompt(l, []int{0, 1, 2})
+	want0 := "<seg id=\"0\" lines=\"preserve\">\n$^{1}$University of Maryland\n$^{2}$University of Waterloo\n</seg>"
+	if !strings.Contains(p, want0) {
+		t.Fatalf("prompt lacks multiline seg 0:\n%s", p)
+	}
+	want1 := `<seg id="1">Ordinary prose paragraph stays on one line.</seg>`
+	if !strings.Contains(p, want1) {
+		t.Fatalf("prompt lacks single-line seg 1:\n%s", p)
+	}
+	// Bold tags on separate lines are not merged across a newline.
+	want2 := "<seg id=\"2\" lines=\"preserve\">\n<b>Date:</b> June 18, 2026\n<b>Code:</b> https://example.com\n</seg>"
+	if !strings.Contains(p, want2) {
+		t.Fatalf("prompt lacks multiline seg 2:\n%s", p)
+	}
+	sys := systemPrompt(Settings{TargetLanguage: "zh-Hans"})
+	if !strings.Contains(sys, `lines="preserve"`) {
+		t.Fatalf("system prompt lacks lines=\"preserve\" instruction:\n%s", sys)
+	}
+}
+
+func TestCleanSegmentPreservesOrJoinsLines(t *testing.T) {
+	for _, c := range []struct {
+		in        string
+		keep      style
+		keepLines bool
+		want      string
+	}{
+		// Preserved line lists normalize line endings, <br>, and blank lines.
+		{"\n$^{1}$马里兰大学\r\n\n$^{2}$滑铁卢大学\n", 0, true, "$^{1}$马里兰大学\n$^{2}$滑铁卢大学"},
+		{"日期：2026年6月18日<br/>代码：https://example.com", 0, true, "日期：2026年6月18日\n代码：https://example.com"},
+		{"<b>日期：</b>2026年<br><b>代码：</b>https://example.com", bold, true, "<b>日期：</b>2026年\n<b>代码：</b>https://example.com"},
+		// Ordinary prose joins accidental line breaks without adding CJK spaces.
+		{"第一句中文。\n第二句中文。", 0, false, "第一句中文。第二句中文。"},
+		{"First line of\nEnglish prose.", 0, false, "First line of English prose."},
+	} {
+		if got := cleanSegment(c.in, c.keep, c.keepLines); got != c.want {
+			t.Errorf("cleanSegment(%q, %v, %v) = %q, want %q", c.in, c.keep, c.keepLines, got, c.want)
+		}
+	}
+}
+
+func TestRunPreservesLineListBreaks(t *testing.T) {
+	var requests atomic.Int32
+	var bodies []string
+	var mu sync.Mutex
+	srv := mockModel(t, nil, &requests, &bodies, &mu)
+	defer srv.Close()
+	l := &Layout{Version: LayoutVersion, Pages: []Page{{W: 612, H: 792}}}
+	l.Blocks = []Block{
+		{ID: 0, Page: 1, Kind: "text", Text: "Date: June 18, 2026\nCode: https://github.com/hdacnw/guava-release"},
+		{ID: 1, Page: 1, Kind: "text", Text: "Ordinary paragraph without line breaks."},
+	}
+	res := &Result{Items: map[int]string{}}
+	tr := &Translator{
+		Endpoint: llm.Endpoint{Format: llm.FormatOpenAI, BaseURL: srv.URL},
+		Settings: Settings{Model: "m", TargetLanguage: "zh-Hans"},
+	}
+	if err := tr.Run(context.Background(), l, res); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(bodies[0], `lines="preserve"`) {
+		t.Fatalf("request lacked lines=\"preserve\": %s", bodies[0])
+	}
+	if got, want := res.Items[0], "译\nDate: June 18, 2026\nCode: https://github.com/hdacnw/guava-release"; got != want {
+		t.Fatalf("item 0 = %q, want %q", got, want)
+	}
+	if got, want := res.Items[1], "译Ordinary paragraph without line breaks."; got != want {
+		t.Fatalf("item 1 = %q, want %q", got, want)
+	}
+	// Older layout versions still load for display, while Current() is false.
+	dir := t.TempDir()
+	old := &Layout{Version: LayoutVersion - 1, Pages: []Page{{W: 612, H: 792}}, Blocks: l.Blocks}
+	if err := writeJSON(dir+"/"+layoutFile, old); err != nil {
+		t.Fatal(err)
+	}
+	loaded := LoadLayout(dir)
+	if loaded == nil || loaded.Version != LayoutVersion-1 || loaded.Current() {
+		t.Fatalf("LoadLayout(old) = %+v", loaded)
 	}
 }

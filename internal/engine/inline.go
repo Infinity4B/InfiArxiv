@@ -156,7 +156,7 @@ func parseInline(text string, re *regexp.Regexp) ([]rune, []span) {
 
 func onlySpace(r []rune) bool {
 	for _, c := range r {
-		if !unicode.IsSpace(c) {
+		if c == '\n' || !unicode.IsSpace(c) {
 			return false
 		}
 	}

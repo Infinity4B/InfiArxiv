@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyze, boldFont, italicFont, linesOf, mathFont, writeTags, type PageText, type Rule, type TextItem } from "./layout";
+import { analyze, boldFont, italicFont, LAYOUT_VERSION, linesOf, mathFont, writeTags, type PageText, type Rule, type TextItem } from "./layout";
 
 const fonts: PageText["fonts"] = {
   rm: { name: "ABCDEF+NimbusRomNo9L-Regu" },
@@ -207,6 +207,79 @@ describe("analyze", () => {
   it("leaves scripts out where the text has a $ of its own", () => {
     const layout = analyze([page([["rm", "It costs $5 and H"], ["ss8", "2", 7, -1.5], ["rm", " costs more, and so the text goes"]], filler, filler)]);
     expect(layout.blocks[0]!.text).toMatch(/^It costs \$5 and H2 costs more/);
+  });
+
+  it("keeps line breaks in superscript affiliation lists and metadata blocks, not in prose", () => {
+    const layout = analyze([
+      page(
+        // Affiliation list with raised superscripts (like Guava page 1).
+        [["rm", "1", 6, 3.5], ["rm", "University of Maryland College Park"]],
+        [["rm", "2", 6, 3.5], ["rm", "University of Illinois Urbana-Champaign"]],
+        [["rm", "3", 6, 3.5], ["rm", "University of Waterloo"]],
+        [["rm", "* Equal contribution"]],
+        [],
+        // Key-value metadata block.
+        [["rm", "Date: June 18, 2026"]],
+        [["rm", "Author E-mails: hwl@umd.edu, xiruili@umd.edu"]],
+        [["rm", "Project Page: https://guava-harness.github.io"]],
+        [["rm", "Code: https://github.com/hdacnw/guava-release"]],
+        [],
+        // Ordinary prose paragraph: must stay on a single line.
+        [["rm", "Recent progress in vision language models and driven agents has shown"]],
+        [["rm", "broad capabilities in visual understanding, reasoning, and tool use."]],
+        [["rm", "When equipped with an agentic harness, they interpret instructions."]],
+      ),
+    ]);
+    expect(layout.version).toBe(LAYOUT_VERSION);
+    expect(layout.version).toBeGreaterThanOrEqual(11);
+    expect(layout.blocks.map((b) => b.text)).toEqual([
+      "$^{1}$University of Maryland College Park\n$^{2}$University of Illinois Urbana-Champaign\n$^{3}$University of Waterloo\n* Equal contribution",
+      "Date: June 18, 2026\nAuthor E-mails: hwl@umd.edu, xiruili@umd.edu\nProject Page: https://guava-harness.github.io\nCode: https://github.com/hdacnw/guava-release",
+      "Recent progress in vision language models and driven agents has shown broad capabilities in visual understanding, reasoning, and tool use. When equipped with an agentic harness, they interpret instructions.",
+    ]);
+    // Line-list blocks do not chain via next.
+    expect(layout.blocks.every((b) => b.next === undefined)).toBe(true);
+  });
+
+  it("keeps a wrapped item with its continuation, and bold labels to their own lines", () => {
+    const layout = analyze([
+      page(
+        filler,
+        filler,
+        [],
+        [["rm", "1", 6, 3.5], ["rm", "University of Maryland College Park"]],
+        [["rm", "2", 6, 3.5], ["rm", "Mohamed bin Zayed University of Artificial"]],
+        [["rm", "Intelligence"]],
+        [["rm", "3", 6, 3.5], ["rm", "Amazon FAR"]],
+        [],
+        [["bf", "Date:"], ["rm", " June 18, 2026"]],
+        [["bf", "Author E-mails:"], ["rm", " hwl@umd.edu, shaoxiong@illinois.edu"]],
+        [["bf", "Project Page:"], ["rm", " https://guava-harness.github.io"]],
+        [["bf", "Code:"], ["rm", " https://github.com/hdacnw/guava-release"]],
+      ),
+    ]);
+    expect(layout.blocks.slice(1).map((b) => b.text)).toEqual([
+      "$^{1}$University of Maryland College Park\n$^{2}$Mohamed bin Zayed University of Artificial Intelligence\n$^{3}$Amazon FAR",
+      "<b>Date:</b> June 18, 2026\n<b>Author E-mails:</b> hwl@umd.edu, shaoxiong@illinois.edu\n" +
+        "<b>Project Page:</b> https://guava-harness.github.io\n<b>Code:</b> https://github.com/hdacnw/guava-release",
+    ]);
+  });
+
+  it("keeps line breaks before the entries of a reference block", () => {
+    const layout = analyze([
+      page(
+        [["bf", "References", 12]],
+        // The end of an entry from the column before, then a whole one.
+        [670, [["rm", "other things. In Proceedings of ICML, 2024.", 10, 0, 10]]],
+        [["rm", "[2] Carol Lee. Vision language models for manipulation tasks and"]],
+        [["rm", "other things. In Proceedings of NeurIPS, 2025.", 10, 0, 10]],
+        [],
+        filler,
+      ),
+    ]);
+    expect(layout.blocks[1]!.text).toBe(
+      "other things. In Proceedings of ICML, 2024.\n[2] Carol Lee. Vision language models for manipulation tasks and other things. In Proceedings of NeurIPS, 2025.",
+    );
   });
 });
 
