@@ -5,7 +5,7 @@
 import { guess } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 11;
+export const LAYOUT_VERSION = 12;
 
 export interface TextItem {
   str: string;
@@ -60,7 +60,10 @@ export interface Block {
   h: number;
   size: number;
   lines: number;
-  kind: "text" | "heading" | "caption" | "reference";
+  kind: "text" | "heading" | "caption" | "reference" | "cell";
+  /** How a table's cell (kind "cell") is set in its box, if not flush left:
+   * centred, or flush right. */
+  align?: "center" | "right";
   /** The block's text, with the spans set in bold within it, if any, marked
    * <b>…</b>, those in italics <i>…</i>, the underlined ones <u>…</u>, and
    * its sub- and superscripts written as inline math, $_{…}$ and $^{…}$
@@ -129,6 +132,7 @@ interface RawBlock {
   styled: Styled;
   kind: Block["kind"] | "skip";
   heading: boolean;
+  align?: Block["align"];
 }
 
 export function mul(m: number[], n: number[]): number[] {
@@ -849,7 +853,7 @@ function firstWordWidth(l: Line): number {
 function lineBreaks(b: RawBlock): Set<number> {
   const empty = new Set<number>();
   const ls = b.lines;
-  if (ls.length < 2 || b.kind === "heading" || b.kind === "caption" || b.kind === "skip") return empty;
+  if (ls.length < 2 || b.kind === "heading" || b.kind === "caption" || b.kind === "cell" || b.kind === "skip") return empty;
   const s = b.size;
   // Every line must sit on its own baseline (skip paragraphs with inline
   // math fragments merged in by inside()).
@@ -1058,8 +1062,16 @@ export function analyze(pages: PageText[]): Layout {
         if (r.italic) faces.italic.add(r.font);
       }
 
+  // Each page's tables first: their lines are cells, not paragraphs.
   const ordered: RawBlock[] = [];
-  pages.forEach((p, i) => ordered.push(...order(blocksOf(i + 1, allLines[i]!, st), p.width)));
+  pages.forEach((p, i) => {
+    const lines = allLines[i]!;
+    const tables = tablesOf(lines, p.rules ?? [], p.fonts ?? {});
+    for (const t of tables) t.cells = cellsOf(t, i + 1, p.rules ?? [], p.fonts ?? {});
+    const taken = new Set(tables.flatMap((t) => [...t.lines]));
+    const rest = taken.size ? lines.filter((l) => !taken.has(l)) : lines;
+    ordered.push(...orderTables(blocksOf(i + 1, rest, st), tables, p.width));
+  });
 
   // Page 1: above the abstract, the title is translated, not the authors,
   // affiliations and notices.
@@ -1068,6 +1080,7 @@ export function analyze(pages: PageText[]): Layout {
     const above = ordered.filter((b) => b.page === 1 && b !== abs && b.bottom <= abs.top + 1);
     const title = Math.max(0, ...above.map((b) => b.size));
     for (const b of above) {
+      if (b.kind === "cell") continue;
       if (b.size >= title * 0.95 && /\p{L}{2}/u.test(b.text)) b.kind = "heading";
       else b.kind = "skip";
     }
@@ -1080,7 +1093,7 @@ export function analyze(pages: PageText[]): Layout {
       continue;
     }
     if (inRefs && b.kind === "heading" && !/^\[\d+\]/.test(b.text)) inRefs = false;
-    if (inRefs && b.kind !== "skip") b.kind = "reference";
+    if (inRefs && b.kind !== "skip" && b.kind !== "cell") b.kind = "reference";
   }
 
   // Line-list blocks keep their explicit line breaks in block text.
@@ -1114,6 +1127,7 @@ export function analyze(pages: PageText[]): Layout {
       size: round(b.size),
       lines: b.lines.length,
       kind: b.kind,
+      ...(b.align ? { align: b.align } : {}),
       text: b.kind === "heading" ? unmarked(b.text) : markup(b.styled, b.text, faces),
     });
   }
@@ -1144,7 +1158,7 @@ function following(ordered: RawBlock[], i: number): { j: number; labels: boolean
   for (let j = i + 1; j < ordered.length; j++) {
     const c = ordered[j]!;
     if (c.page > a.page + 1) return undefined;
-    if (c.kind === "skip" || c.kind === "caption") continue;
+    if (c.kind === "skip" || c.kind === "caption" || c.kind === "cell") continue;
     if ((c.kind === "text" || c.kind === "heading") && inFigure(ordered, j, a.x1 - a.x0)) {
       labels ||= c.kind === "heading";
       continue;
@@ -1164,6 +1178,7 @@ function inFigure(ordered: RawBlock[], k: number, width: number): boolean {
   const c = ordered[k]!;
   const short = (b: RawBlock) =>
     b.kind === "skip" ||
+    b.kind === "cell" ||
     b.kind === "heading" ||
     (b.kind === "text" && (!prose(b.text) || (b.lines.length <= 2 && b.x1 - b.x0 < 0.7 * width && !ends.test(b.text))));
   if (!short(c)) return false;
@@ -1239,7 +1254,7 @@ function goesOn(ordered: RawBlock[], i: number, j: number, labels: boolean, st: 
     if (!gap(c) || (c.page === a.page && c.top >= notes - 0.5 * s)) continue;
     const h = pages[c.page - 1]!.height;
     if (c.kind === "caption") caption = true;
-    else if ((c.kind === "skip" || !prose(c.text)) && c.size >= 0.9 * s && c.top > 0.09 * h && c.bottom < 0.91 * h) apart = true;
+    else if ((c.kind === "skip" || c.kind === "cell" || !prose(c.text)) && c.size >= 0.9 * s && c.top > 0.09 * h && c.bottom < 0.91 * h) apart = true;
   }
   if (apart && !caption) return false;
   if (b.page === a.page + 1) return true;
@@ -1278,6 +1293,425 @@ function overlap(a: Map<string, number>, b: Map<string, number>): number {
 
 function round(x: number) {
   return Math.round(x * 100) / 100;
+}
+
+// ------------------------------------------------------------ tables
+//
+// A table's text is not paragraphs: each of its cells is read on its own,
+// across a row, and a column of row names is no paragraph, however close its
+// lines are set. So the tables of a page are found first, from its lines,
+// and each cell of text in them becomes a block of its own (kind "cell"),
+// laid out in the cell's box; their numbers are not translated, and make no
+// block. Finding them is conservative: a table is a run of rows with
+// numbers in them, the numbers of its rows lined up, right below its
+// caption ("Table 2: …") or right above it.
+
+/** A table's caption: its label, "Table 3:", "Table 1 Harness study …",
+ * "TABLE II.", then a stop or a capitalised word, so not a sentence that
+ * names a table ("Table 6 demonstrates …"). */
+const tableCaptionRE = /^(?:Table|TABLE)\s*(?:[A-Z]?\d+(?:\.\d+)?|[IVXL]+)(?=\s*[.:|]|\s+[\p{Lu}(]|$)/u;
+/** The marks a table writes for a missing or failed value. */
+const placeholderRE = /^(?:[-–—−]+|[✓✔✗✘×]|N\/A|n\/a|OOM|OOT|NaN|∞)$/;
+/** A word of a cell that is worth translating: in lower or title case, so
+ * not a name set in capitals or in camel case (PiQA, COPA, FlexGen), nor a
+ * model's (GPT-5.4, OPT-13B). */
+const cellWordRE = /^[(\["“'‘]*\p{Lu}?\p{Ll}{2,}(?:[-'’]\p{Ll}+)*[)\]"”'’.,;:!?%]*$/u;
+
+/** How far apart, in ems, the pieces of a row are to be cells of their own
+ * as rows are first read (rowOf): more than a space between words. */
+const CELL_GAP = 0.6;
+/** The most rows of text a table may have in a row (headings and the names
+ * of groups of rows), and before its first row of numbers. */
+const TEXT_ROWS = 4;
+/** The furthest apart, in ems, two rows of a table may be, baseline to
+ * baseline, and how far below (or above) its caption its first row is. */
+const ROW_GAP = 2.5;
+const CAPTION_GAP = 5;
+
+/** A stretch of a table's row: runs set close together, as one cell. */
+interface Piece {
+  runs: Run[];
+  /** Where its ink starts and ends: the runs' trailing spaces left out. */
+  x0: number;
+  x1: number;
+  top: number;
+  bottom: number;
+  line: Line;
+  /** It is a number, or a mark that stands for one (dataLike). */
+  data: boolean;
+}
+
+/** A row of a table: the lines on one baseline, split into pieces. */
+interface TableRow {
+  lines: Line[];
+  pieces: Piece[];
+  base: number;
+  top: number;
+  bottom: number;
+  size: number;
+}
+
+/** A table found on a page: its rows, the lines they take, and its box. */
+interface Table {
+  rows: TableRow[];
+  lines: Set<Line>;
+  x0: number;
+  x1: number;
+  top: number;
+  bottom: number;
+  /** Its cells of text, in reading order (cellsOf). */
+  cells: RawBlock[];
+}
+
+/** dataLike reports whether a cell's text is a number, or a mark that
+ * stands for one: digits with little else ("82.9", "0.6 (8, C)", "6.7B"),
+ * or a dash, a tick, "OOM". */
+function dataLike(text: string): boolean {
+  const s = text.replace(/\s+/g, "");
+  if (!s) return false;
+  if (placeholderRE.test(s)) return true;
+  const digits = (s.match(/\d/g) ?? []).length;
+  return digits > 0 && letters(s) <= 0.3 * s.length;
+}
+
+/** inkOf is where a run's characters start and end, its leading and
+ * trailing spaces left out: pdf.js gives a cell's run with the space after
+ * it, as wide as the gap to the next column. */
+function inkOf(r: Run, fonts: Record<string, FontInfo>): [number, number] | null {
+  const a = r.str.search(/\S/);
+  if (a < 0) return null;
+  const b = r.str.trimEnd().length;
+  if (a === 0 && b === r.str.length) return [r.x0, r.x1];
+  const e = charEdges(r, fonts[r.font]?.widths);
+  return [e[a]!, e[b]!];
+}
+
+/** inkLine is a line's ink, from the first character of its runs to the
+ * last. */
+function inkLine(l: Line, fonts: Record<string, FontInfo>): [number, number] {
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  for (const r of l.runs) {
+    const k = inkOf(r, fonts);
+    if (k) ((x0 = Math.min(x0, k[0])), (x1 = Math.max(x1, k[1])));
+  }
+  return x0 <= x1 ? [x0, x1] : [l.x0, l.x1];
+}
+
+/** piecesOf splits a line's runs into pieces wherever join says two runs
+ * next to each other are apart: runs a gap of more than CELL_GAP apart,
+ * as rows are first read. */
+function piecesOf(l: Line, fonts: Record<string, FontInfo>, join?: (a: Run, b: Run, gap: number) => boolean): Piece[] {
+  const runs = l.runs
+    .map((r) => ({ r, ink: inkOf(r, fonts) }))
+    .filter((x): x is { r: Run; ink: [number, number] } => !!x.ink)
+    .sort((a, b) => a.ink[0] - b.ink[0]);
+  const out: Piece[] = [];
+  for (const { r, ink } of runs) {
+    const cur = out[out.length - 1];
+    const gap = cur ? ink[0] - cur.x1 : Infinity;
+    const close = cur && (join ? join(cur.runs[cur.runs.length - 1]!, r, gap) : gap <= CELL_GAP * l.size);
+    if (cur && close) {
+      cur.runs.push(r);
+      cur.x1 = Math.max(cur.x1, ink[1]);
+      cur.top = Math.min(cur.top, r.top);
+      cur.bottom = Math.max(cur.bottom, r.bottom);
+    } else out.push({ runs: [r], x0: ink[0], x1: ink[1], top: r.top, bottom: r.bottom, line: l, data: false });
+  }
+  for (const p of out) p.data = dataLike(p.runs.map((r) => r.str).join(""));
+  return out;
+}
+
+/** pieceLine makes a piece's runs a line of their own, with its text. */
+function pieceLine(p: Piece): Line {
+  const l = newLine(p.runs[0]!);
+  for (const r of p.runs.slice(1)) addRun(l, r);
+  l.x0 = p.x0;
+  l.x1 = p.x1;
+  finishLine(l);
+  return l;
+}
+
+/** A data row has a number after its first piece: a row of a table, not a
+ * numbered line of an algorithm or a list ("3: for i = 1 to n"). */
+const dataRow = (r: TableRow) => r.pieces.length >= 2 && r.pieces.some((p, i) => i > 0 && p.data);
+
+/** tablesOf finds the tables of a page, by their captions (tableCaptionRE):
+ * below one, or above it, the rows with numbers in them (tableAt). */
+function tablesOf(lines: Line[], rules: Rule[], fonts: Record<string, FontInfo>): Table[] {
+  const out: Table[] = [];
+  const used = new Set<Line>();
+  const sorted = lines.slice().sort((a, b) => a.base - b.base || a.x0 - b.x0);
+  for (const cap of sorted) {
+    if (used.has(cap) || !tableCaptionRE.test(cap.text)) continue;
+    const caption = captionOf(sorted, cap, rules, fonts);
+    const free = sorted.filter((l) => !used.has(l) && !caption.includes(l));
+    const t = tableAt(free, caption, rules, fonts, 1) ?? tableAt(free, caption, rules, fonts, -1);
+    if (!t) continue;
+    for (const l of [...caption, ...t.lines]) used.add(l);
+    out.push(t);
+  }
+  return out;
+}
+
+/** captionOf finds the lines of the caption that starts at line cap: the
+ * lines right below it, set as it is, left aligned or centred with it, and
+ * no rule between them (a table's \toprule under the caption). */
+function captionOf(sorted: Line[], cap: Line, rules: Rule[], fonts: Record<string, FontInfo>): Line[] {
+  const out = [cap];
+  const [c0, c1] = inkLine(cap, fonts);
+  for (let i = sorted.indexOf(cap) + 1; i < sorted.length; i++) {
+    const last = out[out.length - 1]!;
+    const l = sorted[i]!;
+    const s = last.size;
+    const d = l.base - last.base;
+    if (d < 0.5 * s) continue;
+    if (d > 1.6 * s) break;
+    const [x0, x1] = inkLine(l, fonts);
+    const aligned = Math.abs(x0 - c0) <= s || Math.abs((x0 + x1) / 2 - (c0 + c1) / 2) <= 2 * s;
+    if (Math.abs(l.size - s) > 0.6 || !aligned || x1 > Math.max(c1, last.x1) + s) continue;
+    if (rules.some((u) => u.y0 > last.bottom - 0.2 * s && u.y1 < l.top + 0.2 * s && u.x1 > x0 && u.x0 < x1)) break;
+    out.push(l);
+  }
+  return out;
+}
+
+/** tableAt finds the table that a caption's lines are above (dir 1) or below
+ * (-1): the rows next to it, each close to the last, and in the caption's
+ * stretch of the page (widened to take in a table wider than it), up to the
+ * first that is not a row of a table (a line of prose) or comes too far
+ * away. Its rows of text (headings, the names of groups of rows) are at
+ * most TEXT_ROWS in a row; under its caption, those after its last row of
+ * numbers are not its own; above its caption, those above its top rule,
+ * or with a single cell, are not. A table has two rows of numbers or more,
+ * the numbers of two of them lined up, and three rows or two rules. */
+function tableAt(free: Line[], caption: Line[], rules: Rule[], fonts: Record<string, FontInfo>, dir: 1 | -1): Table | null {
+  const inks = caption.map((l) => inkLine(l, fonts));
+  const s0 = caption[0]!.size;
+  let w0 = Math.min(...inks.map((k) => k[0])) - 0.5 * s0;
+  let w1 = Math.max(...inks.map((k) => k[1])) + 0.5 * s0;
+  const edge = dir === 1 ? Math.max(...caption.map((l) => l.bottom)) : Math.min(...caption.map((l) => l.top));
+  const lines = dir === 1 ? free.filter((l) => l.top >= edge - 1) : free.filter((l) => l.bottom <= edge + 1).reverse();
+  const rows: TableRow[] = [];
+  let texts = 0;
+  for (let i = 0; i < lines.length; ) {
+    // The lines on this baseline.
+    const first = lines[i]!;
+    const band: Line[] = [];
+    while (i < lines.length && Math.abs(lines[i]!.base - first.base) <= 0.35 * Math.max(first.size, lines[i]!.size)) band.push(lines[i++]!);
+    const inside: Line[] = [];
+    let stop = false;
+    for (const l of band) {
+      const [x0, x1] = inkLine(l, fonts);
+      if (x0 >= w0 && x1 <= w1) inside.push(l);
+      else if (Math.min(x1, w1) - Math.max(x0, w0) <= l.size) continue; // beside the table
+      else if (prose(l.text) && x1 - x0 >= 12 * l.size) stop = true; // a paragraph across it
+      else inside.push(l), (w0 = Math.min(w0, x0)), (w1 = Math.max(w1, x1));
+    }
+    if (stop) break;
+    if (!inside.length) continue;
+    const size = Math.max(...inside.map((l) => l.size));
+    const prev = rows[rows.length - 1];
+    const top = Math.min(...inside.map((l) => l.top));
+    const bottom = Math.max(...inside.map((l) => l.bottom));
+    const near = prev ? Math.abs(first.base - prev.base) <= ROW_GAP * Math.max(size, prev.size) : (dir === 1 ? top - edge : edge - bottom) <= CAPTION_GAP * size;
+    if (!near) break;
+    const row: TableRow = { lines: inside, pieces: inside.flatMap((l) => piecesOf(l, fonts)).sort((a, b) => a.x0 - b.x0), base: first.base, top, bottom, size };
+    if (dataRow(row)) texts = 0;
+    else {
+      // A row of text: headings, the name of a group of rows, or a cell
+      // wrapped onto a line of its own; a line of prose ends the table.
+      const wide = row.pieces.some((p) => p.x1 - p.x0 > 0.6 * (w1 - w0) && prose(p.line.text) && p.line.text.split(" ").length >= 6);
+      if (wide || ++texts > TEXT_ROWS) break;
+    }
+    rows.push(row);
+  }
+  if (dir === -1) rows.reverse();
+  // Under its caption, its rows end with its last row of numbers.
+  let lastData = rows.length - 1;
+  while (lastData >= 0 && !dataRow(rows[lastData]!)) lastData--;
+  const firstData = rows.findIndex(dataRow);
+  if (lastData < 0) return null;
+  let kept = dir === 1 ? rows.slice(0, lastData + 1) : rows;
+  if (dir === -1) {
+    // Above its caption, its headings are those below its top rule, or
+    // with more than one cell (a paragraph's last line has one).
+    const span = (r: TableRow) => [Math.min(...r.pieces.map((p) => p.x0)), Math.max(...r.pieces.map((p) => p.x1))] as const;
+    const [d0, d1] = span(kept[firstData]!);
+    const top = rules.filter((u) => u.x1 - u.x0 >= 0.6 * (d1 - d0) && u.x0 < d1 && u.x1 > d0 && u.y1 <= kept[firstData]!.top).map((u) => u.y0);
+    const ruleTop = top.length ? Math.max(...top) : -Infinity;
+    let k = firstData;
+    while (k > 0 && (kept[k - 1]!.top >= ruleTop || (ruleTop === -Infinity && kept[k - 1]!.pieces.length >= 2))) k--;
+    kept = kept.slice(k);
+  }
+  const data = kept.filter(dataRow);
+  if (data.length < 2) return null;
+  // The numbers of two rows lined up, as in a column.
+  const nums = data.map((r) => r.pieces.filter((p, i) => i > 0 && p.data));
+  const lined = nums.some((a, i) =>
+    nums.some((b, j) => j !== i && a.some((p) => b.some((q) => Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0) >= 0.5 * Math.min(p.x1 - p.x0, q.x1 - q.x0)))),
+  );
+  if (!lined) return null;
+  const x0 = Math.min(...kept.flatMap((r) => r.pieces.map((p) => p.x0)));
+  const x1 = Math.max(...kept.flatMap((r) => r.pieces.map((p) => p.x1)));
+  const top = Math.min(...kept.map((r) => r.top));
+  const bottom = Math.max(...kept.map((r) => r.bottom));
+  const s = median(kept.map((r) => r.size));
+  const ruled = rules.filter((u) => u.x1 - u.x0 >= 0.6 * (x1 - x0) && u.x0 < x1 && u.x1 > x0 && u.y0 > top - 2 * s && u.y1 < bottom + 2 * s).length;
+  if (data.length < 3 && ruled < 2) return null;
+  return { rows: kept, lines: new Set(kept.flatMap((r) => r.lines)), x0, x1, top, bottom, cells: [] };
+}
+
+/** columnsOf finds a table's columns, where its rows of numbers have ink:
+ * the stretches of the page their pieces cover, apart. */
+function columnsOf(t: Table): [number, number][] {
+  const spans = t.rows
+    .filter(dataRow)
+    .flatMap((r) => r.pieces.map((p) => [p.x0, p.x1] as [number, number]))
+    .sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of spans) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/** A cell of a table as cellsOf builds it: its lines, and where it is. */
+interface Cell {
+  pieces: Piece[];
+  row: number;
+  /** The columns its first piece is in, by index (columnsOf). */
+  c0: number;
+  c1: number;
+  /** It is the only piece of its row. */
+  alone: boolean;
+}
+
+/** cellsOf finds the cells of text of a table, each a block: the pieces of
+ * its lines, split where the columns are (columnsOf), and a cell's line
+ * that goes on in a line of its own below it (a row name too long for its
+ * column) joined to it. A cell of numbers, or of names alone (GPT-5.4,
+ * PiQA), makes no block. A block's box is the cell's ink, widened to its
+ * column, as far as no other cell is in the way: so its translation is laid
+ * out in its own column, never over the numbers beside it nor across a
+ * column's rule. A cell set centred or flush right in its column, or
+ * centred in the table (the name of a group of rows), is so marked (align). */
+function cellsOf(t: Table, page: number, rules: Rule[], fonts: Record<string, FontInfo>): RawBlock[] {
+  const cols = columnsOf(t);
+  // The column a run is in, by its middle, or the nearest; and whether it
+  // is in it.
+  const colOf = (r: Run): [number, boolean] => {
+    const k = inkOf(r, fonts)!;
+    const mid = (k[0] + k[1]) / 2;
+    let best = 0;
+    let d = Infinity;
+    cols.forEach(([a, b], i) => {
+      const e = mid < a ? a - mid : mid > b ? mid - b : 0;
+      if (e < d) ((best = i), (d = e));
+    });
+    return [best, d === 0];
+  };
+  // Runs close together are one cell, and so are runs in one column (a
+  // heading's words set apart, "w. Local"); runs further apart outside the
+  // columns (headings over row names) are not.
+  const join = (s: number) => (a: Run, b: Run, gap: number) => {
+    if (gap <= CELL_GAP * s) return true;
+    const [ca, ina] = colOf(a);
+    const [cb, inb] = colOf(b);
+    return ca === cb && ina && inb;
+  };
+  const cells: Cell[] = [];
+  t.rows.forEach((row, ri) => {
+    const pieces = row.lines.flatMap((l) => piecesOf(l, fonts, join(l.size)));
+    for (const p of pieces) {
+      const cs = p.runs.map((r) => colOf(r)[0]);
+      cells.push({ pieces: [p], row: ri, c0: Math.min(...cs), c1: Math.max(...cs), alone: pieces.length === 1 });
+    }
+  });
+  // A line that goes on with the cell above it, in a row without numbers
+  // or below one: the same font, where it starts or centred on it, and no
+  // rule between.
+  const hasData = t.rows.map(dataRow);
+  for (let i = cells.length - 1; i >= 0; i--) {
+    const c = cells[i]!;
+    const p = c.pieces[0]!;
+    const above = cells.filter((a) => a.row === c.row - 1 && a.c0 <= c.c1 && a.c1 >= c.c0 && !a.pieces.some((q) => q.data));
+    if (above.length !== 1 || p.data || (hasData[c.row] && hasData[c.row - 1])) continue;
+    const a = above[0]!;
+    const q = a.pieces[a.pieces.length - 1]!;
+    const s = Math.max(p.line.size, q.line.size);
+    const lq = pieceLine(q);
+    const lp = pieceLine(p);
+    const ok =
+      p.line.base - q.line.base <= 1.35 * s &&
+      p.runs[0]!.font === q.runs[q.runs.length - 1]!.font &&
+      (Math.abs(p.x0 - a.pieces[0]!.x0) <= 1.5 * s || Math.abs((p.x0 + p.x1) / 2 - (q.x0 + q.x1) / 2) <= s) &&
+      continues(lq, lp) &&
+      !rules.some((u) => u.y0 > q.bottom - 0.2 * s && u.y1 < p.top + 0.2 * s && u.x1 > p.x0 && u.x0 < p.x1);
+    if (!ok) continue;
+    a.pieces.push(p);
+    a.alone &&= c.alone;
+    cells.splice(i, 1);
+  }
+  const out: { b: RawBlock; row: number }[] = [];
+  const all = cells.flatMap((c) => c.pieces);
+  for (const c of cells) {
+    const lines = c.pieces.map(pieceLine);
+    const text = joinLines(lines).text.normalize("NFKC").replace(/\s+/g, " ").trim();
+    const words = text.split(" ");
+    if (c.pieces.some((p) => p.data) || !words.some((w) => cellWordRE.test(w))) continue;
+    const x0 = Math.min(...c.pieces.map((p) => p.x0));
+    const x1 = Math.max(...c.pieces.map((p) => p.x1));
+    const top = Math.min(...c.pieces.map((p) => p.top));
+    const bottom = Math.max(...c.pieces.map((p) => p.bottom));
+    const s = median(lines.map((l) => l.size));
+    // Its column, or, alone in its row, the table.
+    const [k0, k1] = c.alone ? [t.x0, t.x1] : [Math.min(x0, cols[c.c0]![0]), Math.max(x1, cols[c.c1]![1])];
+    const mid = (x0 + x1) / 2;
+    const align: RawBlock["align"] =
+      x0 - k0 <= 0.5 * s ? undefined : Math.abs(mid - (k0 + k1) / 2) <= (c.alone ? 1.5 : 0.5) * s ? "center" : !c.alone && k1 - x1 <= 0.5 * s ? "right" : undefined;
+    // As far as the column goes, short of any other cell beside it.
+    let lo = k0;
+    let hi = c.alone && !align ? Math.max(x1, cols[c.c1]?.[1] ?? x1) : k1;
+    for (const q of all) {
+      if (c.pieces.includes(q) || q.bottom <= top || q.top >= bottom) continue;
+      if (q.x0 >= x1) hi = Math.min(hi, q.x0 - 0.5 * s);
+      else if (q.x1 <= x0) lo = Math.max(lo, q.x1 + 0.5 * s);
+    }
+    hi = Math.max(hi, x1);
+    lo = Math.min(lo, x0);
+    let [b0, b1] = align === "center" ? [mid - Math.min(mid - lo, hi - mid), mid + Math.min(mid - lo, hi - mid)] : align === "right" ? [lo, x1] : [x0, hi];
+    b0 = Math.min(b0, x0);
+    b1 = Math.max(b1, x1);
+    const b: RawBlock = {
+      page, lines, x0: b0, x1: b1, top, bottom, size: s, fonts: new Map(), text, styled: joinLines(lines), kind: "cell", heading: false,
+      ...(align ? { align } : {}),
+    };
+    let chars = 0;
+    for (const l of lines)
+      for (const r of l.runs) {
+        const n = r.str.trim().length;
+        b.fonts.set(r.font, (b.fonts.get(r.font) ?? 0) + n);
+        chars += n;
+      }
+    for (const [k, n] of b.fonts) b.fonts.set(k, n / Math.max(chars, 1));
+    out.push({ b, row: c.row });
+  }
+  // In reading order: row by row, across.
+  return out.sort((a, b) => a.row - b.row || a.b.x0 - b.b.x0).map((c) => c.b);
+}
+
+/** orderTables puts a page's blocks in reading order (order), each table's
+ * cells together, in their own order, where the table is. */
+function orderTables(blocks: RawBlock[], tables: Table[], pageWidth: number): RawBlock[] {
+  const stand = new Map<RawBlock, RawBlock[]>();
+  for (const t of tables) {
+    if (!t.cells.length) continue;
+    stand.set({ ...t.cells[0]!, x0: t.x0, x1: t.x1, top: t.top, bottom: t.bottom }, t.cells);
+  }
+  return order([...blocks, ...stand.keys()], pageWidth).flatMap((b) => stand.get(b) ?? [b]);
 }
 
 // ------------------------------------------------------------ inline style
