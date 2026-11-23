@@ -26,6 +26,7 @@ import {
   rectangle,
   rgb,
   setCharacterSpacing,
+  StandardFonts,
 } from "pdf-lib";
 import type { RGB } from "./backdrop";
 import { fitLeading } from "./fit";
@@ -75,6 +76,10 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
   const bold = new Face(await doc.embedFont(inp.bold, { subset: true }));
   // The symbols of formulas the Chinese fonts lack (⊂ ℝ ⊤ ⟨ ⟩ …).
   const symbols = inp.symbols?.length ? new Face(await doc.embedFont(inp.symbols, { subset: true })) : undefined;
+  // Code (<code>…</code>) in Courier, one of the PDF's standard fonts, which
+  // takes no room in the file; only where a translation has some.
+  const hasCode = [...inp.items.values()].some((t) => t.includes("<code>"));
+  const mono = hasCode ? { regular: new Face(await doc.embedFont(StandardFonts.Courier)), bold: new Face(await doc.embedFont(StandardFonts.CourierBold)) } : undefined;
   const byPage = new Map<number, Block[]>();
   // Every block of a page, translated or not, bounds the others' rooms.
   const allByPage = new Map<number, Block[]>();
@@ -99,7 +104,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
       const text = asLaidOut(b.text, inp.items.get(b.id)!);
       const links = linksIn(b, vp.links ?? []);
       const marked = markLinks(text, matchLinks(text, links, b.text));
-      return { b, links, ...layBlock(b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols) };
+      return { b, links, ...layBlock(b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols, mono) };
     });
     // The original's words go from where the translations go: each
     // block's, and those in what a translation takes past its block that
@@ -329,11 +334,17 @@ interface FontkitFont {
 class Face {
   private widths = new Map<string, number>();
   private fk: FontkitFont | null;
+  /** The characters a standard font (Courier) can encode, which has no
+   * fontkit font. */
+  private chars: Set<number> | null = null;
   readonly font: PDFFont;
   constructor(font: PDFFont) {
     this.font = font;
-    // The fontkit font behind pdf-lib's embedder, to ask for glyphs.
-    this.fk = (font as unknown as { embedder?: { font?: FontkitFont } }).embedder?.font ?? null;
+    // The fontkit font behind pdf-lib's embedder, to ask for glyphs; a
+    // standard font's embedder has an AFM font instead.
+    const kit = (font as unknown as { embedder?: { font?: FontkitFont } }).embedder?.font;
+    this.fk = typeof kit?.hasGlyphForCodePoint === "function" ? kit : null;
+    if (!this.fk) this.chars = new Set(font.getCharacterSet());
     // Map characters to glyphs by the font's cmap alone. fontkit's shaping
     // applies the font's substitutions whatever features are asked for, and
     // Chinese fonts substitute punctuation (centred, Traditional Chinese
@@ -356,6 +367,7 @@ class Face {
   }
   /** has tells whether the font has a glyph for the character ch. */
   has(ch: string): boolean {
+    if (this.chars) return this.chars.has(ch.codePointAt(0)!);
     return !this.fk || this.fk.hasGlyphForCodePoint(ch.codePointAt(0)!);
   }
 }
@@ -394,12 +406,12 @@ const mathSymbol = /[×÷±\u2100-\u214F\u2190-\u21FF\u2200-\u23FF\u27C0-\u27FF\
 
 /**
  * inFaces splits text into stretches, each in the face that has its
- * glyphs: own, the text's face, or symbols, which goes first for the
- * symbols of formulas. A character neither has goes to its stand-in
- * (substitutes, or its decomposition) where they have that, or is dropped.
- * Spaces stay in own.
+ * glyphs: own, the text's face, then alt, if given (the text's own face,
+ * for code set in Courier), or symbols, which goes first for the symbols of
+ * formulas. A character none has goes to its stand-in (substitutes, or its
+ * decomposition) where they have that, or is dropped. Spaces stay in own.
  */
-export function inFaces<F extends Metrics>(text: string, own: F, symbols?: F): { text: string; face: F }[] {
+export function inFaces<F extends Metrics>(text: string, own: F, symbols?: F, alt?: F): { text: string; face: F }[] {
   const out: { text: string; face: F }[] = [];
   const put = (t: string, face: F) => {
     const last = out[out.length - 1];
@@ -409,7 +421,7 @@ export function inFaces<F extends Metrics>(text: string, own: F, symbols?: F): {
   const faceOf = (ch: string): F | undefined => {
     if (ch === " ") return own;
     if (symbols && mathSymbol.test(ch) && symbols.has(ch)) return symbols;
-    return own.has(ch) ? own : symbols?.has(ch) ? symbols : undefined;
+    return own.has(ch) ? own : alt?.has(ch) ? alt : symbols?.has(ch) ? symbols : undefined;
   };
   for (const ch of text) {
     if (linkMark.test(ch)) continue;
@@ -442,6 +454,10 @@ interface Run {
   italic?: boolean;
   /** Underlined (<u>…</u>). */
   underline?: boolean;
+  /** Code (<code>…</code>), in a monospaced font. */
+  code?: boolean;
+  /** Its colour, "#rrggbb" (<c=#rrggbb>…</c>), if not the ink's. */
+  color?: string;
   /** In the link of this index (markLinks). */
   link?: number;
 }
@@ -697,7 +713,9 @@ export function latex(src: string): Run[] {
 
 /** runsOf splits a translation into text and inline math, in bold where
  * it marks <b>…</b>, in italics where it marks <i>…</i>, underlined where
- * it marks <u>…</u>, and in a link where markLinks marked one. */
+ * it marks <u>…</u>, as code where it marks <code>…</code> (which has no
+ * math), in a colour where it marks <c=#rrggbb>…</c>, and in a link where
+ * markLinks marked one. */
 export function runsOf(text: string): Run[] {
   const out: Run[] = [];
   const re = /\$([^$\n]{1,400}?)\$/g;
@@ -706,15 +724,19 @@ export function runsOf(text: string): Run[] {
     const prev = out[out.length - 1];
     if (
       prev && prev.script === r.script && prev.inner === r.inner && !!prev.bold === !!r.bold && !!prev.italic === !!r.italic &&
-      !!prev.underline === !!r.underline && prev.link === r.link
+      !!prev.underline === !!r.underline && !!prev.code === !!r.code && prev.color === r.color && prev.link === r.link
     ) prev.text += r.text;
     else out.push({ ...r });
   };
-  for (const { text: part, bold, italic, underline } of inlineRuns(text)) {
-    const under = underline ? { underline } : {};
+  for (const { text: part, bold, italic, underline, code, color } of inlineRuns(text)) {
+    const under = { ...(underline ? { underline } : {}), ...(code ? { code } : {}), ...(color ? { color } : {}) };
     const words = (t: string) => {
       for (const p of linkParts(t, state)) add({ text: p.text, script: 0, bold, italic, ...under, ...(p.link !== undefined ? { link: p.link } : {}) });
     };
+    if (code) {
+      words(part);
+      continue;
+    }
     let last = 0;
     for (let m = re.exec(part); m; m = re.exec(part)) {
       words(part.slice(last, m.index));
@@ -750,6 +772,8 @@ export interface Atom<F extends Metrics = Face> {
   italic?: boolean;
   /** Underlined. */
   underline?: boolean;
+  /** Its colour, "#rrggbb", if not the ink's. */
+  color?: string;
   /** Width at size 1. */
   w: number;
   /** In the link of this index (markLinks). */
@@ -775,8 +799,9 @@ const scale = (s: Script, inner?: Script) => (s === 0 ? 1 : inner ? 0.55 : 0.7);
 const rise = (s: Script, inner?: Script) => (s === 1 ? 0.36 : s === -1 ? -0.14 : 0) + (inner === 1 ? 0.22 : inner === -1 ? -0.1 : 0);
 
 /** atomsOf breaks runs into what a line may break between, in face, or
- * in bold for bold runs, slanted for italic ones and underlined for
- * underlined ones. What their font has
+ * in bold for bold runs, in mono (Courier) for code, falling back to the
+ * text's face where Courier has no glyph, slanted for italic ones,
+ * underlined for underlined ones and in their colours. What their font has
  * no glyph for is set in symbols, when it has the glyph: each atom is in
  * the face that draws it, which measures it. It keeps the Chinese rules
  * for line breaks, no closing punctuation at the start of a line and no
@@ -784,19 +809,21 @@ const rise = (s: Script, inner?: Script) => (s === 1 ? 0.36 : s === -1 ? -0.14 :
  * their script and face; it glues a marker to the item it opens, and lets
  * URLs and e-mails break after a /, . or @ (splitBreakable). A line break
  * in the text (a line list's, layout.ts) is an atom of its own, hard. */
-export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F, symbols?: F): Atom<F>[] {
+export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F, symbols?: F, mono?: { regular: F; bold: F }): Atom<F>[] {
   const atoms: Atom<F>[] = [];
   for (const r of runs) {
-    const own = r.bold ? bold : face;
+    const text = r.bold ? bold : face;
+    const own = r.code && mono ? (r.bold ? mono.bold : mono.regular) : text;
+    const alt = own === text ? undefined : text;
     r.text.split("\n").forEach((line, n) => {
       if (n) atoms.push({ text: "\n", script: 0, face: own, space: false, hard: true, w: 0 });
       if (!line) return;
-      for (const { text, face: f } of inFaces(line.replace(/\s+/g, " "), own, symbols)) {
+      for (const { text, face: f } of inFaces(line.replace(/\s+/g, " "), own, symbols, alt)) {
         for (const [t] of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
           for (const { text: c, allowBreak } of t.startsWith(" ") || cjk.test(t) ? [{ text: t }] : splitBreakable(t)) {
             atoms.push({
               text: c, script: r.script, ...(r.inner ? { inner: r.inner } : {}), face: f, space: t.startsWith(" "), italic: !!r.italic,
-              ...(r.underline ? { underline: true } : {}), ...(allowBreak ? { allowBreak } : {}),
+              ...(r.underline ? { underline: true } : {}), ...(r.color ? { color: r.color } : {}), ...(allowBreak ? { allowBreak } : {}),
               w: f.width(c) * scale(r.script, r.inner), ...(r.link !== undefined ? { link: r.link } : {}),
             });
           }
@@ -993,8 +1020,8 @@ interface Laid {
  * it needs, which may hold what is not a block, and what overflowing text
  * takes below that. A table's cell never takes more than its room, even
  * overflowing: below it is the next row (drawBlock cuts it off there). */
-function layBlock(b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face): Laid {
-  const set = setBlock(atomsOf(runsOf(text), face, bold, symbols), b, room);
+function layBlock(b: Block, room: Room, text: string, face: Face, bold: Face, symbols?: Face, mono?: { regular: Face; bold: Face }): Laid {
+  const set = setBlock(atomsOf(runsOf(text), face, bold, symbols, mono), b, room);
   const { lines, h, over } = set;
   const boxH = Math.max(b.h, over && b.kind !== "cell" ? h + 2 * PAD : Math.min(h + 2 * PAD, room.h));
   const boxW = Math.max(b.w, Math.min(room.w, Math.max(0, ...lines.map((l) => l.w)) + 2 * PAD));
@@ -1022,9 +1049,20 @@ export function lineSpacing<F extends Metrics>(lines: readonly Line<F>[], max: n
   });
 }
 
+/** inks keeps one pdf-lib colour for each colour of the text, so that
+ * drawBlock's atoms of one colour go out together. */
+const inks = new Map<string, ReturnType<typeof rgb>>();
+const inkOf = (hex: string) => {
+  let c = inks.get(hex);
+  if (!c) inks.set(hex, (c = rgb(parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255)));
+  return c;
+};
+
 /** drawBlock draws a block's translation as layBlock set it, its italic
- * spans slanted, its underlined ones underlined, and the words of links
- * the original draws no box around in blue (linkInk), and tells where the
+ * spans slanted, its underlined ones underlined, its coloured ones in
+ * their colours (in the original's, as printed: a PDF is not read at
+ * night), and the words of links the original draws no box around in
+ * blue (linkInk), and tells where the
  * links marked in it are. A table's cell too long for its box even at the
  * smallest size is cut off at its box, as the reader cuts it (.overflow),
  * not to run over the row below it. */
@@ -1045,7 +1083,7 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room, cover }:
     let x = b.x + PAD + offsets[n]!;
     page.pushOperators(setCharacterSpacing(tc));
     // Atoms of one script, face, slant and colour go out as one string.
-    const colorOf = (a: Atom) => (a.link !== undefined && !links[a.link]?.box ? linkInk : ink);
+    const colorOf = (a: Atom) => (a.link !== undefined && !links[a.link]?.box ? linkInk : a.color ? inkOf(a.color) : ink);
     let i = 0;
     while (i < line.atoms.length) {
       const { script, inner, face: f, italic } = line.atoms[i]!;

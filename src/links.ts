@@ -450,7 +450,7 @@ export interface LinkSpan {
 }
 
 const MATH = /\$[^$\n]{1,400}?\$/g;
-const TAG = /<\/?[biu]>/g;
+const TAG = /<\/?(?:[biu]|code)>|<c=#[0-9a-fA-F]{6}>|<\/c>/g;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Nothing of a label may go on after it: 2 is not 21, nor 2.1. */
 const END = String.raw`(?![A-Za-z0-9]|\.[A-Za-z0-9])`;

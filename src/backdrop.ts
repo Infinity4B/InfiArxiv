@@ -149,6 +149,29 @@ export function nightColor([r, g, b]: RGB): RGB {
   return [row(HUE_180[0]!), row(HUE_180[1]!), row(HUE_180[2]!)];
 }
 
+/** The least luminance a coloured word of a translation has at night: a
+ * dark green or blue inverted on a page drawn dark reads poorly, and a
+ * translation is to be read. Against black, it is a contrast of 7. */
+const NIGHT_INK_LUMINANCE = 0.3;
+
+/** nightInk is the colour a coloured word of a translation is set in at
+ * night: as the page's canvas draws it (nightColor), its hue kept, and
+ * lightened towards white as far as it takes to read on the dark page
+ * (NIGHT_INK_LUMINANCE). */
+export function nightInk(c: RGB): RGB {
+  const n = nightColor(c);
+  if (luminance(n) >= NIGHT_INK_LUMINANCE) return n;
+  const mix = (t: number): RGB => [0, 1, 2].map((i) => Math.round(n[i]! + t * (255 - n[i]!))) as unknown as RGB;
+  let lo = 0;
+  let hi = 1;
+  for (let k = 0; k < 16; k++) {
+    const t = (lo + hi) / 2;
+    if (luminance(mix(t)) >= NIGHT_INK_LUMINANCE) hi = t;
+    else lo = t;
+  }
+  return mix(hi);
+}
+
 /** backdropFor is what a translation is set on over a colour of the page
  * (null: white paper, or none to be sure of). By day white paper gives
  * null, which the style already has; in night reading the page is drawn

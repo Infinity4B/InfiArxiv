@@ -5,7 +5,7 @@
 import { guess } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 12;
+export const LAYOUT_VERSION = 13;
 
 export interface TextItem {
   str: string;
@@ -15,6 +15,13 @@ export interface TextItem {
   width: number;
   fontName: string;
   hasEOL?: boolean;
+  /** The colour its glyphs are drawn in, "#rrggbb" ("" where it is not
+   * known): one for all of str, or one for each UTF-16 code unit of it
+   * (inkItems in pagetext.ts). */
+  color?: string | string[];
+  /** Whether its glyphs are drawn heavy, filled and stroked, as faux bold
+   * is: for all of str, or for each code unit. */
+  heavy?: boolean | boolean[];
 }
 
 export interface PageText {
@@ -32,6 +39,31 @@ export interface PageText {
   /** The thin horizontal rules the page draws (rulesOf in pagetext.ts),
    * which may underline its text. */
   rules?: Rule[];
+  /** The boxes, panels, lines and images the page paints, in paint order
+   * (paintOf in pagetext.ts): a figure's frames, whose edges part its
+   * labels. */
+  frames?: Frame[];
+  /** The boxes of the page's links, in top-left page units: the colour of
+   * the words in them is the link's (hyperref's colorlinks), which the
+   * translation's links have of their own, not the text's. */
+  links?: Rule[];
+}
+
+/** Something a page paints that text may be set in or beside, its bounds
+ * in top-left page units: a box, a panel, a shading, an upright line, an
+ * image. */
+export interface Frame {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  /** It hides what is painted under it: a fill, an image. */
+  fill: boolean;
+  /** It shows on the paper: a fill not white, a stroke, an image. */
+  shows: boolean;
+  /** It is an image: its edges may not show (an icon on a transparent or
+   * white ground), nor need it hide what is under it. */
+  image?: boolean;
 }
 
 /** A rule drawn on a page, its bounds in top-left page units. */
@@ -46,6 +78,8 @@ export interface FontInfo {
   name?: string;
   bold?: boolean;
   italic?: boolean;
+  /** It is monospaced, as code is set (monoName in pagetext.ts). */
+  mono?: boolean;
   /** The widths of a simple font's glyphs, in thousandths of an em, by
    * character code (pdf.js's font.widths). */
   widths?: Record<number, number>;
@@ -96,6 +130,12 @@ interface Run {
   math: boolean;
   /** Whether each UTF-16 code unit of str is underlined (underline). */
   under?: boolean[];
+  /** Set in a monospaced font, as code is. */
+  mono: boolean;
+  /** The colour of each code unit of str, "#rrggbb" ("" unknown). */
+  colors: string[];
+  /** Whether each code unit is drawn heavy (faux bold). */
+  heavy: boolean[];
 }
 
 interface Line {
@@ -115,6 +155,11 @@ interface Line {
   scripts: Script[];
   /** Whether each code unit is underlined. */
   under: boolean[];
+  /** The colour of each code unit, and whether it is drawn heavy. */
+  colors: string[];
+  heavy: boolean[];
+  /** It is set in a figure: inside a frame the page paints (framed). */
+  framed?: boolean;
 }
 
 interface RawBlock {
@@ -133,6 +178,9 @@ interface RawBlock {
   kind: Block["kind"] | "skip";
   heading: boolean;
   align?: Block["align"];
+  /** The lines its text starts on a line of its own, past a figure's label
+   * ("Prev tool output:", then the output in code): see blocksOf. */
+  breaks?: Set<Line>;
 }
 
 export function mul(m: number[], n: number[]): number[] {
@@ -163,6 +211,9 @@ function runsOf(p: PageText): Run[] {
     // Some writers give items far wider than their text: cap at a
     // generous width per character.
     const width = Math.min(Math.max(0, it.width), it.str.length * size * 1.1 + size);
+    const n = it.str.length;
+    const colors = Array.isArray(it.color) && it.color.length === n ? it.color.slice() : new Array<string>(n).fill(typeof it.color === "string" ? it.color : "");
+    const heavy = Array.isArray(it.heavy) && it.heavy.length === n ? it.heavy.slice() : new Array<boolean>(n).fill(it.heavy === true);
     out.push({
       str: it.str,
       x0: m[4]!,
@@ -175,7 +226,19 @@ function runsOf(p: PageText): Run[] {
       bold: boldFont(p.fonts?.[it.fontName]),
       italic: italicFont(p.fonts?.[it.fontName]),
       math: mathFont(p.fonts?.[it.fontName]),
+      mono: !!p.fonts?.[it.fontName]?.mono,
+      colors,
+      heavy,
     });
+  }
+  // The words of a link are in its colour, not the text's.
+  for (const u of p.links ?? []) {
+    for (const r of out) {
+      const mid = (r.top + r.bottom) / 2;
+      if (mid < u.y0 || mid > u.y1 || r.x1 <= u.x0 || r.x0 >= u.x1) continue;
+      const e = charEdges(r, p.fonts?.[r.font]?.widths);
+      for (let k = 0; k < r.str.length; k++) if ((e[k]! + e[k + 1]!) / 2 >= u.x0 && (e[k]! + e[k + 1]!) / 2 <= u.x1) r.colors[k] = "";
+    }
   }
   return out;
 }
@@ -191,6 +254,8 @@ export function boldFont(f: FontInfo | undefined): boolean {
     /bold|black|heavy|demi|extrab|ultrab/i.test(name) ||
     // URW Nimbus (Times), as pdfTeX's psnfss sets it.
     /-Medi(?:Ital)?$/i.test(name) ||
+    // Abbreviated weights: "OptimisticDisp-Bd", "Helvetica-Hv", "-SmBd".
+    /[-_](?:Bd|Blk|Hv|Hvy|SmBd|SemiBd|DemiBd|XBd|ExtBd)(?:It|Ital|Obl)?$/.test(name) ||
     // TeX's Computer Modern, Latin Modern and cm-super bold faces.
     /^(?:CMBX|CMB\d|CMSSBX|CMBSY|CMMIB|ECBX|ECBI|ECSX|SFBX|SFBI|SFBO|SFSX)/i.test(name) ||
     // Linux Libertine and Biolinum, as ACM's template sets them.
@@ -234,7 +299,7 @@ function vOverlap(a: { top: number; bottom: number }, b: { top: number; bottom: 
 }
 
 function newLine(r: Run): Line {
-  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "", fonts: [], scripts: [], under: [] };
+  return { runs: [r], x0: r.x0, x1: r.x1, top: r.top, bottom: r.bottom, base: r.base, size: r.size, font: r.font, text: "", fonts: [], scripts: [], under: [], colors: [], heavy: [] };
 }
 
 function addRun(l: Line, r: Run) {
@@ -245,10 +310,12 @@ function addRun(l: Line, r: Run) {
   l.bottom = Math.max(l.bottom, r.bottom);
 }
 
-/** joins reports whether run r continues line l on the right. */
-function joins(l: Line, r: Run): boolean {
+/** joins reports whether run r continues line l on the right, with no
+ * frame's edge between them (walled). */
+function joins(l: Line, r: Run, edges: Edges): boolean {
   const s = Math.max(l.size, r.size);
   const gap = r.x0 - l.x1;
+  if (gap > 0.1 * s && walled(edges, l.x1, r.x0, (r.top + r.bottom) / 2, s)) return false;
   // A letter under an accent drawn before it (\widetilde{S}: the tilde,
   // then the S) starts within the accent, left of its end.
   const last = l.runs[l.runs.length - 1]!;
@@ -275,7 +342,7 @@ function finishLine(l: Line) {
   if (main.length) l.base = median(main.map((r) => r.base));
   const scripts = scriptsOf(l);
   const accents = accentsOf(l);
-  const text: Styled = { text: "", fonts: [], scripts: [], under: [] };
+  const text: Styled = { text: "", fonts: [], scripts: [], under: [], colors: [], heavy: [] };
   let prev: Run | null = null;
   l.runs.forEach((r, i) => {
     if (accents.has(r)) return;
@@ -285,8 +352,9 @@ function finishLine(l: Line) {
       const gap = r.x0 - prev.x1;
       if (gap > 0.15 * Math.min(prev.size, r.size) && !/\s$/.test(text.text) && !/^\s/.test(r.str)) append(text, " ", "");
     }
-    append(text, r.str, r.font, scripts[i], r.under);
-    for (const [a, on] of accents) if (on === r) append(text, ACCENTS[a.str.trim()] ?? "", r.font, scripts[i], !!r.under?.[r.str.length - 1]);
+    append(text, r.str, r.font, scripts[i], r.under, r.colors, r.heavy);
+    const end = r.str.length - 1;
+    for (const [a, on] of accents) if (on === r) append(text, ACCENTS[a.str.trim()] ?? "", r.font, scripts[i], !!r.under?.[end], r.colors[end] ?? "", !!r.heavy[end]);
     prev = r;
   });
   const t = squeeze(text);
@@ -294,6 +362,8 @@ function finishLine(l: Line) {
   l.fonts = t.fonts;
   l.scripts = t.scripts;
   l.under = t.under;
+  l.colors = t.colors;
+  l.heavy = t.heavy;
 }
 
 /** The combining marks of the accents accentsOf finds, by the character
@@ -397,13 +467,15 @@ function gutter(lines: Line[], a: Line, b: Line): boolean {
   return left >= 2 && right >= 2;
 }
 
-/** linesOf groups a page's runs into lines. */
-export function linesOf(p: PageText): Line[] {
+/** linesOf groups a page's runs into lines, never across an edge of a
+ * frame the page paints (edgesOf), and tells which are set in a figure
+ * (framed). */
+export function linesOf(p: PageText, edges: Edges = edgesOf(p)): Line[] {
   const lines: Line[] = [];
   let cur: Line | null = null;
   // Content order first: LaTeX and most writers draw a line left to right.
   for (const r of runsOf(p)) {
-    if (cur && joins(cur, r)) addRun(cur, r);
+    if (cur && joins(cur, r, edges)) addRun(cur, r);
     else if (r.str.trim() === "") continue;
     else {
       if (cur) lines.push(cur);
@@ -427,7 +499,10 @@ export function linesOf(p: PageText): Line[] {
       if (b.base - a.base > 0.5 * a.size) break;
       const s = Math.max(a.size, b.size);
       const gap = b.x0 - a.x1;
-      if (Math.abs(a.base - b.base) < 0.3 * s && gap > -0.5 * s && gap < 1.2 * s && !(gap > 0.3 * s && gutter(lines, a, b))) {
+      if (
+        Math.abs(a.base - b.base) < 0.3 * s && gap > -0.5 * s && gap < 1.2 * s && !(gap > 0.3 * s && gutter(lines, a, b)) &&
+        !(gap > 0.1 * s && walled(edges, a.x1, b.x0, (Math.max(a.top, b.top) + Math.min(a.bottom, b.bottom)) / 2, s))
+      ) {
         for (const r of b.runs) addRun(a, r);
         lines.splice(j, 1);
         j = i; // a grew: look again
@@ -436,6 +511,7 @@ export function linesOf(p: PageText): Line[] {
   }
   underline(lines, p.rules ?? [], p.fonts ?? {});
   for (const l of lines) finishLine(l);
+  for (const l of lines) if (framed(edges, l)) l.framed = true;
   return lines.filter((l) => l.text !== "");
 }
 
@@ -586,19 +662,24 @@ function headingLike(l: Line, st: Stats): boolean {
   return l.font !== st.font && l.size >= st.size * 0.95 && /^\p{Lu}/u.test(l.text) && words <= 10;
 }
 
-/** blocksOf groups a page's lines into blocks. */
-function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
+/** blocksOf groups a page's lines into blocks. A line goes on no block
+ * across the edge of a frame (crossed): a figure's panels are apart, and
+ * what is set under one is not in it. In a figure, it goes on none in
+ * another look (lookBreak), unless the block is a label: then it goes on
+ * it on a line of its own (RawBlock.breaks). */
+function blocksOf(page: number, lines: Line[], st: Stats, edges: Edges = NO_EDGES): RawBlock[] {
   const sorted = lines.slice().sort((a, b) => a.top - b.top || a.x0 - b.x0);
   const open: RawBlock[] = [];
   const done: RawBlock[] = [];
   const start = (l: Line, heading: boolean) => {
-    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", styled: { text: "", fonts: [], scripts: [], under: [] }, kind: "text", heading };
+    const b: RawBlock = { page, lines: [l], x0: l.x0, x1: l.x1, top: l.top, bottom: l.bottom, size: l.size, fonts: new Map(), text: "", styled: { text: "", fonts: [], scripts: [], under: [], colors: [], heavy: [] }, kind: "text", heading };
     open.push(b);
   };
   for (const l of sorted) {
     const isHeading = headingLike(l, st);
     let best: RawBlock | null = null;
     let bestScore = 0;
+    let bestBreak = false;
     for (const b of open) {
       const last = b.lines[b.lines.length - 1]!;
       const s = Math.max(l.size, last.size);
@@ -615,8 +696,11 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
       if (l.x0 < b.x0 - 3 * s && l.x1 > b.x1 + 3 * s) continue;
       // Nor is one that runs on past a table or figure set beside it.
       if (besides(sorted, b, l, s)) continue;
+      if (crossed(edges, last, l)) continue;
+      const look = lookBreak(last, l);
+      if (look === "split") continue;
       const score = ov / Math.max(l.x1 - l.x0, b.x1 - b.x0);
-      if (score > bestScore) ((best = b), (bestScore = score));
+      if (score > bestScore) ((best = b), (bestScore = score), (bestBreak = look === "break"));
     }
     if (best) {
       const last = best.lines[best.lines.length - 1]!;
@@ -642,15 +726,18 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
       // opens in ("Let k denote the size of the" / "KV cache. For …"): that
       // line is no heading either.
       const goesOnLine = !best.heading && !terminal.test(last.text) && last.x1 >= best.x1 - 2 * s && continues(last, l);
+      // Past a label, its value goes on, whatever its look and stop.
       const split =
         !url &&
         ((!bigHeading && !runIn && ((isHeading && !goesOnLine) || best.heading)) ||
-          (indented && ended) ||
-          (shortLast && ended && best.lines.length > 1) ||
           listItem(last, l) ||
-          ((ended || bulletRE.test(best.lines[0]!.text) || dashRE.test(best.lines[0]!.text)) && leadIn(l)) ||
-          (l.font !== last.font && l.font !== st.font && l.x1 - l.x0 < 0.6 * (best.x1 - best.x0) && !goesOnLine));
+          (!bestBreak &&
+            ((indented && ended) ||
+              (shortLast && ended && best.lines.length > 1) ||
+              ((ended || bulletRE.test(best.lines[0]!.text) || dashRE.test(best.lines[0]!.text)) && leadIn(l)) ||
+              (l.font !== last.font && l.font !== st.font && l.x1 - l.x0 < 0.6 * (best.x1 - best.x0) && !goesOnLine))));
       if (!split) {
+        if (bestBreak) (best.breaks ??= new Set()).add(l);
         best.lines.push(l);
         best.x0 = Math.min(best.x0, l.x0);
         best.x1 = Math.max(best.x1, l.x1);
@@ -676,7 +763,7 @@ function blocksOf(page: number, lines: Line[], st: Stats): RawBlock[] {
     const small = done[i]!;
     // A caption is never part of a paragraph.
     if (captionRE.test(small.lines[0]!.text)) continue;
-    const host = done.find((b, j) => j < i && inside(small, b));
+    const host = done.find((b, j) => j < i && inside(small, b) && !apart(edges, small, b));
     if (!host) continue;
     host.lines.push(...small.lines);
     host.lines.sort((a, b) => a.base - b.base || a.x0 - b.x0);
@@ -768,8 +855,190 @@ function inside(a: RawBlock, b: RawBlock): boolean {
   return (w * h) / ((a.x1 - a.x0) * (a.bottom - a.top)) > 0.6;
 }
 
+// ------------------------------------------------------------ frames
+//
+// A figure drawn as boxes (panels, a flow chart, a slide) sets its labels
+// close, in sizes and fonts paragraphs have: they would be read as one.
+// What parts them is what the page paints (paintOf in pagetext.ts): the
+// edges of the boxes they are in, and the look each is set in.
+
+/** A stretch of an edge of a frame that shows, not hidden by what is
+ * painted over it: across the page at y = at (h), or down it at x = at
+ * (v), from from to to. span is how tall the frame is. */
+interface Edge {
+  at: number;
+  from: number;
+  to: number;
+  span: number;
+}
+
+/** The edges of a page's frames, and the frames that show, that text may
+ * be set in. */
+interface Edges {
+  h: Edge[];
+  v: Edge[];
+  boxes: Frame[];
+}
+
+const NO_EDGES: Edges = { h: [], v: [], boxes: [] };
+
+/** A frame of more than this share of its page is its paper, or a
+ * background: no figure. */
+const PAGE_FRAME = 0.5;
+
+/** edgesOf finds the edges of a page's frames that show: of each frame
+ * that shows (a box, a panel, not one taking most of the page), its four
+ * edges, or a line's length, less what a fill painted later hides (a
+ * panel's drop shadow is behind the panel, but for its rim). An image is a
+ * frame text may be set in, but its edges are not taken for any: an icon's
+ * transparent or white ground does not show. */
+export function edgesOf(p: PageText): Edges {
+  const fs = p.frames ?? [];
+  if (!fs.length) return NO_EDGES;
+  const big = PAGE_FRAME * p.width * p.height;
+  const out: Edges = { h: [], v: [], boxes: [] };
+  // The fills, by their place in paint order: those painted over a frame
+  // may hide its edges.
+  const fills = fs.flatMap((g, j) => (g.fill && !g.image ? [j] : []));
+  fs.forEach((f, i) => {
+    const w = f.x1 - f.x0;
+    const h = f.y1 - f.y0;
+    if (!f.shows || w * h >= big) return;
+    const add = (list: Edge[], at: number, from: number, to: number, across: boolean) => {
+      let parts: [number, number][] = [[from, to]];
+      for (const j of fills) {
+        if (j <= i) continue;
+        const g = fs[j]!;
+        const [lo, hi, a, b] = across ? [g.y0, g.y1, g.x0, g.x1] : [g.x0, g.x1, g.y0, g.y1];
+        if (!(lo < at - 0.5 && hi > at + 0.5) || a >= to || b <= from) continue;
+        parts = parts.flatMap(([x, y]): [number, number][] => (b <= x || a >= y ? [[x, y]] : ([[x, Math.min(y, a)], [Math.max(x, b), y]] as [number, number][]).filter(([u, v]) => v - u > 0)));
+        if (!parts.length) return;
+      }
+      for (const [x, y] of parts) if (y - x >= 2) list.push({ at, from: x, to: y, span: h });
+    };
+    if (w <= 3) return add(out.v, (f.x0 + f.x1) / 2, f.y0, f.y1, false);
+    out.boxes.push(f);
+    if (f.image) return;
+    add(out.h, f.y0, f.x0, f.x1, true);
+    add(out.h, f.y1, f.x0, f.x1, true);
+    add(out.v, f.x0, f.y0, f.y1, false);
+    add(out.v, f.x1, f.y0, f.y1, false);
+  });
+  return out;
+}
+
+/** framed reports whether line l is set in a frame that shows, as a
+ * figure's labels are: within it, but for a little of the line's size,
+ * and the frame two lines tall and four ems wide at least (not a box
+ * around a word, nor a highlight on a line). */
+function framed(e: Edges, l: Line): boolean {
+  const s = l.size;
+  const t = 0.3 * s;
+  return e.boxes.some((f) => f.y1 - f.y0 >= 2 * s && f.x1 - f.x0 >= 4 * s && f.x0 - t <= l.x0 && l.x1 <= f.x1 + t && f.y0 - t <= l.top && l.bottom <= f.y1 + t);
+}
+
+/** crossed reports whether an edge of a frame runs between line a and line
+ * l below it: from under a's baseline to l's top (not through l, as a drop
+ * shadow's may), across half of each or more, of a frame taller than a
+ * line (not a highlight's). */
+function crossed(e: Edges, a: Line, l: Line): boolean {
+  if (!e.h.length) return false;
+  const s = Math.max(a.size, l.size);
+  const lo = a.base + 0.1 * s;
+  const hi = l.top + 0.3 * s;
+  const over = (x: Edge, m: Line) => Math.min(x.to, m.x1) - Math.max(x.from, m.x0) >= Math.min(0.5 * (m.x1 - m.x0), 2 * m.size);
+  return e.h.some((x) => x.at > lo && x.at < hi && x.span >= 1.8 * s && over(x, a) && over(x, l));
+}
+
+/** walled reports whether a frame's edge runs down between x0 and x1, the
+ * ends of two pieces of a line at y, its middle: an edge taller than a few
+ * lines, so a box around a word parts nothing. */
+function walled(e: Edges, x0: number, x1: number, y: number, s: number): boolean {
+  return e.v.some((x) => x.at > x0 - 0.1 * s && x.at < x1 + 0.1 * s && x.from < y && x.to > y && x.to - x.from >= 3 * s);
+}
+
+/** apart reports whether an edge of a frame runs between a block and the
+ * one it is inside of, as inside has it: between a line of one and the
+ * nearest line of the other above or below it. */
+function apart(e: Edges, a: RawBlock, b: RawBlock): boolean {
+  if (!e.h.length) return false;
+  for (const l of a.lines)
+    for (const m of b.lines) {
+      const [hi, lo] = m.base < l.base ? [m, l] : [l, m];
+      if (lo.base - hi.base > 0.3 * Math.max(l.size, m.size) && crossed(e, hi, lo)) return true;
+    }
+  return false;
+}
+
+/** plainInk reports whether a colour is the text's own ink, which the
+ * translation's stands for: black or close to it (a dark grey, a very dark
+ * blue), white or close to it (text on a dark box), or none known. */
+export function plainInk(c: string): boolean {
+  if (!/^#[0-9a-f]{6}$/i.test(c)) return true;
+  const v = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const hi = Math.max(...v);
+  const lo = Math.min(...v);
+  return (hi <= 0x40 && hi - lo <= 0x20) || lo >= 0xf0;
+}
+
+/** lookOf is the look most of a line's text is set in, math aside: in a
+ * monospaced font or not, bold (or drawn heavy) or not, in italics or not,
+ * and its colour, if not the text's own ink. */
+function lookOf(l: Line): string {
+  const byFont = new Map<string, Run>();
+  for (const r of l.runs) byFont.set(r.font, r);
+  const n = new Map<string, number>();
+  for (let i = 0; i < l.text.length; i++) {
+    const r = byFont.get(l.fonts[i] ?? "");
+    if (!r || r.math || /\s/.test(l.text[i]!)) continue;
+    const c = l.colors[i] ?? "";
+    const k = `${+r.mono}${+(r.bold || !!l.heavy[i])}${+r.italic}${plainInk(c) ? "" : c}`;
+    n.set(k, (n.get(k) ?? 0) + 1);
+  }
+  return maxKey(n) ?? "";
+}
+
+/** A figure's label: a few words and a colon, its value set after it. */
+const labelEndRE = /^[^:：]{2,40}[:：]$/;
+
+/** figureLabel reports whether line l is a label in a figure (framed): a
+ * few words, with letters, and a colon. */
+function figureLabel(l: Line): boolean {
+  return !!l.framed && labelEndRE.test(l.text) && l.text.split(" ").length <= 5 && (l.text.match(/\p{L}/gu) ?? []).length >= 3;
+}
+
+/** boxTitle reports whether block b is the title of a box or a panel: a
+ * line or two, of two words or more, in a frame, all in bold, not much
+ * smaller than the body text, with no math. lookBreak, or the frame's
+ * edge, parts it from the text under it, as a figure's label. */
+function boxTitle(b: RawBlock, st: Stats): boolean {
+  if (b.lines.length > 2) return false;
+  for (const l of b.lines) {
+    if (!l.framed || l.size < 0.75 * st.size || l.runs.some((r) => r.math && r.str.trim())) return false;
+    if (!l.runs.every((r, k) => !r.str.trim() || r.bold || r.heavy.every(Boolean) || (k > 0 && /^\W+$/.test(r.str.trim())))) return false;
+  }
+  return b.text.split(" ").filter((w) => /\p{L}{2}/u.test(w)).length >= 2;
+}
+
+/** lookBreak tells how line l, below line a, goes on in a figure (both
+ * framed), where its labels are set close: as text goes on ("join"), in
+ * the same look, or carrying on a's sentence; on a line of its own
+ * ("break"), after a label of a few words that ends in a colon ("End-
+ * effector state:", then the state, in code); or not at all ("split"), in
+ * another look: in code or not, bold or not, in italics or not, in another
+ * colour or size. Outside a figure, text goes on whatever its look:
+ * a paragraph's code and coloured words are no labels. */
+function lookBreak(a: Line, l: Line): "join" | "break" | "split" {
+  if (!a.framed || !l.framed) return "join";
+  const same = lookOf(a) === lookOf(l) && Math.abs(a.size - l.size) <= 0.08 * Math.max(a.size, l.size);
+  if (same) return "join";
+  if (figureLabel(a)) return "break";
+  if (!terminal.test(a.text) && continues(a, l)) return "join";
+  return "split";
+}
+
 function joinLines(lines: Line[], breaks?: ReadonlySet<number>): Styled {
-  const out: Styled = { text: "", fonts: [], scripts: [], under: [] };
+  const out: Styled = { text: "", fonts: [], scripts: [], under: [], colors: [], heavy: [] };
   lines.forEach((l, i) => {
     const s = out.text;
     const t = l.text;
@@ -778,6 +1047,8 @@ function joinLines(lines: Line[], breaks?: ReadonlySet<number>): Styled {
       out.fonts = l.fonts.slice();
       out.scripts = l.scripts.slice();
       out.under = l.under.slice();
+      out.colors = l.colors.slice();
+      out.heavy = l.heavy.slice();
       return;
     }
     if (breaks?.has(i)) {
@@ -788,6 +1059,8 @@ function joinLines(lines: Line[], breaks?: ReadonlySet<number>): Styled {
       out.fonts.pop();
       out.scripts.pop();
       out.under.pop();
+      out.colors.pop();
+      out.heavy.pop();
     } else if (urlTail.test(s) && urlHead.test(t)) {
       // a URL broken without a hyphen: no space in it
     } else if (!(/[　-鿿]$/.test(s) && /^[　-鿿]/.test(t))) append(out, " ", "");
@@ -795,6 +1068,8 @@ function joinLines(lines: Line[], breaks?: ReadonlySet<number>): Styled {
     out.fonts.push(...l.fonts);
     out.scripts.push(...l.scripts);
     out.under.push(...l.under);
+    out.colors.push(...l.colors);
+    out.heavy.push(...l.heavy);
   });
   return out;
 }
@@ -945,6 +1220,12 @@ function finishBlock(b: RawBlock, st: Stats) {
     b.kind = "caption";
     return;
   }
+  // A figure's label ("RGB image:", or "End-effector state:" with the
+  // state, in code, below it) is translated, however few its words.
+  if ((figureLabel(b.lines[0]!) || boxTitle(b, st)) && letters >= 4) {
+    b.kind = "text";
+    return;
+  }
   // A list item or a labelled paragraph ("Definition 3.1 …") reads as text
   // by its words, however much math it has; an item may be two words long
   // ("• Coverage functions").
@@ -1040,7 +1321,8 @@ function order(blocks: RawBlock[], pageWidth: number): RawBlock[] {
 
 /** analyze finds the blocks of a whole document. */
 export function analyze(pages: PageText[]): Layout {
-  const allLines = pages.map((p) => linesOf(p));
+  const allEdges = pages.map((p) => edgesOf(p));
+  const allLines = pages.map((p, i) => linesOf(p, allEdges[i]));
   // The body text's size and font: the most common, by characters.
   const sizes = new Map<number, number>();
   const fonts = new Map<string, number>();
@@ -1052,14 +1334,15 @@ export function analyze(pages: PageText[]): Layout {
       fonts.set(l.font, (fonts.get(l.font) ?? 0) + n);
     }
   const st: Stats = { size: maxKey(sizes) ?? 10, font: maxKey(fonts) ?? "" };
-  // Bold and italic faces, other than the body text's.
-  const faces: Faces = { bold: new Set(), italic: new Set(), body: st.font };
+  // Bold, italic and monospaced faces, other than the body text's.
+  const faces: Faces = { bold: new Set(), italic: new Set(), mono: new Set(), body: st.font };
   for (const lines of allLines)
     for (const l of lines)
       for (const r of l.runs) {
         if (r.font === st.font) continue;
         if (r.bold) faces.bold.add(r.font);
         if (r.italic) faces.italic.add(r.font);
+        if (r.mono) faces.mono.add(r.font);
       }
 
   // Each page's tables first: their lines are cells, not paragraphs.
@@ -1070,7 +1353,7 @@ export function analyze(pages: PageText[]): Layout {
     for (const t of tables) t.cells = cellsOf(t, i + 1, p.rules ?? [], p.fonts ?? {});
     const taken = new Set(tables.flatMap((t) => [...t.lines]));
     const rest = taken.size ? lines.filter((l) => !taken.has(l)) : lines;
-    ordered.push(...orderTables(blocksOf(i + 1, rest, st), tables, p.width));
+    ordered.push(...orderTables(blocksOf(i + 1, rest, st, allEdges[i]), tables, p.width));
   });
 
   // Page 1: above the abstract, the title is translated, not the authors,
@@ -1099,6 +1382,7 @@ export function analyze(pages: PageText[]): Layout {
   // Line-list blocks keep their explicit line breaks in block text.
   for (const b of ordered) {
     const breaks = lineBreaks(b);
+    if (b.breaks && b.kind !== "heading" && b.kind !== "skip") b.lines.forEach((l, i) => b.breaks!.has(l) && i > 0 && breaks.add(i));
     if (!breaks.size) continue;
     b.styled = joinLines(b.lines, breaks);
     b.text = normalizeBlockText(b.styled.text);
@@ -1729,29 +2013,38 @@ function orderTables(blocks: RawBlock[], tables: Table[], pageWidth: number): Ra
 type Script = 0 | 1 | -1; // normal, superscript, subscript
 
 /** Text with the font each of its UTF-16 code units is set in, whether
- * it is a sub- or superscript, and whether it is underlined. */
+ * it is a sub- or superscript, whether it is underlined, the colour it is
+ * drawn in ("#rrggbb", "" unknown) and whether it is drawn heavy (faux
+ * bold). */
 interface Styled {
   text: string;
   fonts: string[];
   scripts: Script[];
   under: boolean[];
+  colors: string[];
+  heavy: boolean[];
 }
 
-/** append adds s to t, in font and script, underlined as under says of
- * each of its code units, or of all. */
-function append(t: Styled, s: string, font: string, script: Script = 0, under: boolean | boolean[] = false) {
+/** append adds s to t, in font and script, underlined, in colours and
+ * heavy as under, colors and heavy say of each of its code units, or of
+ * all. */
+function append(
+  t: Styled, s: string, font: string, script: Script = 0, under: boolean | boolean[] = false, colors: string | string[] = "", heavy: boolean | boolean[] = false,
+) {
   t.text += s;
   for (let i = 0; i < s.length; i++) {
     t.fonts.push(font);
     t.scripts.push(script && !/\s/.test(s[i]!) ? script : 0);
     t.under.push(typeof under === "boolean" ? under : !!under[i]);
+    t.colors.push(typeof colors === "string" ? colors : (colors[i] ?? ""));
+    t.heavy.push(typeof heavy === "boolean" ? heavy : !!heavy[i]);
   }
 }
 
 /** squeeze collapses runs of white space into one space and trims, as
  * .replace(/\s+/g, " ").trim() does, keeping the fonts in step. */
 function squeeze(t: Styled): Styled {
-  const out: Styled = { text: "", fonts: [], scripts: [], under: [] };
+  const out: Styled = { text: "", fonts: [], scripts: [], under: [], colors: [], heavy: [] };
   let space = false;
   for (let i = 0; i < t.text.length; i++) {
     const c = t.text[i]!;
@@ -1765,15 +2058,18 @@ function squeeze(t: Styled): Styled {
     out.fonts.push(t.fonts[i] ?? "");
     out.scripts.push(t.scripts[i] ?? 0);
     out.under.push(!!t.under[i]);
+    out.colors.push(t.colors[i] ?? "");
+    out.heavy.push(!!t.heavy[i]);
   }
   return out;
 }
 
-/** The faces of a document that mark a span: its bold and italic ones, and
- * the body text's, which marks nothing. */
+/** The faces of a document that mark a span: its bold, italic and
+ * monospaced ones, and the body text's, which marks nothing. */
 interface Faces {
   bold: Set<string>;
   italic: Set<string>;
+  mono: Set<string>;
   body: string;
 }
 
@@ -1790,8 +2086,10 @@ const BRIDGE = 12;
  * TeX takes for a command. */
 const scriptText = /^[\p{L}\p{N}+\-−=,.()*∗†‡§′]+$/u;
 
-/** tagRE finds what reads as a tag of bold, italics or underline in text. */
-const tagRE = /<\/?[biu]>/g;
+/** tagRE finds what reads as a tag of bold, italics, underline, code or
+ * colour in text. */
+const tagRE = /<\/?(?:[biu]|code)>|<c=#[0-9a-f]{6}>|<\/c>/gi;
+const hasTag = /<\/?(?:[biu]|code)>|<c=#[0-9a-f]{6}>|<\/c>/i;
 
 /** unmarked keeps text that reads as a tag, rare in a paper, from being
  * taken for one, by writing its angle brackets as ‹ ›. */
@@ -1835,7 +2133,7 @@ const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
  * ("Q1: Can H2O empower …"), as bridge does. Spans of fewer than BOLD_LETTERS letters are
  * left out. */
 function boldMask(styled: Styled, f: Faces): boolean[] {
-  const on = styled.fonts.map((x) => f.bold.has(x));
+  const on = styled.fonts.map((x, i) => f.bold.has(x) || !!styled.heavy[i]);
   spaced(styled.text, on);
   bridge(styled, on, (c, font) => font === f.body);
   keepSpans(styled.text, on, (s) => letters(s) >= BOLD_LETTERS);
@@ -1854,6 +2152,34 @@ function italicMask(styled: Styled, f: Faces): boolean[] {
   bridge(styled, on, (c, font) => font === f.body && /\p{L}/u.test(c));
   keepSpans(styled.text, on, (s) => letters(s) >= ITALIC_LETTERS && /\p{L}{2}/u.test(s));
   return on;
+}
+
+/** codeMask marks the characters of text set in a monospaced face, as
+ * code is, a space between them too (spaced); a span with no letter or
+ * digit (a bracket) is left out. */
+function codeMask(styled: Styled, f: Faces): boolean[] {
+  const on = styled.fonts.map((x) => f.mono.has(x));
+  spaced(styled.text, on);
+  keepSpans(styled.text, on, (s) => /[\p{L}\p{N}]/u.test(s));
+  return on;
+}
+
+/** colorMask gives the colour each character of text is drawn in, if not
+ * the text's own ink (plainInk), "" if it is; a space between characters
+ * of one colour is of it too. */
+function colorMask(styled: Styled): string[] {
+  const { text } = styled;
+  const out = styled.colors.map((c) => (plainInk(c) ? "" : c.toLowerCase()));
+  const space = (i: number) => text[i] === " " || text[i] === "\t";
+  for (let i = 0; i < text.length; i++) {
+    if (!space(i)) continue;
+    let a = i - 1;
+    while (a >= 0 && space(a)) a--;
+    let b = i + 1;
+    while (b < text.length && space(b)) b++;
+    out[i] = a >= 0 && b < text.length && out[a] === out[b] ? out[a]! : "";
+  }
+  return out;
 }
 
 /** underMask marks the characters of text that are underlined, whole
@@ -1911,20 +2237,26 @@ function bridge({ text, fonts }: Styled, on: boolean[], stops: (c: string, font:
  * anything not line up, plain comes back unmarked. */
 function markup(styled: Styled, plain: string, f: Faces): string {
   const { text, fonts } = styled;
-  if (/<\/?[biu]>/.test(text)) return unmarked(plain);
+  if (hasTag.test(text)) return unmarked(plain);
   const n = text.length;
-  // A $ of the text's own would pair with a script's.
-  const scripts: Script[] = text.includes("$") ? new Array<Script>(n).fill(0) : styled.scripts.slice();
-  const anyBold = fonts.some((x) => f.bold.has(x));
+  // A $ of the text's own would pair with a script's; code has none.
+  const scripts: Script[] = text.includes("$") ? new Array<Script>(n).fill(0) : styled.scripts.map((x, i) => (f.mono.has(fonts[i]!) ? 0 : x));
+  const anyBold = fonts.some((x, i) => f.bold.has(x) || styled.heavy[i]);
   const anyItalic = fonts.some((x) => f.italic.has(x));
   const anyUnder = styled.under.some((u) => u);
-  if (!anyBold && !anyItalic && !anyUnder && !scripts.some((s) => s)) return unmarked(plain);
+  const anyCode = fonts.some((x) => f.mono.has(x));
+  const anyColor = styled.colors.some((c) => !plainInk(c));
+  if (!anyBold && !anyItalic && !anyUnder && !anyCode && !anyColor && !scripts.some((s) => s)) return unmarked(plain);
   const bold = anyBold ? boldMask(styled, f) : new Array<boolean>(n).fill(false);
   const italic = anyItalic ? italicMask(styled, f) : new Array<boolean>(n).fill(false);
   const under = anyUnder ? underMask(styled) : new Array<boolean>(n).fill(false);
+  const code = anyCode ? codeMask(styled, f) : new Array<boolean>(n).fill(false);
+  const color = anyColor ? colorMask(styled) : new Array<string>(n).fill("");
 
   // The pieces: stretches of one style, NFKC'd; a script is one, as math.
-  const pieces: { text: string; flat: string; bold: boolean; italic: boolean; under: boolean }[] = [];
+  type Look = { bold: boolean; italic: boolean; under: boolean; code: boolean; color: string };
+  const look = (k: number): Look => ({ bold: bold[k]!, italic: italic[k]!, under: under[k]!, code: code[k]!, color: color[k]! });
+  const pieces: ({ text: string; flat: string } & Look)[] = [];
   for (let i = 0; i < n; ) {
     let j = i + 1;
     if (scripts[i]) {
@@ -1934,31 +2266,35 @@ function markup(styled: Styled, plain: string, f: Faces): string {
         // Styled as the character it is set on, or, opening a footnote, the
         // one after it.
         const k = i > 0 && !/\s/.test(text[i - 1]!) ? i - 1 : j < n ? j : i;
-        pieces.push({ text: `$${scripts[i] === 1 ? "^" : "_"}{${t}}$`, flat: t, bold: bold[k]!, italic: italic[k]!, under: under[k]! });
+        pieces.push({ text: `$${scripts[i] === 1 ? "^" : "_"}{${t}}$`, flat: t, ...look(k) });
         i = j;
         continue;
       }
       scripts.fill(0, i, j);
       j = i + 1;
     }
-    while (j < n && !scripts[j] && bold[j] === bold[i] && italic[j] === italic[i] && under[j] === under[i]) j++;
+    while (
+      j < n && !scripts[j] && bold[j] === bold[i] && italic[j] === italic[i] && under[j] === under[i] && code[j] === code[i] && color[j] === color[i]
+    ) j++;
     const t = text.slice(i, j).normalize("NFKC");
-    pieces.push({ text: t, flat: t, bold: bold[i]!, italic: italic[i]!, under: under[i]! });
+    pieces.push({ text: t, flat: t, ...look(i) });
     i = j;
   }
   // As characters, horizontal white space squeezed and explicit line breaks kept.
-  const chars: { c: string; bold: boolean; italic: boolean; under: boolean }[] = [];
+  const chars: ({ c: string } & Look)[] = [];
+  const none: Look = { bold: false, italic: false, under: false, code: false, color: "" };
   let flat = "";
   for (const p of pieces) {
     flat += p.flat;
+    const { text: _, flat: __, ...pl } = p;
     for (const c of p.text) {
       if (c === "\n") {
         if (chars[chars.length - 1]?.c === " ") chars.pop();
-        if (chars.length && chars[chars.length - 1]!.c !== "\n") chars.push({ c: "\n", bold: false, italic: false, under: false });
+        if (chars.length && chars[chars.length - 1]!.c !== "\n") chars.push({ c: "\n", ...none });
       } else if (!/\s/.test(c)) {
-        chars.push({ c, bold: p.bold, italic: p.italic, under: p.under });
+        chars.push({ c, ...pl });
       } else if (chars.length && chars[chars.length - 1]!.c !== " " && chars[chars.length - 1]!.c !== "\n") {
-        chars.push({ c: " ", bold: p.bold, italic: p.italic, under: p.under });
+        chars.push({ c: " ", ...pl });
       }
     }
   }
@@ -1972,47 +2308,59 @@ function markup(styled: Styled, plain: string, f: Faces): string {
     ch.bold &&= a.bold && b.bold;
     ch.italic &&= a.italic && b.italic;
     ch.under &&= a.under && b.under;
+    ch.code &&= a.code && b.code;
+    if (ch.color && !(a.color === ch.color && b.color === ch.color)) ch.color = "";
   });
   return writeTags(
     chars.map((ch) => ch.c),
-    chars.map((ch) => (ch.bold ? BOLD : 0) | (ch.italic ? ITALIC : 0) | (ch.under ? UNDER : 0)),
+    chars.map((ch) => (ch.bold ? BOLD : 0) | (ch.italic ? ITALIC : 0) | (ch.under ? UNDER : 0) | (ch.code ? CODE : 0) | (ch.color ? COLOR : 0)),
+    chars.map((ch) => ch.color),
   );
 }
 
 const BOLD = 1;
 const ITALIC = 2;
 const UNDER = 4;
+const CODE = 8;
+const COLOR = 16;
 const TAGS: [number, string][] = [
   [BOLD, "b"],
   [ITALIC, "i"],
   [UNDER, "u"],
+  [CODE, "code"],
+  [COLOR, "c"],
 ];
 
-/** writeTags writes chars with the styles of marks (BOLD, ITALIC, UNDER)
- * as tags, nested: of two spans that open together, or one inside the
- * other, the longer goes outside; one that ends inside another closes it,
- * to open it again after. (The engine writes them alike: see
+/** writeTags writes chars with the styles of marks (BOLD, ITALIC, UNDER,
+ * CODE, COLOR) as tags, nested: of two spans that open together, or one
+ * inside the other, the longer goes outside; one that ends inside another
+ * closes it, to open it again after. A span of colour is of one colour,
+ * colors[k] ("#rrggbb"), written <c=#rrggbb>…</c>: where the colour changes,
+ * it closes and another opens. (The engine writes them alike: see
  * internal/engine/inline.go.) */
-export function writeTags(chars: string[], marks: number[]): string {
+export function writeTags(chars: string[], marks: number[], colors: string[] = []): string {
   const n = chars.length;
+  const same = (j: number, k: number, bit: number) => !!(marks[j]! & bit) && (bit !== COLOR || colors[j] === colors[k]);
   const end = (k: number, bit: number) => {
     let j = k;
-    while (j < n && marks[j]! & bit) j++;
+    while (j < n && same(j, k, bit)) j++;
     return j;
   };
   const stack: number[] = [];
+  let color = "";
   let out = "";
   const close = (bit: number) => (out += `</${TAGS.find((t) => t[0] === bit)![1]}>`);
   for (let k = 0; k <= n; k++) {
     const want = k < n ? marks[k]! : 0;
-    const d = stack.findIndex((bit) => !(want & bit));
+    const d = stack.findIndex((bit) => !(want & bit) || (bit === COLOR && colors[k] !== color));
     const reopen = d < 0 ? [] : stack.splice(d).reverse();
     reopen.forEach(close);
     const opening = TAGS.map((t) => t[0])
       .filter((bit) => want & bit && !stack.includes(bit))
       .sort((a, b) => end(k, b) - end(k, a));
     for (const bit of opening) {
-      out += `<${TAGS.find((t) => t[0] === bit)![1]}>`;
+      if (bit === COLOR) color = colors[k] ?? "";
+      out += bit === COLOR ? `<c=${color}>` : `<${TAGS.find((t) => t[0] === bit)![1]}>`;
       stack.push(bit);
     }
     if (k < n) out += chars[k];

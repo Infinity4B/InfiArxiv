@@ -4,7 +4,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { translationFont } from "./appearance";
-import { backdropFor, colorAt, type Backdrop, type RGB } from "./backdrop";
+import { backdropFor, colorAt, nightInk, type Backdrop, type RGB } from "./backdrop";
 import { coversPage, pagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
@@ -1266,6 +1266,9 @@ interface Piece {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  /** Code, in a monospaced font, and its colour, if not the ink's. */
+  code: boolean;
+  color?: string;
   /** The unbreakable group the piece is in, around one formula. */
   nobr?: number;
 }
@@ -1322,9 +1325,11 @@ function plainHTML(text: string, nobr: boolean): string {
 export function renderInline(text: string, links?: readonly PageLink[]): string {
   const pieces: Piece[] = [];
   for (const r of inlineRuns(text)) {
-    // Text and formulas alternate.
-    r.text.split(/(\$[^$\n]{1,400}?\$)/).forEach((t, i) => {
-      if (t) pieces.push({ text: t, math: i % 2 === 1, bold: r.bold, italic: r.italic, underline: r.underline });
+    const look = { bold: r.bold, italic: r.italic, underline: r.underline, code: r.code, ...(r.color ? { color: r.color } : {}) };
+    // Text and formulas alternate; code has none.
+    if (r.code) pieces.push({ text: r.text, math: false, ...look });
+    else r.text.split(/(\$[^$\n]{1,400}?\$)/).forEach((t, i) => {
+      if (t) pieces.push({ text: t, math: i % 2 === 1, ...look });
     });
   }
   const out: Piece[] = [];
@@ -1343,7 +1348,7 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
       const tail = glueBefore.exec(prev.text)![0];
       if (tail) {
         prev.text = prev.text.slice(0, prev.text.length - tail.length);
-        out.push({ text: tail, math: false, bold: prev.bold, italic: prev.italic, underline: prev.underline, nobr: g });
+        out.push({ ...prev, text: tail, math: false, nobr: g });
       }
     }
     out.push({ ...p, nobr: g });
@@ -1353,7 +1358,7 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
       const next = pieces[k]!;
       const head = re.exec(next.text)?.[0] ?? "";
       if (head) {
-        out.push({ text: head, math: false, bold: next.bold, italic: next.italic, underline: next.underline, nobr: g });
+        out.push({ ...next, text: head, math: false, nobr: g });
         next.text = next.text.slice(head.length);
       }
       if (next.text) break;
@@ -1380,11 +1385,24 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
     let inner = p.math
       ? inLink === undefined ? tex(stripLinks(p.text)) : linkSpan(inLink, tex(stripLinks(p.text)), links)
       : parts.map((t) => (t.link === undefined ? plainHTML(t.text, nobr) : linkSpan(t.link, plainHTML(t.text, nobr), links))).join("");
+    if (p.code) inner = `<code class="tr-code">${inner}</code>`;
     if (p.italic) inner = `<em>${inner}</em>`;
     if (p.underline) inner = `<u>${inner}</u>`;
+    if (p.color) inner = colorSpan(p.color, inner);
     html += p.bold ? `<strong>${inner}</strong>` : inner;
   }
   return open === undefined ? html : html + "</span>";
+}
+
+/** colorSpan puts HTML in the colour the original draws its text in: as
+ * it is by day, and at night as the page's canvas is drawn, inverted with
+ * its hue kept, and light enough to read (nightInk; .tr-c in style.css). */
+export function colorSpan(hex: string, inner: string): string {
+  const v = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!v) return inner;
+  const rgb: RGB = [parseInt(v[1]!, 16), parseInt(v[2]!, 16), parseInt(v[3]!, 16)];
+  const night = nightInk(rgb);
+  return `<span class="tr-c" style="--c: rgb(${rgb.join(" ")}); --c-night: rgb(${night.join(" ")})">${inner}</span>`;
 }
 
 /** linkSpan puts HTML in the span of link i, with the colour and width of

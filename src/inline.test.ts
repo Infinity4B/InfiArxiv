@@ -33,3 +33,25 @@ describe("inlineRuns", () => {
     expect(show("a <em>b</em> <s>c</s> <U>d</U>")).toBe("[a <em>b</em> <s>c</s> <U>d</U>]");
   });
 });
+
+describe("inlineRuns: code and colours", () => {
+  const look = (text: string) =>
+    inlineRuns(text).map((r) => `${r.code ? "C" : ""}${r.color ?? ""}${r.bold ? "B" : ""}${r.italic ? "I" : ""}[${r.text}]`).join("");
+
+  it("reads code and colours, one colour after another, nested in code", () => {
+    expect(look("<b>上一工具输出</b>：\n<code><c=#7aa044>aligned above red cube</c></code>")).toBe("B[上一工具输出][：\n]C#7aa044[aligned above red cube]");
+    expect(look("<code><c=#70ad47>grasp(“</c><c=#C00000>red cube</c><c=#70ad47>”)</c></code>")).toBe("C#70ad47[grasp(“]C#c00000[red cube]C#70ad47[”)]");
+    expect(look("<i>说<c=#ed7d31>橙子</c>吧</i>")).toBe("I[说]#ed7d31I[橙子]I[吧]");
+  });
+
+  it("finds no math in code: a $ there is a $", () => {
+    expect(look("<code>echo $HOME $PATH</code> 与 $x$ 和 <i>$y$</i>")).toBe("C[echo $HOME $PATH][ 与 $x$ 和 ]I[$y$]");
+    // Math does not reach into code, and code's tags are no math's.
+    expect(look("$a <code>b$ c</code>")).toBe("[$a ]C[b$ c]");
+  });
+
+  it("leaves a colour's tag without a colour as text, as the reader leaves it in a block's", () => {
+    expect(look("<c>无色</c><c=#123>短</c>")).toBe("[<c>无色<c=#123>短]");
+    expect(look("<code>未闭合")).toBe("[未闭合]");
+  });
+});
