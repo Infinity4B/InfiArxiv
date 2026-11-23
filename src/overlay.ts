@@ -123,6 +123,10 @@ export class TranslationDoc {
   }
 }
 
+/** The class of the original's link boxes and text layer words that lie in a
+ * stripped block (syncCovered). */
+const HIDDEN = "tr-covered";
+
 const MIN_FIT = 0.5;
 /** How long, in ms, fitting may take in a frame before it waits for the
  * next: a page of new translations, or many arriving at once, is fitted
@@ -299,7 +303,7 @@ export class Overlay {
     this.hideNow();
     for (const l of this.layers.values()) l.classList.toggle("hover", on);
     if (on) this.rehover();
-    this.syncAllLinks();
+    this.unstrip();
     this.onStripChange?.(null, true);
   }
 
@@ -336,8 +340,21 @@ export class Overlay {
     if (v) this.refresh();
     else (this.closeMagnifier(), this.hideNow());
     if (changed) {
-      this.syncAllLinks();
+      this.unstrip();
       this.onStripChange?.(null, true);
+    }
+  }
+
+  /** unstrip takes the blocks off the transparent background as the overlay
+   * starts or stops stripping: the canvases still show the paragraphs as
+   * they were drawn for the mode before, and each page tells again what it
+   * stripped once it is drawn for this one (setStripped). */
+  private unstrip() {
+    this.stripped.clear();
+    for (const el of this.els.values()) el.classList.remove("stripped");
+    for (const page of this.layers.keys()) {
+      const div = this.pageDiv(page);
+      if (div) this.syncCovered(page, div);
     }
   }
 
@@ -362,46 +379,39 @@ export class Overlay {
       }
     }
     const div = this.pageDiv(page);
-    if (div) this.syncLinks(page, div);
+    if (div) this.syncCovered(page, div);
   }
 
-  /** syncLinks hides original PDF link annotation boxes that lie inside
-   * stripped blocks so they do not bleed through transparent translations;
-   * peek-original CSS restores them while ⌥ is held. */
-  syncLinks(page: number, div: HTMLElement) {
-    const links = div.querySelectorAll<HTMLElement>(".annotationLayer .linkAnnotation");
-    if (!links.length) return;
+  /** syncCovered hides what of the original's own layers lies in the blocks
+   * stripped on a page, as their glyphs are: the link boxes, which would show
+   * through the transparent translation (it has links of its own), and the
+   * text layer's words, which would show their selection there and be copied
+   * with the translation, as the exported PDF leaves no text there either.
+   * Peek-original shows them again while ⌥ is held. */
+  syncCovered(page: number, div: HTMLElement) {
+    const els = div.querySelectorAll<HTMLElement>(`.annotationLayer .linkAnnotation, .textLayer span[role="presentation"], .${HIDDEN}`);
+    if (!els.length) return;
     const doc = this.doc;
     const ids = this.visible && !this.hover ? this.stripped.get(page) : undefined;
     const size = doc?.pages[page - 1];
-    if (!doc || !ids?.size || !size) {
-      for (const a of links) a.classList.remove("tr-hidden-link");
-      return;
-    }
-    const boxes = (doc.byPage.get(page) ?? []).filter((b) => ids.has(b.id)).map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h }));
-    if (!boxes.length) {
-      for (const a of links) a.classList.remove("tr-hidden-link");
-      return;
-    }
+    const boxes = ids?.size && size ? (doc!.byPage.get(page) ?? []).filter((b) => ids.has(b.id)).map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h })) : [];
     const pr = div.getBoundingClientRect();
-    if (!(pr.width > 0 && pr.height > 0)) return;
-    for (const a of links) {
+    if (!boxes.length || !(pr.width > 0 && pr.height > 0)) {
+      for (const a of els) a.classList.remove(HIDDEN);
+      return;
+    }
+    // Every box read first, then every class set: one layout, not one each.
+    const hide = Array.from(els, (a) => {
       const lr = a.getBoundingClientRect();
       const rect = {
-        x: ((lr.left - pr.left) / pr.width) * size.w,
-        y: ((lr.top - pr.top) / pr.height) * size.h,
-        w: (lr.width / pr.width) * size.w,
-        h: (lr.height / pr.height) * size.h,
+        x: ((lr.left - pr.left) / pr.width) * size!.w,
+        y: ((lr.top - pr.top) / pr.height) * size!.h,
+        w: (lr.width / pr.width) * size!.w,
+        h: (lr.height / pr.height) * size!.h,
       };
-      a.classList.toggle("tr-hidden-link", linkInBoxes(rect, boxes));
-    }
-  }
-
-  private syncAllLinks() {
-    for (const page of this.layers.keys()) {
-      const div = this.pageDiv(page);
-      if (div) this.syncLinks(page, div);
-    }
+      return linkInBoxes(rect, boxes);
+    });
+    els.forEach((a, i) => a.classList.toggle(HIDDEN, hide[i]!));
   }
 
   /** setMarks shows or hides the marks on the blocks the translation left

@@ -102,8 +102,9 @@ export class PdfView {
   /** Called once a page's main canvas finishes drawing, with the block IDs
    * whose original glyphs were actually stripped from that canvas. */
   onPageStripped: ((page: number, stripped: ReadonlySet<number>) => void) | null = null;
-  /** Called once pdf.js finishes laying out a page's annotation layer (links). */
-  onAnnotationLayerRendered: ((page: number, div: HTMLElement) => void) | null = null;
+  /** Called once pdf.js has laid out a page's text layer or its annotation
+   * layer (links). */
+  onLayerRendered: ((page: number, div: HTMLElement) => void) | null = null;
   /** Called when the user scrolls this view: wheel, keys, touch, scroll bar. */
   onUserInput: (() => void) | null = null;
   /** Called when the user zooms this view with a pinch or ⌘-wheel. */
@@ -217,11 +218,12 @@ export class PdfView {
     this.eventBus.on("pagerendered", (e: { pageNumber: number; source: { div: HTMLElement }; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) =>
       this.onPageRendered?.(e.pageNumber, e.source.div, !e.cssTransform && !e.isDetailView && !e.error),
     );
-    this.eventBus.on("textlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) =>
-      this.onPageRendered?.(e.pageNumber, e.source.div, false),
-    );
+    this.eventBus.on("textlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) => {
+      this.onPageRendered?.(e.pageNumber, e.source.div, false);
+      this.onLayerRendered?.(e.pageNumber, e.source.div);
+    });
     this.eventBus.on("annotationlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) =>
-      this.onAnnotationLayerRendered?.(e.pageNumber, e.source.div),
+      this.onLayerRendered?.(e.pageNumber, e.source.div),
     );
     // The matches found so far, as pdf.js reads the pages, and the one shown.
     this.eventBus.on("updatefindmatchescount", (e: { matchesCount: { current: number; total: number } }) => {
@@ -972,8 +974,11 @@ export class PdfView {
           else this.peekVisible();
           this.onPageStripped?.(page, getStripped());
           this.onPageRendered?.(page, pv.div, true);
+          // The detail canvas over a zoomed-in page was drawn for the plan
+          // before: it goes at once, the page showing through less sharp
+          // until it is drawn again, rather than old glyphs under new blocks.
           if (pv.detailView?.canvas) {
-            pv.detailView.reset?.({ keepCanvas: true });
+            pv.detailView.reset?.();
             this.viewer.update();
           }
         },

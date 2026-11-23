@@ -233,7 +233,7 @@ export class Reader {
       };
       view.setStripper((page) => overlay.stripPlan(page));
       view.onPageStripped = (page, ids) => overlay.setStripped(page, ids);
-      view.onAnnotationLayerRendered = (page, div) => overlay.syncLinks(page, div);
+      view.onLayerRendered = (page, div) => overlay.syncCovered(page, div);
       overlay.onStripChange = (pages, immediate) => view.syncStripped(pages, immediate);
       view.onStretch = (ms) => overlay.hold(ms);
       view.onUserInput = () => (this.driver = view);
