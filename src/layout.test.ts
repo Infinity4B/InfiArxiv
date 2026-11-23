@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyze, boldFont, italicFont, LAYOUT_VERSION, linesOf, mathFont, writeTags, type PageText, type Rule, type TextItem } from "./layout";
+import { analyze, type Block, boldFont, italicFont, LAYOUT_VERSION, linesOf, mathFont, writeTags, type PageText, type Rule, type TextItem } from "./layout";
 
 const fonts: PageText["fonts"] = {
   rm: { name: "ABCDEF+NimbusRomNo9L-Regu" },
@@ -433,5 +433,204 @@ describe("writeTags", () => {
     expect(w("abcd", [I, I | B, I | B, I])).toBe("<i>a<b>bc</b>d</i>");
     expect(w("abcd", [B | I, B, B, 0])).toBe("<b><i>a</i>bc</b>d");
     expect(w("abcd", [B, B | I, I, I])).toBe("<b>a<i>b</i></b><i>cd</i>");
+  });
+});
+
+describe("tables", () => {
+  /** A cell: its font, its text, where it starts, and its size if not 9. */
+  type Cell = [font: string, str: string, x: number, size?: number];
+  /** A page of lines set at y (in PDF space), each of cells placed where
+   * they start, with rules (y in PDF space too, from x0 to x1). Characters
+   * are half their size wide, as page sets them. */
+  function sheet(lines: [y: number, cells: Cell[]][], rules: [y: number, x0: number, x1: number][] = []): PageText {
+    const items: TextItem[] = [];
+    for (const [y, cells] of lines)
+      for (const [font, str, x, size = 9] of cells) items.push({ str, fontName: font, width: str.length * size * 0.5, transform: [size, 0, 0, size, x, y] });
+    return {
+      width: 612, height: 792, viewportTransform: [1, 0, 0, -1, 0, 792], items, fonts,
+      rules: rules.map(([y, x0, x1]) => ({ x0, x1, y0: 792 - y - 0.2, y1: 792 - y + 0.2 })),
+    };
+  }
+  /** The paragraph below the tables, its lines of filler, from y down. */
+  const prose = (y: number): [number, Cell[]][] => [0, 1, 2].map((k) => [y - 12 * k, [["rm", filler[0]![1], 72, 10]]]);
+  const paragraph = [filler[0]![1], filler[0]![1], filler[0]![1]].join(" ");
+  const shown = (p: PageText) => analyze([p]).blocks.map((b) => [b.kind, b.text, ...(b.align ? [b.align] : [])]);
+
+  it("makes each text cell of a booktabs table a block, and no block of its numbers", () => {
+    const p = sheet(
+      [
+        [700, [["rm", "Table 1: Harness study across model scales, over seven tasks.", 72, 10]]],
+        [676, [["rm", "Harness configuration", 150], ["rm", "GPT-5.4", 300], ["rm", "Qwen3.5-4B", 360]]],
+        [662, [["rm", "Full", 150], ["bf", "88.6", 300], ["bf", "22.9", 360]]],
+        [651, [["rm", "Image only", 150], ["rm", "56.2", 300], ["rm", "3.8", 364]]],
+        [640, [["rm", "Image + gripper state", 150], ["rm", "77.1", 300], ["rm", "10.5", 360]]],
+        [629, [["rm", "Low-level tools", 150], ["rm", "73.3", 300], ["rm", "4.8", 364]]],
+        ...prose(590),
+      ],
+      [[690, 148, 410], [672, 148, 410], [625, 148, 410]],
+    );
+    expect(shown(p)).toEqual([
+      ["caption", "Table 1: Harness study across model scales, over seven tasks."],
+      ["cell", "Harness configuration"],
+      ["cell", "Full"],
+      ["cell", "Image only"],
+      ["cell", "Image + gripper state"],
+      ["cell", "Low-level tools"],
+      ["text", paragraph],
+    ]);
+    // Each in its own box, as wide as the column of row names, short of
+    // the numbers beside it.
+    const cells = analyze([p]).blocks.filter((b) => b.kind === "cell");
+    for (const b of cells) {
+      expect(b.x).toBeCloseTo(149.4, 0);
+      expect(b.x + b.w).toBeLessThan(300);
+      expect(b.lines).toBe(1);
+    }
+    expect(new Set(cells.map((b) => b.w)).size).toBe(1);
+  });
+
+  it("gives the names of groups of rows blocks of their own, a group of two rows too", () => {
+    const p = sheet(
+      [
+        [700, [["rm", "Table 2: Quantitative comparison on simulation tasks.", 72, 10]]],
+        [676, [["rm", "Task", 100], ["tt", "GPT-5.4", 300], ["tt", "Guava-4B", 380]]],
+        [662, [["it", "Seen tasks", 106]]],
+        [651, [["rm", "Place can in box", 100], ["bf", "100.0", 300], ["bf", "100.0", 380]]],
+        [640, [["rm", "Arrange by size", 100], ["bf", "100.0", 300], ["rm", "90.0", 382]]],
+        [629, [["rm", "Remove cube from tray", 100], ["rm", "83.3", 302], ["bf", "100.0", 380]]],
+        [614, [["it", "Unseen instructions", 106]]],
+        [603, [["rm", "Reverse cube stacking", 100], ["bf", "96.7", 302], ["rm", "93.3", 382]]],
+        [592, [["rm", "Arrange by decreasing size", 100], ["bf", "93.3", 302], ["rm", "83.3", 382]]],
+        ...prose(560),
+      ],
+      [[690, 98, 430], [672, 98, 430], [625, 98, 430], [588, 98, 430]],
+    );
+    expect(shown(p)).toEqual([
+      ["caption", "Table 2: Quantitative comparison on simulation tasks."],
+      ["cell", "Task"],
+      ["cell", "<i>Seen tasks</i>"],
+      ["cell", "Place can in box"],
+      ["cell", "Arrange by size"],
+      ["cell", "Remove cube from tray"],
+      ["cell", "<i>Unseen instructions</i>"],
+      ["cell", "Reverse cube stacking"],
+      ["cell", "Arrange by decreasing size"],
+      ["text", paragraph],
+    ]);
+  });
+
+  it("centres the name of a group centred over the table, and finds a caption without a colon", () => {
+    const p = sheet(
+      [
+        [700, [["rm", "Table 5 Results of the harness with additional models.", 72, 10]]],
+        [676, [["bf", "Task Name", 80], ["tt", "Gemini-3.1-Pro", 250], ["tt", "Qwen3.5-2B", 400]]],
+        [662, [["it", "Unseen instructions", 220]]],
+        [651, [["rm", "stack cube reverse order", 80], ["rm", "100.0", 260], ["rm", "6.7", 410]]],
+        [640, [["rm", "arrange by size reverse direction", 80], ["rm", "86.7", 262], ["rm", "0.0", 410]]],
+        [625, [["it", "Unseen objects", 231]]],
+        [614, [["rm", "pick up carrot", 80], ["bf", "100.0", 260], ["rm", "26.7", 408]]],
+        [603, [["rm", "push pot", 80], ["rm", "60.0", 262], ["rm", "0.0", 410]]],
+        ...prose(560),
+      ],
+      [[690, 78, 440], [672, 78, 440], [599, 78, 440]],
+    );
+    expect(shown(p)).toEqual([
+      ["text", "Table 5 Results of the harness with additional models."],
+      ["cell", "<b>Task Name</b>"],
+      ["cell", "<i>Unseen instructions</i>", "center"],
+      ["cell", "stack cube reverse order"],
+      ["cell", "arrange by size reverse direction"],
+      ["cell", "<i>Unseen objects</i>", "center"],
+      ["cell", "pick up carrot"],
+      ["cell", "push pot"],
+      ["text", paragraph],
+    ]);
+    // Its box is centred where it is, in the middle of the table.
+    const b = analyze([p]).blocks.find((b) => b.text.includes("Unseen instructions"))!;
+    expect(b.x + b.w / 2).toBeCloseTo(220 + (19 * 4.5) / 2, 0);
+    expect(b.w).toBeGreaterThan(19 * 4.5 + 100);
+  });
+
+  it("joins a row name wrapped onto a line of its own, and centres a centred column", () => {
+    const p = sheet(
+      [
+        [700, [["rm", "Table 3: Ablations of the harness.", 72, 10]]],
+        [676, [["rm", "Variant", 150], ["rm", "Success", 300]]],
+        [662, [["rm", "Image + gripper", 150], ["rm", "77.1", 304]]],
+        [652, [["rm", "state and tools", 150]]],
+        [640, [["rm", "Full", 188.25], ["rm", "88.6", 304]]],
+        [629, [["rm", "Multi-action planning", 150], ["rm", "82.9", 304]]],
+        ...prose(590),
+      ],
+      [[690, 148, 340], [672, 148, 340], [625, 148, 340]],
+    );
+    expect(shown(p)).toEqual([
+      ["caption", "Table 3: Ablations of the harness."],
+      ["cell", "Variant"],
+      ["cell", "Success"],
+      ["cell", "Image + gripper state and tools"],
+      ["cell", "Full", "center"],
+      ["cell", "Multi-action planning"],
+      ["text", paragraph],
+    ]);
+    expect(analyze([p]).blocks.find((b) => b.text.startsWith("Image"))!.lines).toBe(2);
+  });
+
+  it("finds a table above its caption, and leaves a paragraph set beside it whole", () => {
+    // A table on the right of the column, its caption below it, and a
+    // paragraph's lines on the left, on the same baselines.
+    const left = (y: number, s: string): [number, Cell[]] => [y, [["rm", s, 72, 10]]];
+    const p = sheet(
+      [
+        [700, [["rm", "Methods", 330], ["rm", "PiQA", 420], ["rm", "COPA", 480]]],
+        left(700, "We evaluate the models with a cache budget"),
+        [688, [["rm", "Full cache", 330], ["rm", "80.09", 420], ["rm", "81.00", 480]]],
+        left(688, "ranging from four to one hundred percent on"),
+        [676, [["rm", "Local window", 330], ["rm", "57.94", 420], ["rm", "56.00", 480]]],
+        left(676, "the shot tasks. The results are summarized"),
+        [664, [["rm", "Heavy hitters", 330], ["rm", "79.22", 420], ["rm", "85.00", 480]]],
+        left(664, "in the table beside this text, where a few"),
+        [646, [["rm", "Table 1: Comparison with the full cache.", 330, 9]]],
+        left(652, "observations can be drawn from the numbers."),
+      ],
+      [[710, 328, 510], [697, 328, 510], [660, 328, 510]],
+    );
+    expect(shown(p)).toEqual([
+      ["text", "We evaluate the models with a cache budget ranging from four to one hundred percent on the shot tasks. The results are summarized in the table beside this text, where a few observations can be drawn from the numbers."],
+      ["cell", "Methods"],
+      ["cell", "Full cache"],
+      ["cell", "Local window"],
+      ["cell", "Heavy hitters"],
+      ["caption", "Table 1: Comparison with the full cache."],
+    ]);
+  });
+
+  it("leaves paragraphs, lists and algorithms after a table caption alone", () => {
+    const p = (caption: string) => sheet(
+      [
+        // A caption over an algorithm, its lines numbered apart.
+        [700, [["rm", caption, 72, 10]]],
+        [684, [["r10", "1:", 80], ["bf", "procedure Evict(Q, K, 4)", 96]]],
+        [672, [["r10", "2:", 80], ["rm", "for i = 1 to 10 do", 108]]],
+        [660, [["r10", "3:", 80], ["rm", "keep the 16 tokens", 120]]],
+        // A numbered list.
+        [630, [["rm", "1.", 72, 10], ["rm", "The first item of the list goes on for some words.", 90, 10]]],
+        [618, [["rm", "2.", 72, 10], ["rm", "The second item of the list goes on for some words.", 90, 10]]],
+        [606, [["rm", "3.", 72, 10], ["rm", "The third item of the list goes on for some words too.", 90, 10]]],
+        // A paragraph that names a table, and one with numbers in it.
+        [576, [["rm", "Table 6 demonstrates that the method keeps 20.4 points and 15.5 points", 72, 10]]],
+        [564, [["rm", "of accuracy at 4 and 8 bits, about as much as the full model keeps.", 72, 10]]],
+      ],
+      [[692, 72, 540], [654, 72, 540]],
+    );
+    // As they are under a figure's caption, which no table is under.
+    const blocks = analyze([p("Table 4: The eviction procedure, step by step.")]).blocks;
+    const figure = analyze([p("Figure 4: The eviction procedure, step by step.")]).blocks;
+    const geometry = (b: Block) => [b.kind, b.text, b.x, b.y, b.w, b.h];
+    expect(blocks.some((b) => b.kind === "cell")).toBe(false);
+    expect(blocks.slice(1).map(geometry)).toEqual(figure.slice(1).map(geometry));
+    expect(blocks.at(-1)!.text).toBe(
+      "Table 6 demonstrates that the method keeps 20.4 points and 15.5 points of accuracy at 4 and 8 bits, about as much as the full model keeps.",
+    );
   });
 });

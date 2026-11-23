@@ -1,7 +1,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { markLinks, matchLinks, toRect, type PageLink } from "./links";
-import { atomsOf, breakLines, exportPDF, inFaces, latex, lineSpacing, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
+import { atomsOf, breakLines, exportPDF, inFaces, latex, lineOffsets, lineSpacing, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
 import { rulesOf } from "./pagetext";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
@@ -200,6 +200,20 @@ describe("breakLines", () => {
     const word = set("一二三四五六七八九十一二三四五 Supercalifragilistic 一二三四五六七八九十一二三", 10.4);
     expect(word.map((l) => l.atoms.map((a) => a.text).join(""))).toEqual(["一二三四五六七八九十", "一二三四五", "Supercalifragilistic", "一二三四五六七八九十", "一二三"]);
     expect(lineSpacing(word, 10.4, 1, false).map((s) => s > 0)).toEqual([true, false, true, true, false]);
+  });
+
+  it("sets a table's cell centred or flush right in its box, as the original cell is", () => {
+    const lines = breakLines(atomsOf(runsOf("一二三四五六七八九十一二"), regular, bold), 10.4);
+    expect(lines.map((l) => l.w)).toEqual([10, 2]);
+    expect(lineOffsets(lines, 10.4)).toEqual([0, 0]);
+    expect(lineOffsets(lines, 10.4, "center").map((x) => +x.toFixed(2))).toEqual([0.2, 4.2]);
+    expect(lineOffsets(lines, 10.4, "right").map((x) => +x.toFixed(2))).toEqual([0.4, 8.4]);
+    // Links and underlines go with the line where it is set.
+    const box = { id: 0, x: 0, y: 0, w: 6, h: 2, size: 1, lines: 1, kind: "cell" };
+    const set = setBlock(atomsOf(runsOf("完<u>整</u>"), regular, bold), box, { x: 0, y: 0, w: 6, h: 2 });
+    const dx = lineOffsets(set.lines, 5, "center");
+    expect(dx).toEqual([1.5]);
+    expect(underlineRects(set, 0.5, 0.5, () => 0, (n) => dx[n]!).map((r) => r.x)).toEqual([3]);
   });
 });
 

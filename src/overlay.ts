@@ -700,7 +700,9 @@ export class Overlay {
     }
     if (!el) {
       el = document.createElement("div");
-      el.className = `tr-block ${b.kind}`;
+      // A table's cell is set flush left, or centred or flush right as in
+      // the original (.tr-block.cell.center, .right).
+      el.className = `tr-block ${b.kind}${b.kind === "cell" && b.align ? ` ${b.align}` : ""}`;
       el.dataset.id = String(b.id);
       const px = (n: number) => `calc(var(--total-scale-factor) * ${n}px)`;
       // Cover blocks keep at least the original's height (--tr-min-h); once
@@ -785,7 +787,8 @@ export class Overlay {
     const pop = document.createElement("div");
     pop.className = "tr-pop";
     pop.classList.toggle("heading", el.classList.contains("heading"));
-    pop.classList.toggle("lines", el.classList.contains("lines"));
+    // A line list's lines, and a cell's phrase, flush left.
+    pop.classList.toggle("lines", el.classList.contains("lines") || el.classList.contains("cell"));
     pop.classList.toggle("night", this.night);
     pop.lang = this.doc.language;
     pop.tabIndex = -1;
@@ -924,7 +927,7 @@ export class Overlay {
     const prose = fits.map(({ scale, tight }, i) => {
       const [el, b] = group[i]!;
       this.setFont(el, b, scale, tight);
-      const justified = b.kind !== "heading" && b.kind !== "caption" && !isLineList(b.text);
+      const justified = b.kind !== "heading" && b.kind !== "caption" && b.kind !== "cell" && !isLineList(b.text);
       el.classList.toggle("flush", justified);
       return justified;
     });

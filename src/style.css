@@ -862,6 +862,13 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 }
 :is(.tr-block, .tr-pop) u .tr-link:hover { text-decoration: none; }
 .tr-block.caption { text-align: left; }
+/* A table's cell (#146): a short phrase in the cell's own box, flush left,
+   or centred or flush right as the original cell is set (Block.align, as
+   drawBlock in pdfexport.ts sets it). It shrinks to fit, never runs into
+   the next column. */
+.tr-block.cell { text-align: left; }
+.tr-block.cell.center { text-align: center; }
+.tr-block.cell.right { text-align: right; }
 /* Each translation lays out and paints apart from the rest: setting one
    to a size while fitting it (fitPending in overlay.ts) lays out that one
    alone. Paint containment clips as overflow: hidden does. */

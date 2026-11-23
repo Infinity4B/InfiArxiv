@@ -1491,6 +1491,12 @@ function tableAt(free: Line[], caption: Line[], rules: Rule[], fonts: Record<str
   let w0 = Math.min(...inks.map((k) => k[0])) - 0.5 * s0;
   let w1 = Math.max(...inks.map((k) => k[1])) + 0.5 * s0;
   const edge = dir === 1 ? Math.max(...caption.map((l) => l.bottom)) : Math.min(...caption.map((l) => l.top));
+  // A table wider than its caption: its rules next to the caption (its
+  // \toprule below it, or its \bottomrule above it) show how wide it is.
+  for (const u of rules) {
+    const d = dir === 1 ? u.y0 - edge : edge - u.y1;
+    if (d >= -0.2 * s0 && d <= CAPTION_GAP * s0 && u.x1 - u.x0 >= 4 * s0 && u.x0 < w1 && u.x1 > w0) ((w0 = Math.min(w0, u.x0)), (w1 = Math.max(w1, u.x1)));
+  }
   const lines = dir === 1 ? free.filter((l) => l.top >= edge - 1) : free.filter((l) => l.bottom <= edge + 1).reverse();
   const rows: TableRow[] = [];
   let texts = 0;
@@ -1534,12 +1540,16 @@ function tableAt(free: Line[], caption: Line[], rules: Rule[], fonts: Record<str
   if (lastData < 0) return null;
   let kept = dir === 1 ? rows.slice(0, lastData + 1) : rows;
   if (dir === -1) {
-    // Above its caption, its headings are those below its top rule, or
-    // with more than one cell (a paragraph's last line has one).
+    // Above its caption, its headings are those below its top rule (the
+    // highest of its rules over its first row of numbers), or with more
+    // than one cell (a paragraph's last line has one).
     const span = (r: TableRow) => [Math.min(...r.pieces.map((p) => p.x0)), Math.max(...r.pieces.map((p) => p.x1))] as const;
     const [d0, d1] = span(kept[firstData]!);
-    const top = rules.filter((u) => u.x1 - u.x0 >= 0.6 * (d1 - d0) && u.x0 < d1 && u.x1 > d0 && u.y1 <= kept[firstData]!.top).map((u) => u.y0);
-    const ruleTop = top.length ? Math.max(...top) : -Infinity;
+    const s1 = kept[firstData]!.size;
+    const top = rules
+      .filter((u) => u.x1 - u.x0 >= 0.6 * (d1 - d0) && u.x0 < d1 && u.x1 > d0 && u.y1 <= kept[firstData]!.top && u.y0 >= kept[0]!.top - 1.5 * s1)
+      .map((u) => u.y0);
+    const ruleTop = top.length ? Math.min(...top) : -Infinity;
     let k = firstData;
     while (k > 0 && (kept[k - 1]!.top >= ruleTop || (ruleTop === -Infinity && kept[k - 1]!.pieces.length >= 2))) k--;
     kept = kept.slice(k);
