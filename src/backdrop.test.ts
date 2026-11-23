@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { backdropAt, backdropFor, backdropOf, colorAt, contrast, dominant, inkFor, luminance, nightColor, pickColor, sampleBox, type Pixels, type RGB } from "./backdrop";
+import { backdropAt, backdropFor, backdropOf, colorAt, contrast, dominant, inkFor, luminance, nightColor, nightInk, pickColor, sampleBox, type Pixels, type RGB } from "./backdrop";
 
 const WHITE: RGB = [255, 255, 255];
 const BLACK: RGB = [0, 0, 0];
@@ -294,5 +294,16 @@ describe("colorAt in a shaded frame", () => {
   it("keeps a dense paragraph on white paper white", () => {
     const box = { x: 40, y: 40, w: 120, h: 58 };
     expect(colorAt(page(200, 140, text(40, 40, 120, 5, 10, 12, 1, 1)), box)).toBeNull();
+  });
+});
+
+describe("nightInk", () => {
+  it("keeps a light colour as the inverted page has it, and lightens a dark one to read, its hue kept", () => {
+    expect(nightInk([0xc0, 0, 0])).toEqual(nightColor([0xc0, 0, 0]));
+    const g = nightInk([0x7a, 0xa0, 0x44]);
+    expect(luminance(g)).toBeGreaterThanOrEqual(0.3);
+    expect(luminance(g)).toBeLessThan(0.32);
+    expect(g[1]).toBeGreaterThan(g[0]);
+    expect(g[0]).toBeGreaterThan(g[2]);
   });
 });

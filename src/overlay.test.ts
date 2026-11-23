@@ -12,6 +12,7 @@ vi.mock("katex", () => ({
   },
 }));
 const { renderInline } = await import("./overlay");
+const { luminance } = await import("./backdrop");
 const { markLinks, matchLinks } = await import("./links");
 type PageLink = import("./links").PageLink;
 
@@ -171,7 +172,12 @@ describe("renderInline: code and colours", () => {
   it("sets code in a monospaced span, with no formula in it, and colours in the original's colour and at night its inverse", () => {
     expect(renderInline("<code>a $b$ c</code>")).toBe(`<code class="tr-code">a $b$ c</code>`);
     const html = renderInline("见 <code><c=#70ad47>grasp()</c></code>");
-    expect(html).toBe(`见 <span class="tr-c" style="--c: rgb(112 173 71); --c-night: rgb(62 123 21)"><code class="tr-code">grasp()</code></span>`);
+    const night = /--c-night: rgb\((\d+) (\d+) (\d+)\)/.exec(html)!.slice(1).map(Number) as [number, number, number];
+    expect(html).toBe(`见 <span class="tr-c" style="--c: rgb(112 173 71); --c-night: rgb(${night.join(" ")})"><code class="tr-code">grasp()</code></span>`);
+    // Green still, and light enough to read on the dark page.
+    expect(night[1]).toBeGreaterThan(night[0]);
+    expect(night[1]).toBeGreaterThan(night[2]);
+    expect(luminance(night)).toBeGreaterThanOrEqual(0.3);
     // At night, as the page's canvas: the green stays green, a darker one,
     // as the paper turns black.
     expect(renderInline("<c=#c00000>红</c>")).toContain("--c: rgb(192 0 0); --c-night: rgb(");

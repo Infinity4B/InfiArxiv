@@ -863,8 +863,9 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
    the exported PDF sets it (Courier, see atomsOf in pdfexport.ts). */
 :is(.tr-block, .tr-pop) .tr-code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.94em; }
 /* Text the original draws in a colour (<c=#rrggbb>…</c>, #147): in that
-   colour by day, and at night as the inverted page draws it (--c-night,
-   nightColor in backdrop.ts). A link inside keeps the links' colour. */
+   colour by day, and at night as the inverted page draws it, lightened
+   to read on the dark page (--c-night, nightInk in backdrop.ts). A link
+   inside keeps the links' colour. */
 :is(.tr-block, .tr-pop) .tr-c { color: var(--c); }
 .reader-stage.night .tr-layer .tr-c, .tr-pop.night .tr-c { color: var(--c-night); }
 /* Underlined text of the original, a thin rule set as far below the

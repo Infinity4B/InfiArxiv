@@ -4,7 +4,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { translationFont } from "./appearance";
-import { backdropFor, colorAt, nightColor, type Backdrop, type RGB } from "./backdrop";
+import { backdropFor, colorAt, nightInk, type Backdrop, type RGB } from "./backdrop";
 import { coversPage, pagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
@@ -1395,13 +1395,13 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
 }
 
 /** colorSpan puts HTML in the colour the original draws its text in: as
- * it is by day, and at night as the page's canvas is drawn (nightColor),
- * inverted with its hues kept (.tr-c in style.css). */
+ * it is by day, and at night as the page's canvas is drawn, inverted with
+ * its hue kept, and light enough to read (nightInk; .tr-c in style.css). */
 export function colorSpan(hex: string, inner: string): string {
   const v = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
   if (!v) return inner;
   const rgb: RGB = [parseInt(v[1]!, 16), parseInt(v[2]!, 16), parseInt(v[3]!, 16)];
-  const night = nightColor(rgb);
+  const night = nightInk(rgb);
   return `<span class="tr-c" style="--c: rgb(${rgb.join(" ")}); --c-night: rgb(${night.join(" ")})">${inner}</span>`;
 }
 
