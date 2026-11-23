@@ -118,7 +118,7 @@ export function keepImages(div: HTMLElement, coords: ArrayLike<number> | null, o
   const wrapper = div.querySelector<HTMLElement>(":scope > .canvasWrapper");
   wrapper?.querySelector(`:scope > .${LAYER}`)?.remove();
   if (!on || !coords?.length || !wrapper) return;
-  const src = wrapper.querySelector<HTMLCanvasElement>(":scope > canvas:not(.detailView)");
+  const src = wrapper.querySelector<HTMLCanvasElement>(":scope > canvas:not(.detailView):not(.peek-canvas):not(.peek-detail-canvas)");
   if (!src?.width || !src.height) return;
   const W = src.width;
   const H = src.height;

@@ -231,6 +231,10 @@ export class Reader {
         // The photos kept at night are copied from the canvas as drawn.
         if (drawn) keepImages(div, view.imageCoords(page), night.value.on && night.value.keepImages);
       };
+      view.setStripper((page) => overlay.stripPlan(page));
+      view.onPageStripped = (page, ids) => overlay.setStripped(page, ids);
+      view.onLayerRendered = (page, div) => overlay.syncCovered(page, div);
+      overlay.onStripChange = (pages, immediate) => view.syncStripped(pages, immediate);
       view.onStretch = (ms) => overlay.hold(ms);
       view.onUserInput = () => (this.driver = view);
       view.onJump = (from) => {
@@ -292,7 +296,11 @@ export class Reader {
     // Holding ⌥ shows the original under the translation, except while
     // typing, where ⌥ composes characters. Losing the window or the key
     // up in another element still ends it.
-    const peek = (on: boolean) => document.body.classList.toggle("peek-original", on);
+    const peek = (on: boolean) => {
+      document.body.classList.toggle("peek-original", on);
+      this.left.setPeeking(on);
+      this.right.setPeeking(on);
+    };
     const onPeekKey = (e: KeyboardEvent) => {
       const on = peekKey(e);
       if (on !== undefined) peek(on);
