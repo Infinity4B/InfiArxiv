@@ -8,12 +8,15 @@ import (
 )
 
 // Text set in bold inside a paragraph is marked <b>…</b> in a block's text,
-// text set in italics <i>…</i> (the reader finds both from the fonts), and
-// underlined text <u>…</u> (from the rules drawn under it), in the segments
-// sent to the model, and in the translations it gives back. These tags are
-// the only markup: any other "<" or ">" is the text's own. A translation
-// keeps only well-formed spans outside $…$ math, each style one level deep,
-// nested in the others or not; Plain drops them where plain text is wanted.
+// text set in italics <i>…</i> (the reader finds both from the fonts),
+// underlined text <u>…</u> (from the rules drawn under it), code, set in a
+// monospaced font, <code>…</code>, and text drawn in a colour other than
+// the ink's <c=#rrggbb>…</c>, in the segments sent to the model, and in the
+// translations it gives back. These tags are the only markup: any other "<"
+// or ">" is the text's own. A translation keeps only well-formed spans
+// outside $…$ math, each style one level deep, nested in the others or not;
+// Plain drops them where plain text is wanted. Code has no math: a $ in it
+// is a $.
 
 // style is a set of inline styles.
 type style uint8
@@ -22,9 +25,13 @@ const (
 	bold style = 1 << iota
 	italic
 	underline
+	code
+	// colored text has a colour of its own, the span's.
+	colored
 )
 
-// styles are the inline styles, with their tags.
+// styles are the inline styles, with their tags; a colour's opening tag
+// has the colour in it, <c=#rrggbb>.
 var styles = []struct {
 	style       style
 	open, close string
@@ -32,14 +39,18 @@ var styles = []struct {
 	{bold, "<b>", "</b>"},
 	{italic, "<i>", "</i>"},
 	{underline, "<u>", "</u>"},
+	{code, "<code>", "</code>"},
+	{colored, "<c=", "</c>"},
 }
 
-// tagRE finds the tags of a block's text, which the reader writes.
-var tagRE = regexp.MustCompile(`<(/?)([biu])>`)
+// tagRE finds the tags of a block's text, which the reader writes: its
+// groups are the closing slash, the tag's name and a colour's value.
+var tagRE = regexp.MustCompile(`<(/?)(b|i|u|code|c)(?:=(#[0-9a-fA-F]{6}))?>`)
 
 // looseTagRE finds what reads as a tag in a model's answer: <b>, </i>, <u>,
-// in either case, with stray spaces, or as <strong>, <em> or <ins>.
-var looseTagRE = regexp.MustCompile(`(?i)<\s*(/?)\s*(b|strong|i|em|u|ins)\s*>`)
+// <code>, <c=#aabbcc>, in either case, with stray spaces or quotes, or as
+// <strong>, <em>, <ins> or <tt>.
+var looseTagRE = regexp.MustCompile(`(?i)<\s*(/?)\s*(b|strong|i|em|u|ins|code|tt|c)\s*(?:=\s*["']?\s*(#[0-9a-f]{6})\s*["']?\s*)?>`)
 
 // mathRE finds inline math as the reader renders it.
 var mathRE = regexp.MustCompile(`\$[^$\n]{1,400}?\$`)
@@ -66,6 +77,20 @@ func stylesOf(text string) style {
 	return s
 }
 
+// colorsOf returns the colours a block's text has spans of.
+func colorsOf(text string) []string {
+	var out []string
+	if !strings.Contains(text, "<c=") {
+		return out
+	}
+	for _, m := range tagRE.FindAllStringSubmatch(text, -1) {
+		if m[2] == "c" && m[1] == "" && m[3] != "" && !slices.Contains(out, strings.ToLower(m[3])) {
+			out = append(out, strings.ToLower(m[3]))
+		}
+	}
+	return out
+}
+
 // tagStyle is the style a tag's name stands for.
 func tagStyle(name string) style {
 	switch strings.ToLower(name) {
@@ -73,27 +98,61 @@ func tagStyle(name string) style {
 		return bold
 	case "u", "ins":
 		return underline
+	case "code", "tt":
+		return code
+	case "c":
+		return colored
 	default: // i, em
 		return italic
 	}
 }
 
-// span is a styled span of a text's plain runes, [start, end).
+// span is a styled span of a text's plain runes, [start, end); a colour's
+// has its colour, "#rrggbb".
 type span struct {
 	start, end int
 	style      style
+	color      string
+}
+
+// codeRanges finds the stretches of text (byte offsets) that code spans
+// take, from an opening tag to its closing one, as re finds them, math or
+// not: math is found outside them.
+func codeRanges(text string, re *regexp.Regexp) [][2]int {
+	var out [][2]int
+	open := -1
+	for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
+		if tagStyle(text[m[4]:m[5]]) != code {
+			continue
+		}
+		closing := m[3] > m[2]
+		switch {
+		case !closing && open < 0:
+			open = m[0]
+		case closing && open >= 0:
+			out = append(out, [2]int{open, m[1]})
+			open = -1
+		}
+	}
+	return out
 }
 
 // parseInline splits text into its plain runes and the well-formed spans
 // over them, finding tags with re; each style pairs its own tags. A tag
 // inside math, one that opens a span of its style already open or closes
-// none, and a span left open are dropped; so are empty spans, and white
-// space at a span's edges is taken out of it. Spans of a style that touch,
-// or that only white space parts, are joined.
+// none, a colour's without a colour, and a span left open are dropped; so
+// are empty spans, and white space at a span's edges is taken out of it.
+// Spans of a style that touch, or that only white space parts, are joined,
+// a colour's if they are of one colour. Math is found outside code.
 func parseInline(text string, re *regexp.Regexp) ([]rune, []span) {
 	var math [][]int
 	if strings.Contains(text, "$") {
-		math = mathRE.FindAllStringIndex(text, -1)
+		codes := codeRanges(text, re)
+		for _, m := range mathRE.FindAllStringIndex(text, -1) {
+			if !slices.ContainsFunc(codes, func(c [2]int) bool { return m[0] < c[1] && m[1] > c[0] }) {
+				math = append(math, m)
+			}
+		}
 	}
 	inMath := func(i int) bool {
 		for _, m := range math {
@@ -105,7 +164,11 @@ func parseInline(text string, re *regexp.Regexp) ([]rune, []span) {
 	}
 	var plain []rune
 	var spans []span
-	open := map[style]int{}
+	type opened struct {
+		at    int
+		color string
+	}
+	open := map[style]opened{}
 	last := 0
 	add := func(s string) { plain = append(plain, []rune(s)...) }
 	for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
@@ -116,12 +179,19 @@ func parseInline(text string, re *regexp.Regexp) ([]rune, []span) {
 		}
 		closing := m[3] > m[2]
 		st := tagStyle(text[m[4]:m[5]])
-		start, isOpen := open[st]
+		color := ""
+		if m[6] >= 0 {
+			color = strings.ToLower(text[m[6]:m[7]])
+		}
+		if st == colored && !closing && color == "" || color != "" && (st != colored || closing) {
+			continue // <c> without a colour, </c=…>, <b=…>
+		}
+		o, isOpen := open[st]
 		switch {
 		case !closing && !isOpen:
-			open[st] = len(plain)
+			open[st] = opened{len(plain), color}
 		case closing && isOpen:
-			spans = append(spans, span{start, len(plain), st})
+			spans = append(spans, span{o.at, len(plain), st, o.color})
 			delete(open, st)
 		}
 	}
@@ -143,7 +213,7 @@ func parseInline(text string, re *regexp.Regexp) ([]rune, []span) {
 			if s.start == s.end {
 				continue
 			}
-			if n := len(mine); n > 0 && onlySpace(plain[mine[n-1].end:s.start]) {
+			if n := len(mine); n > 0 && mine[n-1].color == s.color && onlySpace(plain[mine[n-1].end:s.start]) {
 				mine[n-1].end = s.end
 				continue
 			}
@@ -167,8 +237,9 @@ func onlySpace(r []rune) bool {
 // each span cut by the range closed and opened again; escape, if set, writes
 // the text between the tags. Of two spans that open together, or one inside
 // the other, the longer goes outside; one that ends inside another closes
-// it, to open it again after. (The reader writes a block's tags alike: see
-// writeTags in src/layout.ts.)
+// it, to open it again after. Where the colour changes, its span closes and
+// the next opens. (The reader writes a block's tags alike: see writeTags in
+// src/layout.ts.)
 func writeInline(b *strings.Builder, plain []rune, spans []span, from, to int, escape func(string) string) {
 	if escape == nil {
 		escape = func(s string) string { return s }
@@ -177,22 +248,30 @@ func writeInline(b *strings.Builder, plain []rune, spans []span, from, to int, e
 		return
 	}
 	marks := make([]style, to-from)
+	colors := make([]string, to-from)
 	for _, s := range spans {
 		for i := max(s.start, from); i < min(s.end, to); i++ {
 			marks[i-from] |= s.style
+			if s.style == colored {
+				colors[i-from] = s.color
+			}
 		}
 	}
 	end := func(k int, st style) int {
-		for k < len(marks) && marks[k]&st != 0 {
-			k++
+		j := k
+		for j < len(marks) && marks[j]&st != 0 && (st != colored || colors[j] == colors[k]) {
+			j++
 		}
-		return k
+		return j
 	}
-	tag := func(st style, closing bool) string {
+	tag := func(st style, closing bool, color string) string {
 		for _, x := range styles {
 			if x.style == st {
 				if closing {
 					return x.close
+				}
+				if st == colored {
+					return x.open + color + ">"
 				}
 				return x.open
 			}
@@ -200,15 +279,17 @@ func writeInline(b *strings.Builder, plain []rune, spans []span, from, to int, e
 		return ""
 	}
 	var stack []style
+	color := ""
 	at := 0 // the start of the text not yet written
 	for k := 0; k <= len(marks); k++ {
 		var want style
+		var wantColor string
 		if k < len(marks) {
-			want = marks[k]
+			want, wantColor = marks[k], colors[k]
 		}
 		// Close the first span on the stack that ends here, and those in it.
 		var closing []style
-		if d := slices.IndexFunc(stack, func(st style) bool { return want&st == 0 }); d >= 0 {
+		if d := slices.IndexFunc(stack, func(st style) bool { return want&st == 0 || st == colored && wantColor != color }); d >= 0 {
 			closing = slices.Clone(stack[d:])
 			stack = stack[:d]
 		}
@@ -224,25 +305,39 @@ func writeInline(b *strings.Builder, plain []rune, spans []span, from, to int, e
 		b.WriteString(escape(string(plain[from+at : from+k])))
 		at = k
 		for i := len(closing) - 1; i >= 0; i-- {
-			b.WriteString(tag(closing[i], true))
+			b.WriteString(tag(closing[i], true, ""))
 		}
 		slices.SortStableFunc(opening, func(a, c style) int { return end(k, c) - end(k, a) })
 		for _, st := range opening {
-			b.WriteString(tag(st, false))
+			if st == colored {
+				color = wantColor
+			}
+			b.WriteString(tag(st, false, wantColor))
 			stack = append(stack, st)
 		}
 	}
 	b.WriteString(escape(string(plain[from+at : to])))
 }
 
+// mathCodeRE finds code a model wrote as math, in its tags or around them:
+// <code>$[x,y]$</code> or $<code>[x,y]</code>$.
+var mathCodeRE = regexp.MustCompile(`(?i)(<\s*code\s*>)\s*\$([^$\n]+)\$\s*(<\s*/\s*code\s*>)|\$\s*(<\s*code\s*>[^$\n]*?<\s*/\s*code\s*>)\s*\$`)
+
 // cleanInline keeps a translation's well-formed spans of the styles keep
-// (those the source has) and drops any other tags.
-func cleanInline(text string, keep style) string {
+// (those the source has), a colour's only in the colours the source has
+// (colors; any, if none is given), and drops any other tags. Code written as
+// math loses its $ signs: it is code.
+func cleanInline(text string, keep style, colors ...string) string {
 	if !strings.Contains(text, "<") {
 		return text
 	}
+	if keep&code != 0 && strings.Contains(text, "$") {
+		text = mathCodeRE.ReplaceAllString(text, "$1$2$3$4")
+	}
 	plain, spans := parseInline(text, looseTagRE)
-	spans = slices.DeleteFunc(spans, func(s span) bool { return keep&s.style == 0 })
+	spans = slices.DeleteFunc(spans, func(s span) bool {
+		return keep&s.style == 0 || s.style == colored && len(colors) > 0 && !slices.Contains(colors, s.color)
+	})
 	var b strings.Builder
 	writeInline(&b, plain, spans, 0, len(plain), nil)
 	return b.String()

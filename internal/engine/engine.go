@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 12
+const LayoutVersion = 13
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -48,8 +48,10 @@ type Block struct {
 	// flush left ("").
 	Align string `json:"align,omitempty"`
 	// Text is the block's text, with the spans set in bold within it marked
-	// <b>…</b>, those in italics <i>…</i>, the underlined ones <u>…</u>, and
-	// its sub- and superscripts written $_{…}$ and $^{…}$; see Plain.
+	// <b>…</b>, those in italics <i>…</i>, the underlined ones <u>…</u>, its
+	// code <code>…</code>, the spans drawn in a colour <c=#rrggbb>…</c>, and
+	// its sub- and superscripts written $_{…}$ and $^{…}$; see Plain. A line
+	// list's lines (a figure's label and its value) are set apart by "\n".
 	Text string `json:"text"`
 	// Next is the ID of the block the paragraph goes on in when a column or
 	// page break, or a table or figure set beside it, broke it off; 0 if
@@ -712,14 +714,16 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 				continue
 			}
 			var keep style
+			var colors []string
 			keepLines := false
 			for _, bid := range u {
 				keep |= stylesOf(l.Blocks[bid].Text)
+				colors = append(colors, colorsOf(l.Blocks[bid].Text)...)
 				if strings.Contains(l.Blocks[bid].Text, "\n") {
 					keepLines = true
 				}
 			}
-			body := cleanSegment(text[m[4]:m[5]], keep, keepLines)
+			body := cleanSegment(text[m[4]:m[5]], keep, keepLines, colors...)
 			if body == "" {
 				continue
 			}
@@ -806,17 +810,18 @@ var brRE = regexp.MustCompile(`(?i)<\s*br\s*/?>`)
 
 // cleanSegment trims a translation and undoes escapes models sometimes add.
 // It keeps the translation's well-formed spans of the styles the source has
-// (keep), and drops any other tags. When keepLines is true (a line-list
+// (keep), its colours only in the source's (colors), and drops any other
+// tags. When keepLines is true (a line-list
 // block whose source has explicit line breaks), line breaks in the answer
 // are kept and normalized; otherwise accidental line breaks in ordinary
 // prose are joined back into a single line.
-func cleanSegment(s string, keep style, keepLines bool) string {
+func cleanSegment(s string, keep style, keepLines bool, colors ...string) string {
 	s = strings.TrimSpace(s)
 	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
 	if keepLines {
 		s = brRE.ReplaceAllString(s, "\n")
 	}
-	s = strings.TrimSpace(cleanInline(s, keep))
+	s = strings.TrimSpace(cleanInline(s, keep, colors...))
 	if !strings.Contains(s, "\n") {
 		return s
 	}
@@ -876,7 +881,8 @@ Rules:
 - A segment with kind="heading" is a heading: keep its numbering and translate it concisely. kind="caption" is a figure or table caption: keep its label, e.g. "Figure 1:", translated.
 - A segment with kind="cell" is one cell of a table (a row or column name, a heading, the name of a group of rows). Consecutive cells are separate cells, not a sentence: translate each on its own as a short phrase, as concise as the source; never merge it with its neighbours, never complete it into a sentence, and add no punctuation.
 - Keep short labels that open a paragraph, such as "Q1:", "A1:", "C1." or "RQ2:", exactly as written, the same in every segment of the paper; translate only the text after them.
-- Text set in bold is marked <b>…</b>, text set in italics <i>…</i>, and underlined text <u>…</u>. Put the same tags around the words of your translation that render that text, as many spans of each as the segment has, nested as in the source: never add <b>, <i> or <u> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
+- Text set in bold is marked <b>…</b>, text set in italics <i>…</i>, underlined text <u>…</u>, code (text set in a monospaced font) <code>…</code>, and text drawn in a colour <c=#rrggbb>…</c>, with its colour. Put the same tags around the words of your translation that render that text, as many spans of each as the segment has, nested as in the source, each <c=…> with the same colour: never add <b>, <i>, <u>, <code> or <c=…> where the source has none, never drop one, and never put one inside $…$. Every other < and > is written &lt; and &gt;.
+- Copy the text inside <code>…</code> exactly as it is, character for character: never translate it, never reword it, and never write it as $…$ math, even when it looks like a formula, e.g. <code>[x,y,z,rx,ry,rz,w]</code> stays <code>[x,y,z,rx,ry,rz,w]</code>.
 - Sub- and superscripts of the text are written as inline math, e.g. H$_{2}$ or a footnote mark problem$^{1}$: keep each one, on the word it goes with in your translation.
 - Never merge, split, skip or reorder segments.
 `)

@@ -309,7 +309,7 @@ func TestPlainDropsItalics(t *testing.T) {
 
 func TestSystemPromptAsksToKeepItalicsAndScripts(t *testing.T) {
 	p := systemPrompt(Settings{TargetLanguage: "zh-Hans"})
-	if !strings.Contains(p, "<i>…</i>") || !strings.Contains(p, "<u>…</u>") || !strings.Contains(p, "never add <b>, <i> or <u>") || !strings.Contains(p, "H$_{2}$") {
+	if !strings.Contains(p, "<i>…</i>") || !strings.Contains(p, "<u>…</u>") || !strings.Contains(p, "never add <b>, <i>, <u>, <code> or <c=…>") || !strings.Contains(p, "H$_{2}$") {
 		t.Fatalf("system prompt says nothing of italics, underlines or scripts:\n%s", p)
 	}
 }

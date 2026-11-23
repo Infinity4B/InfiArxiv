@@ -1310,14 +1310,15 @@ export function analyze(pages: PageText[]): Layout {
       fonts.set(l.font, (fonts.get(l.font) ?? 0) + n);
     }
   const st: Stats = { size: maxKey(sizes) ?? 10, font: maxKey(fonts) ?? "" };
-  // Bold and italic faces, other than the body text's.
-  const faces: Faces = { bold: new Set(), italic: new Set(), body: st.font };
+  // Bold, italic and monospaced faces, other than the body text's.
+  const faces: Faces = { bold: new Set(), italic: new Set(), mono: new Set(), body: st.font };
   for (const lines of allLines)
     for (const l of lines)
       for (const r of l.runs) {
         if (r.font === st.font) continue;
         if (r.bold) faces.bold.add(r.font);
         if (r.italic) faces.italic.add(r.font);
+        if (r.mono) faces.mono.add(r.font);
       }
 
   // Each page's tables first: their lines are cells, not paragraphs.
@@ -2039,11 +2040,12 @@ function squeeze(t: Styled): Styled {
   return out;
 }
 
-/** The faces of a document that mark a span: its bold and italic ones, and
- * the body text's, which marks nothing. */
+/** The faces of a document that mark a span: its bold, italic and
+ * monospaced ones, and the body text's, which marks nothing. */
 interface Faces {
   bold: Set<string>;
   italic: Set<string>;
+  mono: Set<string>;
   body: string;
 }
 
@@ -2060,8 +2062,10 @@ const BRIDGE = 12;
  * TeX takes for a command. */
 const scriptText = /^[\p{L}\p{N}+\-−=,.()*∗†‡§′]+$/u;
 
-/** tagRE finds what reads as a tag of bold, italics or underline in text. */
-const tagRE = /<\/?[biu]>/g;
+/** tagRE finds what reads as a tag of bold, italics, underline, code or
+ * colour in text. */
+const tagRE = /<\/?(?:[biu]|code)>|<c=#[0-9a-f]{6}>|<\/c>/gi;
+const hasTag = /<\/?(?:[biu]|code)>|<c=#[0-9a-f]{6}>|<\/c>/i;
 
 /** unmarked keeps text that reads as a tag, rare in a paper, from being
  * taken for one, by writing its angle brackets as ‹ ›. */
@@ -2105,7 +2109,7 @@ const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
  * ("Q1: Can H2O empower …"), as bridge does. Spans of fewer than BOLD_LETTERS letters are
  * left out. */
 function boldMask(styled: Styled, f: Faces): boolean[] {
-  const on = styled.fonts.map((x) => f.bold.has(x));
+  const on = styled.fonts.map((x, i) => f.bold.has(x) || !!styled.heavy[i]);
   spaced(styled.text, on);
   bridge(styled, on, (c, font) => font === f.body);
   keepSpans(styled.text, on, (s) => letters(s) >= BOLD_LETTERS);
@@ -2124,6 +2128,34 @@ function italicMask(styled: Styled, f: Faces): boolean[] {
   bridge(styled, on, (c, font) => font === f.body && /\p{L}/u.test(c));
   keepSpans(styled.text, on, (s) => letters(s) >= ITALIC_LETTERS && /\p{L}{2}/u.test(s));
   return on;
+}
+
+/** codeMask marks the characters of text set in a monospaced face, as
+ * code is, a space between them too (spaced); a span with no letter or
+ * digit (a bracket) is left out. */
+function codeMask(styled: Styled, f: Faces): boolean[] {
+  const on = styled.fonts.map((x) => f.mono.has(x));
+  spaced(styled.text, on);
+  keepSpans(styled.text, on, (s) => /[\p{L}\p{N}]/u.test(s));
+  return on;
+}
+
+/** colorMask gives the colour each character of text is drawn in, if not
+ * the text's own ink (plainInk), "" if it is; a space between characters
+ * of one colour is of it too. */
+function colorMask(styled: Styled): string[] {
+  const { text } = styled;
+  const out = styled.colors.map((c) => (plainInk(c) ? "" : c.toLowerCase()));
+  const space = (i: number) => text[i] === " " || text[i] === "\t";
+  for (let i = 0; i < text.length; i++) {
+    if (!space(i)) continue;
+    let a = i - 1;
+    while (a >= 0 && space(a)) a--;
+    let b = i + 1;
+    while (b < text.length && space(b)) b++;
+    out[i] = a >= 0 && b < text.length && out[a] === out[b] ? out[a]! : "";
+  }
+  return out;
 }
 
 /** underMask marks the characters of text that are underlined, whole
@@ -2181,20 +2213,26 @@ function bridge({ text, fonts }: Styled, on: boolean[], stops: (c: string, font:
  * anything not line up, plain comes back unmarked. */
 function markup(styled: Styled, plain: string, f: Faces): string {
   const { text, fonts } = styled;
-  if (/<\/?[biu]>/.test(text)) return unmarked(plain);
+  if (hasTag.test(text)) return unmarked(plain);
   const n = text.length;
-  // A $ of the text's own would pair with a script's.
-  const scripts: Script[] = text.includes("$") ? new Array<Script>(n).fill(0) : styled.scripts.slice();
-  const anyBold = fonts.some((x) => f.bold.has(x));
+  // A $ of the text's own would pair with a script's; code has none.
+  const scripts: Script[] = text.includes("$") ? new Array<Script>(n).fill(0) : styled.scripts.map((x, i) => (f.mono.has(fonts[i]!) ? 0 : x));
+  const anyBold = fonts.some((x, i) => f.bold.has(x) || styled.heavy[i]);
   const anyItalic = fonts.some((x) => f.italic.has(x));
   const anyUnder = styled.under.some((u) => u);
-  if (!anyBold && !anyItalic && !anyUnder && !scripts.some((s) => s)) return unmarked(plain);
+  const anyCode = fonts.some((x) => f.mono.has(x));
+  const anyColor = styled.colors.some((c) => !plainInk(c));
+  if (!anyBold && !anyItalic && !anyUnder && !anyCode && !anyColor && !scripts.some((s) => s)) return unmarked(plain);
   const bold = anyBold ? boldMask(styled, f) : new Array<boolean>(n).fill(false);
   const italic = anyItalic ? italicMask(styled, f) : new Array<boolean>(n).fill(false);
   const under = anyUnder ? underMask(styled) : new Array<boolean>(n).fill(false);
+  const code = anyCode ? codeMask(styled, f) : new Array<boolean>(n).fill(false);
+  const color = anyColor ? colorMask(styled) : new Array<string>(n).fill("");
 
   // The pieces: stretches of one style, NFKC'd; a script is one, as math.
-  const pieces: { text: string; flat: string; bold: boolean; italic: boolean; under: boolean }[] = [];
+  type Look = { bold: boolean; italic: boolean; under: boolean; code: boolean; color: string };
+  const look = (k: number): Look => ({ bold: bold[k]!, italic: italic[k]!, under: under[k]!, code: code[k]!, color: color[k]! });
+  const pieces: ({ text: string; flat: string } & Look)[] = [];
   for (let i = 0; i < n; ) {
     let j = i + 1;
     if (scripts[i]) {
@@ -2204,31 +2242,35 @@ function markup(styled: Styled, plain: string, f: Faces): string {
         // Styled as the character it is set on, or, opening a footnote, the
         // one after it.
         const k = i > 0 && !/\s/.test(text[i - 1]!) ? i - 1 : j < n ? j : i;
-        pieces.push({ text: `$${scripts[i] === 1 ? "^" : "_"}{${t}}$`, flat: t, bold: bold[k]!, italic: italic[k]!, under: under[k]! });
+        pieces.push({ text: `$${scripts[i] === 1 ? "^" : "_"}{${t}}$`, flat: t, ...look(k) });
         i = j;
         continue;
       }
       scripts.fill(0, i, j);
       j = i + 1;
     }
-    while (j < n && !scripts[j] && bold[j] === bold[i] && italic[j] === italic[i] && under[j] === under[i]) j++;
+    while (
+      j < n && !scripts[j] && bold[j] === bold[i] && italic[j] === italic[i] && under[j] === under[i] && code[j] === code[i] && color[j] === color[i]
+    ) j++;
     const t = text.slice(i, j).normalize("NFKC");
-    pieces.push({ text: t, flat: t, bold: bold[i]!, italic: italic[i]!, under: under[i]! });
+    pieces.push({ text: t, flat: t, ...look(i) });
     i = j;
   }
   // As characters, horizontal white space squeezed and explicit line breaks kept.
-  const chars: { c: string; bold: boolean; italic: boolean; under: boolean }[] = [];
+  const chars: ({ c: string } & Look)[] = [];
+  const none: Look = { bold: false, italic: false, under: false, code: false, color: "" };
   let flat = "";
   for (const p of pieces) {
     flat += p.flat;
+    const { text: _, flat: __, ...pl } = p;
     for (const c of p.text) {
       if (c === "\n") {
         if (chars[chars.length - 1]?.c === " ") chars.pop();
-        if (chars.length && chars[chars.length - 1]!.c !== "\n") chars.push({ c: "\n", bold: false, italic: false, under: false });
+        if (chars.length && chars[chars.length - 1]!.c !== "\n") chars.push({ c: "\n", ...none });
       } else if (!/\s/.test(c)) {
-        chars.push({ c, bold: p.bold, italic: p.italic, under: p.under });
+        chars.push({ c, ...pl });
       } else if (chars.length && chars[chars.length - 1]!.c !== " " && chars[chars.length - 1]!.c !== "\n") {
-        chars.push({ c: " ", bold: p.bold, italic: p.italic, under: p.under });
+        chars.push({ c: " ", ...pl });
       }
     }
   }
@@ -2242,47 +2284,59 @@ function markup(styled: Styled, plain: string, f: Faces): string {
     ch.bold &&= a.bold && b.bold;
     ch.italic &&= a.italic && b.italic;
     ch.under &&= a.under && b.under;
+    ch.code &&= a.code && b.code;
+    if (ch.color && !(a.color === ch.color && b.color === ch.color)) ch.color = "";
   });
   return writeTags(
     chars.map((ch) => ch.c),
-    chars.map((ch) => (ch.bold ? BOLD : 0) | (ch.italic ? ITALIC : 0) | (ch.under ? UNDER : 0)),
+    chars.map((ch) => (ch.bold ? BOLD : 0) | (ch.italic ? ITALIC : 0) | (ch.under ? UNDER : 0) | (ch.code ? CODE : 0) | (ch.color ? COLOR : 0)),
+    chars.map((ch) => ch.color),
   );
 }
 
 const BOLD = 1;
 const ITALIC = 2;
 const UNDER = 4;
+const CODE = 8;
+const COLOR = 16;
 const TAGS: [number, string][] = [
   [BOLD, "b"],
   [ITALIC, "i"],
   [UNDER, "u"],
+  [CODE, "code"],
+  [COLOR, "c"],
 ];
 
-/** writeTags writes chars with the styles of marks (BOLD, ITALIC, UNDER)
- * as tags, nested: of two spans that open together, or one inside the
- * other, the longer goes outside; one that ends inside another closes it,
- * to open it again after. (The engine writes them alike: see
+/** writeTags writes chars with the styles of marks (BOLD, ITALIC, UNDER,
+ * CODE, COLOR) as tags, nested: of two spans that open together, or one
+ * inside the other, the longer goes outside; one that ends inside another
+ * closes it, to open it again after. A span of colour is of one colour,
+ * colors[k] ("#rrggbb"), written <c=#rrggbb>…</c>: where the colour changes,
+ * it closes and another opens. (The engine writes them alike: see
  * internal/engine/inline.go.) */
-export function writeTags(chars: string[], marks: number[]): string {
+export function writeTags(chars: string[], marks: number[], colors: string[] = []): string {
   const n = chars.length;
+  const same = (j: number, k: number, bit: number) => !!(marks[j]! & bit) && (bit !== COLOR || colors[j] === colors[k]);
   const end = (k: number, bit: number) => {
     let j = k;
-    while (j < n && marks[j]! & bit) j++;
+    while (j < n && same(j, k, bit)) j++;
     return j;
   };
   const stack: number[] = [];
+  let color = "";
   let out = "";
   const close = (bit: number) => (out += `</${TAGS.find((t) => t[0] === bit)![1]}>`);
   for (let k = 0; k <= n; k++) {
     const want = k < n ? marks[k]! : 0;
-    const d = stack.findIndex((bit) => !(want & bit));
+    const d = stack.findIndex((bit) => !(want & bit) || (bit === COLOR && colors[k] !== color));
     const reopen = d < 0 ? [] : stack.splice(d).reverse();
     reopen.forEach(close);
     const opening = TAGS.map((t) => t[0])
       .filter((bit) => want & bit && !stack.includes(bit))
       .sort((a, b) => end(k, b) - end(k, a));
     for (const bit of opening) {
-      out += `<${TAGS.find((t) => t[0] === bit)![1]}>`;
+      if (bit === COLOR) color = colors[k] ?? "";
+      out += bit === COLOR ? `<c=${color}>` : `<${TAGS.find((t) => t[0] === bit)![1]}>`;
       stack.push(bit);
     }
     if (k < n) out += chars[k];

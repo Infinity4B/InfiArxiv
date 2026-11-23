@@ -858,7 +858,15 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
    such as the name of a group of a table's rows (#146), as too tall at
    every size. Trimmed to the text's own height, it takes no more room than
    plain text; these elements draw no box, so nothing shows of it. */
-.tr-block :is(em, strong, u) { text-box: trim-both cap alphabetic; }
+.tr-block :is(em, strong, u, .tr-code, .tr-c) { text-box: trim-both cap alphabetic; }
+/* Code of the original (<code>…</code>, #147), in a monospaced font, as
+   the exported PDF sets it (Courier, see atomsOf in pdfexport.ts). */
+:is(.tr-block, .tr-pop) .tr-code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.94em; }
+/* Text the original draws in a colour (<c=#rrggbb>…</c>, #147): in that
+   colour by day, and at night as the inverted page draws it (--c-night,
+   nightColor in backdrop.ts). A link inside keeps the links' colour. */
+:is(.tr-block, .tr-pop) .tr-c { color: var(--c); }
+.reader-stage.night .tr-layer .tr-c, .tr-pop.night .tr-c { color: var(--c-night); }
 /* Underlined text of the original, a thin rule set as far below the
    baseline as LaTeX's (\underline, ulem): about 0.2em, 0.05em thick, as the
    exported PDF draws it (see drawBlock in pdfexport.ts). It is a
