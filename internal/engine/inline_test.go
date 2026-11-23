@@ -589,6 +589,9 @@ func TestCleanSegmentKeepsCodeAndTheSourcesColours(t *testing.T) {
 		// Code written as math is code again.
 		{"状态：<code>$[x,y,z]$</code>", "状态：<code>[x,y,z]</code>"},
 		{"状态：$<code>[x,y,z]</code>$", "状态：<code>[x,y,z]</code>"},
+		{"状态：<code><c=#7aa044>$[x,y,z]$</c></code>。", "状态：<code><c=#7aa044>[x,y,z]</c></code>。"},
+		// A $ of the code's own stays.
+		{"<code>echo $HOME</code> 与 $x$", "<code>echo $HOME</code> 与 $x$"},
 	} {
 		if got := cleanSegment(c.in, keep, true, src...); got != c.want {
 			t.Errorf("cleanSegment(%q) = %q, want %q", c.in, got, c.want)

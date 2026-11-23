@@ -334,28 +334,63 @@ func writeInline(b *strings.Builder, plain []rune, spans []span, from, to int, e
 	b.WriteString(escape(string(plain[from+at : to])))
 }
 
-// mathCodeRE finds code a model wrote as math, in its tags or around them:
-// <code>$[x,y]$</code> or $<code>[x,y]</code>$.
-var mathCodeRE = regexp.MustCompile(`(?i)(<\s*code\s*>)\s*\$([^$\n]+)\$\s*(<\s*/\s*code\s*>)|\$\s*(<\s*code\s*>[^$\n]*?<\s*/\s*code\s*>)\s*\$`)
-
 // cleanInline keeps a translation's well-formed spans of the styles keep
 // (those the source has), a colour's only in the colours the source has
 // (colors; any, if none is given), and drops any other tags. Code written as
-// math loses its $ signs: it is code.
+// math loses its $ signs (unmath): it is code.
 func cleanInline(text string, keep style, colors ...string) string {
 	if !strings.Contains(text, "<") {
 		return text
-	}
-	if keep&code != 0 && strings.Contains(text, "$") {
-		text = mathCodeRE.ReplaceAllString(text, "$1$2$3$4")
 	}
 	plain, spans := parseInline(text, looseTagRE)
 	spans = slices.DeleteFunc(spans, func(s span) bool {
 		return keep&s.style == 0 || s.style == colored && len(colors) > 0 && !slices.Contains(colors, s.color)
 	})
+	plain, spans = unmath(plain, spans)
 	var b strings.Builder
 	writeInline(&b, plain, spans, 0, len(plain), nil)
 	return b.String()
+}
+
+// unmath takes out the $ signs a model put around code, as if it were
+// math: those that open and close all of a code span, inside its tags or
+// just outside them (<code>$[x,y]$</code>, $<code>[x,y]</code>$), with no
+// other $ in it. The spans are moved to match.
+func unmath(plain []rune, spans []span) ([]rune, []span) {
+	drop := map[int]bool{}
+	for _, s := range spans {
+		if s.style != code {
+			continue
+		}
+		in := plain[s.start:s.end]
+		switch n := strings.Count(string(in), "$"); {
+		case n == 2 && len(in) > 2 && in[0] == '$' && in[len(in)-1] == '$':
+			drop[s.start], drop[s.end-1] = true, true
+		case n == 0 && s.start > 0 && s.end < len(plain) && plain[s.start-1] == '$' && plain[s.end] == '$':
+			drop[s.start-1], drop[s.end] = true, true
+		}
+	}
+	if len(drop) == 0 {
+		return plain, spans
+	}
+	// at maps each index of plain to the same place in what is kept: a
+	// dropped rune's to the next kept one's.
+	at := make([]int, len(plain)+1)
+	var out []rune
+	for i, c := range plain {
+		at[i] = len(out)
+		if !drop[i] {
+			out = append(out, c)
+		}
+	}
+	at[len(plain)] = len(out)
+	var moved []span
+	for _, s := range spans {
+		if s.start, s.end = at[s.start], at[s.end]; s.start < s.end {
+			moved = append(moved, s)
+		}
+	}
+	return out, moved
 }
 
 // promptText writes a source text for the model: its spans as tags, any
