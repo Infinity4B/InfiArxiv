@@ -317,6 +317,41 @@ describe("exportPDF links", () => {
     expect(border(tr!)).toEqual(border(orig!));
   });
 
+  it("sets the words of a link without a box in the reader's blue, and of one with a box in ink", async () => {
+    // hyperref's colorlinks draw no box, and colour the words: the
+    // translation's words are coloured as the reader colours them
+    // (.tr-link); a link with a box keeps it, around words in ink.
+    const draw = async (box: PageLink["box"]) => {
+      const name: PageLink = { ...cite, text: "Carion et al", label: "Carion", pre: "we use SAM3 ", post: " et al. (2025) to ground", ...(box ? { box } : {}) };
+      const out = await exportPDF({
+        original: await paper(),
+        pages: [{ transform: T, width: 300, height: 300, links: [name] }, { transform: T, width: 300, height: 300 }],
+        blocks: [block],
+        items: new Map([[0, "uses SAM3 Carion et al. (2025) to ground"]]),
+        regular: liberation,
+        bold: liberation,
+        bilingual: false,
+      });
+      const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const page = await (await pdfjs.getDocument({ data: out.translated, verbosity: 0 }).promise).getPage(1);
+      const ops = await page.getOperatorList();
+      // The colour each string is shown in.
+      const shown: [string, string][] = [];
+      let fill = "";
+      ops.fnArray.forEach((fn, i) => {
+        if (fn === pdfjs.OPS.setFillRGBColor) fill = ops.argsArray[i][0];
+        if (fn === pdfjs.OPS.showText) shown.push([(ops.argsArray[i][0] as { unicode?: string }[]).map((g) => g.unicode ?? "").join(""), fill]);
+      });
+      return shown;
+    };
+    expect(await draw(undefined)).toEqual([
+      ["uses SAM3 ", "#141414"],
+      ["Carion et al. (2025)", "#1d4f91"],
+      [" to ground", "#141414"],
+    ]);
+    expect((await draw({ color: [0, 255, 0], width: 1, style: "solid" })).map(([, c]) => c)).toEqual(["#141414"]);
+  });
+
   it("takes off the links of what a translation covers, linked in it or not", async () => {
     const out = await exportPDF({
       original: await paper(),

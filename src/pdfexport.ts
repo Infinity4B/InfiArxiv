@@ -123,7 +123,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     for (const l of laid) {
       const c = covered.get(l);
       if (c) page.drawRectangle({ x: l.cover.x, y: vp.height - l.cover.y - l.cover.h, width: l.cover.w, height: l.cover.h, color: rgb(c[0] / 255, c[1] / 255, c[2] / 255) });
-      const set = drawBlock(page, vp.height, l.b, l);
+      const set = drawBlock(page, vp.height, l.b, l, l.links);
       covers.push(l.cover);
       for (const k of set.links) placed.push({ link: l.links[k.link]!, rect: k.rect });
     }
@@ -881,6 +881,11 @@ const MIN_SCALE = 0.5;
  * sheared, as WebKit does in the translation view. */
 const SLANT = degrees(12);
 const ink = rgb(0.08, 0.08, 0.08);
+/** The words of a link the original draws no box around (hyperref's
+ * colorlinks, which colour the words instead), in the blue the reader sets
+ * them in (.tr-link); a link with a box is in ink, its box drawn by the
+ * copy of the original link (relink). */
+const linkInk = rgb(0x1d / 255, 0x4f / 255, 0x91 / 255);
 /** Where a line's baseline is, below its top, in ems of the text, in the
  * line's height: lineH, at size. */
 const baseline = (lineH: number, size: number) => (lineH - size) / 2 + size * 0.86;
@@ -1000,9 +1005,10 @@ export function lineSpacing<F extends Metrics>(lines: readonly Line<F>[], max: n
 }
 
 /** drawBlock draws a block's translation as layBlock set it, its italic
- * spans slanted and its underlined ones underlined, and tells where the
+ * spans slanted, its underlined ones underlined, and the words of links
+ * the original draws no box around in blue (linkInk), and tells where the
  * links marked in it are. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid): { links: { link: number; rect: Rect }[] } {
+function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid, links: readonly PageLink[]): { links: { link: number; rect: Rect }[] } {
   // Flush left, as in the reader (.tr-block.heading, .caption, .lines).
   const flush = b.kind === "heading" || b.kind === "caption" || isLineList(b.text);
   const maxW = Math.max(1, room.w - 2 * PAD);
@@ -1014,13 +1020,15 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid):
     const base = pageH - (b.y + PAD + n * lineH + baseline(lineH, size));
     let x = b.x + PAD;
     page.pushOperators(setCharacterSpacing(tc));
-    // Atoms of one script, face and slant go out as one string.
+    // Atoms of one script, face, slant and colour go out as one string.
+    const colorOf = (a: Atom) => (a.link !== undefined && !links[a.link]?.box ? linkInk : ink);
     let i = 0;
     while (i < line.atoms.length) {
       const { script, inner, face: f, italic } = line.atoms[i]!;
+      const color = colorOf(line.atoms[i]!);
       let s = "";
       let w = 0;
-      const alike = (a: Atom) => a.script === script && a.inner === inner && a.face === f && !!a.italic === !!italic;
+      const alike = (a: Atom) => a.script === script && a.inner === inner && a.face === f && !!a.italic === !!italic && colorOf(a) === color;
       while (i < line.atoms.length && alike(line.atoms[i]!)) {
         s += line.atoms[i]!.text;
         w += line.atoms[i]!.w;
@@ -1029,7 +1037,7 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid):
       const fs = size * scale(script, inner);
       const dy = size * rise(script, inner);
       // pdf-lib's ySkew shears x by y, leaning the glyphs to the right.
-      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color: ink, ...(italic ? { ySkew: SLANT } : {}) });
+      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color, ...(italic ? { ySkew: SLANT } : {}) });
       x += w + tc * [...s].length;
     }
   });
