@@ -61,6 +61,9 @@ export interface Frame {
   fill: boolean;
   /** It shows on the paper: a fill not white, a stroke, an image. */
   shows: boolean;
+  /** It is an image: its edges may not show (an icon on a transparent or
+   * white ground), nor need it hide what is under it. */
+  image?: boolean;
 }
 
 /** A rule drawn on a page, its bounds in top-left page units. */
@@ -251,6 +254,8 @@ export function boldFont(f: FontInfo | undefined): boolean {
     /bold|black|heavy|demi|extrab|ultrab/i.test(name) ||
     // URW Nimbus (Times), as pdfTeX's psnfss sets it.
     /-Medi(?:Ital)?$/i.test(name) ||
+    // Abbreviated weights: "OptimisticDisp-Bd", "Helvetica-Hv", "-SmBd".
+    /[-_](?:Bd|Blk|Hv|Hvy|SmBd|SemiBd|DemiBd|XBd|ExtBd)(?:It|Ital|Obl)?$/.test(name) ||
     // TeX's Computer Modern, Latin Modern and cm-super bold faces.
     /^(?:CMBX|CMB\d|CMSSBX|CMBSY|CMMIB|ECBX|ECBI|ECSX|SFBX|SFBI|SFBO|SFSX)/i.test(name) ||
     // Linux Libertine and Biolinum, as ACM's template sets them.
@@ -882,9 +887,11 @@ const NO_EDGES: Edges = { h: [], v: [], boxes: [] };
 const PAGE_FRAME = 0.5;
 
 /** edgesOf finds the edges of a page's frames that show: of each frame
- * that shows (a box, a panel, an image, not one taking most of the page),
- * its four edges, or a line's length, less what a fill painted later
- * hides (a panel's drop shadow is behind the panel, but for its rim). */
+ * that shows (a box, a panel, not one taking most of the page), its four
+ * edges, or a line's length, less what a fill painted later hides (a
+ * panel's drop shadow is behind the panel, but for its rim). An image is a
+ * frame text may be set in, but its edges are not taken for any: an icon's
+ * transparent or white ground does not show. */
 export function edgesOf(p: PageText): Edges {
   const fs = p.frames ?? [];
   if (!fs.length) return NO_EDGES;
@@ -895,7 +902,7 @@ export function edgesOf(p: PageText): Edges {
     const h = f.y1 - f.y0;
     if (!f.shows || w * h >= big) return;
     // The fills painted over it, which may hide its edges.
-    const over = fs.slice(i + 1).filter((g) => g.fill);
+    const over = fs.slice(i + 1).filter((g) => g.fill && !g.image);
     const add = (list: Edge[], at: number, from: number, to: number, across: boolean) => {
       let parts: [number, number][] = [[from, to]];
       for (const g of over) {
@@ -908,6 +915,7 @@ export function edgesOf(p: PageText): Edges {
     };
     if (w <= 3) return add(out.v, (f.x0 + f.x1) / 2, f.y0, f.y1, false);
     out.boxes.push(f);
+    if (f.image) return;
     add(out.h, f.y0, f.x0, f.x1, true);
     add(out.h, f.y1, f.x0, f.x1, true);
     add(out.v, f.x0, f.y0, f.y1, false);
@@ -994,6 +1002,19 @@ const labelEndRE = /^[^:：]{2,40}[:：]$/;
  * few words, with letters, and a colon. */
 function figureLabel(l: Line): boolean {
   return !!l.framed && labelEndRE.test(l.text) && l.text.split(" ").length <= 5 && (l.text.match(/\p{L}/gu) ?? []).length >= 3;
+}
+
+/** boxTitle reports whether block b is the title of a box or a panel: a
+ * line or two, of two words or more, in a frame, all in bold, not much
+ * smaller than the body text, with no math. lookBreak, or the frame's
+ * edge, parts it from the text under it, as a figure's label. */
+function boxTitle(b: RawBlock, st: Stats): boolean {
+  if (b.lines.length > 2) return false;
+  for (const l of b.lines) {
+    if (!l.framed || l.size < 0.75 * st.size || l.runs.some((r) => r.math && r.str.trim())) return false;
+    if (!l.runs.every((r, k) => !r.str.trim() || r.bold || r.heavy.every(Boolean) || (k > 0 && /^\W+$/.test(r.str.trim())))) return false;
+  }
+  return b.text.split(" ").filter((w) => /\p{L}{2}/u.test(w)).length >= 2;
 }
 
 /** lookBreak tells how line l, below line a, goes on in a figure (both
@@ -1198,7 +1219,7 @@ function finishBlock(b: RawBlock, st: Stats) {
   }
   // A figure's label ("RGB image:", or "End-effector state:" with the
   // state, in code, below it) is translated, however few its words.
-  if (figureLabel(b.lines[0]!) && letters >= 4) {
+  if ((figureLabel(b.lines[0]!) || boxTitle(b, st)) && letters >= 4) {
     b.kind = "text";
     return;
   }

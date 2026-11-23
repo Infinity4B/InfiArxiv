@@ -171,8 +171,9 @@ export function rulesOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
  * (a box, a panel, a shading) or an upright line as long (a figure's
  * divider), each image, and each shading, by their bounds, as much as the
  * clip shows. Each tells whether it shows on the paper (a fill not white, a
- * stroke, an image) and whether it hides what is under it (a fill, an
- * image), as a white panel over a grey one hides the grey one's edges.
+ * stroke, an image) and whether it hides what is under it (a fill), as a
+ * white panel over a grey one hides the grey one's edges; an image, which
+ * may be transparent, is marked one.
  *
  * Its glyphs are those it shows, in order, with their colours: the fill
  * colour, or the stroke colour for text that is only stroked (Tr 1), none
@@ -206,13 +207,13 @@ export function paintOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
     g.clip = c ? { x0: Math.max(c.x0, b.x0), x1: Math.min(c.x1, b.x1), y0: Math.max(c.y0, b.y0), y1: Math.min(c.y1, b.y1) } : b;
   };
   /** frame adds what is painted in box b, as much as the clip shows. */
-  const frame = (b: Rule, fill: boolean, show: boolean) => {
+  const frame = (b: Rule, fill: boolean, show: boolean, image = false) => {
     const c = g.clip;
     const r = c ? { x0: Math.max(b.x0, c.x0), x1: Math.min(b.x1, c.x1), y0: Math.max(b.y0, c.y0), y1: Math.min(b.y1, c.y1) } : { ...b };
     const w = r.x1 - r.x0;
     const h = r.y1 - r.y0;
     if (!(w > 0 && h > 0) || Math.max(w, h) < MIN_FRAME || (Math.min(w, h) < MIN_FRAME && (Math.min(w, h) > MAX_RULE || h < w))) return;
-    frames.push({ ...r, fill, shows: show });
+    frames.push({ ...r, fill, shows: show, ...(image ? { image } : {}) });
   };
   for (let i = 0; i < fns.length; i++) {
     const fn = fns[i]!;
@@ -292,7 +293,7 @@ export function paintOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
       }
       case OPS.paintImageXObject:
       case OPS.paintInlineImageXObject:
-        if (!annotation) frame(boxOf(g.ctm, 0, 0, 1, 1), true, true);
+        if (!annotation) frame(boxOf(g.ctm, 0, 0, 1, 1), false, true, true);
         break;
       case OPS.shadingFill:
         if (!annotation && g.clip) frame(g.clip, true, true);
