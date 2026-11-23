@@ -12,7 +12,7 @@ vi.mock("katex", () => ({
   },
 }));
 const { renderInline } = await import("./overlay");
-const { markLinks } = await import("./links");
+const { markLinks, matchLinks } = await import("./links");
 type PageLink = import("./links").PageLink;
 
 describe("renderInline", () => {
@@ -102,6 +102,15 @@ describe("renderInline", () => {
       `<u>称为重击者</u><span class="tr-nobr"><u>（</u><u><k>H_2</k></u><u>）</u>。</span>`,
     );
     expect(renderInline("水是 <u>H</u>$_2$O，对吧")).toBe(`水是 <span class="tr-nobr"><u>H</u><k>_2</k>O，</span>对吧`);
+  });
+
+  it("sets a citation by authors and year as one link, its names' and its year's", () => {
+    // hyperref links Carion et al and (2025 apart, to one reference: the
+    // reader sets the whole citation as the names' link, in the links' blue.
+    const pl = (words: string, label: string, pre: string, post: string): PageLink => ({ rect: { x: 0, y: 0, w: 1, h: 1 }, dest: "cite.carion2025sam", text: words, label, pre, post });
+    const links = [pl("Carion et al", "Carion", "use SAM3 ", " et al. (2025) to ground"), pl("(2025", "2025", "use SAM3 Carion et al. (", ") to ground")];
+    const text = "使用 SAM3（Carion 等人，2025）来定位。";
+    expect(renderInline(markLinks(text, matchLinks(text, links)), links)).toBe(`使用 SAM3（<span class="tr-link" data-link="0">Carion 等人，2025</span>）来定位。`);
   });
 
   it("keeps a link's box inside an underline", () => {

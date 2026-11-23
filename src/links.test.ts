@@ -79,6 +79,17 @@ describe("anchorLinks", () => {
     expect(linkBox(src({ color: [0, 0, 0], borderColor: [0, 0, 255], borderStyle: { width: 0.5, style: 5 } }))).toEqual({ color: [0, 0, 255], width: 0.5, style: "underline" });
   });
 
+  it("finds the word of a link where the glyphs are placed off it, the 8 of (Fig. 8)", () => {
+    // Placed by widths a little off, as guessed ones are, the dot's middle
+    // is in the rect of the 8 and the 8's is past it: the word that fits
+    // the rect, nearest to it, is the label, not Fig.
+    const widths = { F1: Object.fromEntries([..."(Fig.8)"].map((c, k) => [c.charCodeAt(0), [333, 556, 278, 500, 250, 500, 333][k]!])) };
+    const page = { viewportTransform: [1, 0, 0, -1, 0, 200], items: [{ str: "(Fig. 8)", transform: [10, 0, 0, 10, 0, 100], width: 30, fontName: "F1" }], widths };
+    const [l] = anchorLinks(page, [{ rect: [17.5, 98, 23, 108], dest: "figure.caption.10" }]);
+    expect([l!.label, l!.pre, l!.post]).toEqual(["8", "(Fig. ", ")"]);
+    expect(anchorOf(l!)).toEqual({ kind: "figure", label: "8" });
+  });
+
   it("leaves out links that go nowhere it can follow", () => {
     const c = fixture.pages.find((p) => p.block.id === 41)!;
     expect(anchorLinks(c, [{ rect: c.links[0]!.rect }])).toEqual([]);
@@ -191,6 +202,151 @@ describe("matchLinks", () => {
       ["第 10 行", "algorithm.1"],
     ]);
     expect(matchLinks("在第 10 行仅用", links)).toEqual([]);
+  });
+});
+
+describe("author–year citations", () => {
+  /** The links of a sentence of the original, as anchorLinks reads them:
+   * each part, after the one before it, with where it goes. hyperref
+   * links a citation in parts: Carion et al, then (2025. */
+  const linksOf = (sentence: string, parts: [string, string][]): PageLink[] => {
+    let from = 0;
+    return parts.map(([words, dest]) => {
+      const at = sentence.indexOf(words, from);
+      from = at + words.length;
+      const t = /[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*/.exec(words)!;
+      const start = at + t.index;
+      const end = start + t[0].length;
+      return { rect: { x: 0, y: 0, w: 1, h: 1 }, dest, text: words.trim(), label: t[0], pre: sentence.slice(Math.max(0, start - 200), start), post: sentence.slice(end, end + 200) };
+    });
+  };
+  /** The words each span of a translation links, and where it goes. */
+  const linked = (text: string, links: PageLink[]) => matchLinks(text, links).map((s) => [text.slice(s.start, s.end), links[s.link]!.dest]);
+
+  const carion = linksOf("use SAM3 Carion et al. (2025) to ground", [["Carion et al", "cite.carion2025sam"], ["(2025", "cite.carion2025sam"]]);
+
+  it("tells the names and the year of a citation as one", () => {
+    expect(carion.map(anchorOf)).toEqual([
+      { kind: "cite", label: "Carion et al (2025)", author: "Carion et al", year: "2025" },
+      { kind: "cite", label: "Carion et al (2025)", author: "Carion et al", year: "2025" },
+    ]);
+  });
+
+  it("links the whole of a citation as a translation writes it", () => {
+    for (const [text, words] of [
+      ["使用 SAM3 Carion et al. (2025) 来定位", "Carion et al. (2025)"],
+      ["使用 SAM3 Carion 等 (2025) 来定位", "Carion 等 (2025)"],
+      ["使用 SAM3 Carion 等人（2025）来定位", "Carion 等人（2025）"],
+      ["使用 SAM3 Carion等人（2025 年）来定位", "Carion等人（2025 年）"],
+      ["使用 SAM3（Carion 等人，2025）来定位", "Carion 等人，2025"],
+    ]) expect(linked(text!, carion)).toEqual([[words, "cite.carion2025sam"]]);
+  });
+
+  it("links one author, two, and a team", () => {
+    const links = linksOf("as Liang (2022) and Smith and Jones (2020) show, Qwen Team (2026); Team et al. (2026); Team (2025a); Team (2025c).", [
+      ["Liang", "cite.liang"], ["(2022", "cite.liang"],
+      ["Smith and Jones", "cite.smith"], ["(2020", "cite.smith"],
+      ["Qwen Team", "cite.qwen"], ["2026)", "cite.qwen"],
+      ["Team et al.", "cite.kimi"], ["(2026", "cite.kimi"],
+      ["Team", "cite.gemini"], ["(2025a", "cite.gemini"],
+      ["Team", "cite.pi"], ["(2025c", "cite.pi"],
+    ]);
+    const text = "如 Liang（2022）和 Smith 和 Jones (2020) 所示，Qwen Team (2026); Team 等 (2026); Team (2025a); Team (2025c)。";
+    expect(linked(text, links)).toEqual([
+      ["Liang（2022）", "cite.liang"],
+      ["Smith 和 Jones (2020)", "cite.smith"],
+      ["Qwen Team (2026)", "cite.qwen"],
+      ["Team 等 (2026)", "cite.kimi"],
+      ["Team (2025a)", "cite.gemini"],
+      ["Team (2025c)", "cite.pi"],
+    ]);
+  });
+
+  it("links each citation of several in one bracket, and the years of one author apart", () => {
+    const links = linksOf("guide it (Carion et al., 2025; Yao et al., 2023), as in Huang et al. (2023, 2024) and Wang et al. (2024b,a).", [
+      ["Carion et al.", "cite.carion"], ["2025", "cite.carion"],
+      ["Yao et al.", "cite.yao"], ["2023", "cite.yao"],
+      ["Huang et al.", "cite.huang2023"], ["(2023", "cite.huang2023"], ["2024", "cite.huang2024"],
+      ["Wang et al.", "cite.wang2024b"], ["(2024b", "cite.wang2024b"], [",a", "cite.wang2024a"],
+    ]);
+    expect(anchorOf(links[9]!)).toMatchObject({ author: "Wang et al", year: "2024a" });
+    const text = "引导它（Carion 等，2025；Yao 等，2023），如 Huang 等人（2023，2024）与 Wang et al. (2024b,a)。";
+    expect(linked(text, links)).toEqual([
+      ["Carion 等，2025", "cite.carion"],
+      ["Yao 等，2023", "cite.yao"],
+      ["Huang 等人（2023", "cite.huang2023"],
+      ["2024）", "cite.huang2024"],
+      ["Wang et al. (2024b", "cite.wang2024b"],
+      ["a)", "cite.wang2024a"],
+    ]);
+  });
+
+  it("tells 2025a from 2025b of the same authors", () => {
+    const links = linksOf("Shi et al. (2025a) and Shi et al. (2025b)", [
+      ["Shi et al", "cite.maestro"], ["(2025a", "cite.maestro"],
+      ["Shi et al", "cite.hribench"], ["(2025b", "cite.hribench"],
+    ]);
+    expect(linked("Shi 等 (2025b) 与 Shi 等 (2025a)", links)).toEqual([
+      ["Shi 等 (2025b)", "cite.hribench"],
+      ["Shi 等 (2025a)", "cite.maestro"],
+    ]);
+  });
+
+  it("links a citation whose names hyperref splits at a line's end, and one with no year", () => {
+    const links = linksOf("diverse goals Liang et al. (2022); Hua et al.. At the same time", [
+      ["Liang", "cite.liang"], ["et al.", "cite.liang"], ["(2022", "cite.liang"], ["Hua et al..", "cite.hua"],
+    ]);
+    expect(linked("面向多样目标 Liang et al. (2022); Hua et al.. 与此同时", links)).toEqual([
+      ["Liang et al. (2022)", "cite.liang"],
+      ["Hua et al.", "cite.hua"],
+    ]);
+  });
+
+  it("links the names, not the words before them", () => {
+    // MuJoCo is no author, nor In: the names' link starts at Todorov, at
+    // Smith, and so do the words linked.
+    const links = linksOf("in MuJoCo Todorov et al. (2012). In Smith (2020)", [
+      ["Todorov et al.", "cite.mujoco"], ["(2012", "cite.mujoco"],
+      ["Smith", "cite.smith"], ["(2020", "cite.smith"],
+    ]);
+    expect(anchorOf(links[3]!)).toMatchObject({ author: "In Smith" });
+    expect(linked("在 MuJoCo Todorov 等人 (2012) 中。In Smith (2020)", links)).toEqual([
+      ["Todorov 等人 (2012)", "cite.mujoco"],
+      ["Smith (2020)", "cite.smith"],
+    ]);
+  });
+
+  it("never links the names or the year alone, nor another citation", () => {
+    const words = (text: string) => linked(text, carion).map(([w]) => w);
+    expect(words("Carion 提出的方法在 2025 年发布。")).toEqual([]);
+    expect(words("Carion 等 (2024) 与 Caron 等 (2025)，Carions et al. (2025)，McCarion et al. (2025)")).toEqual([]);
+    expect(words("Carion (2025) 与 Carion 和 Yao (2025)")).toEqual([]);
+    expect(words("公式 $Carion et al. (2025)$ 中")).toEqual([]);
+    // Nor are names and years ever told from a citation in brackets [12],
+    // nor from a link that is no citation.
+    const [num] = linksOf("as in Carion et al. [12] and", [["12", "cite.carion2025sam"]]);
+    expect(anchorOf(num!)).toEqual({ kind: "cite", label: "12" });
+    const [fig] = linksOf("see Figure 2 (2025)", [["2", "figure.2"]]);
+    expect(anchorOf(fig!)).toEqual({ kind: "figure", label: "2" });
+  });
+});
+
+describe("abbreviated references and addresses", () => {
+  const link = (pre: string, label: string, dest: string, post: string): PageLink => ({ rect: { x: 0, y: 0, w: 1, h: 1 }, dest, text: label, label, pre, post });
+  const linked = (text: string, links: PageLink[]) => matchLinks(text, links).map((s) => [text.slice(s.start, s.end), links[s.link]!.dest ?? links[s.link]!.url]);
+
+  it("links Fig. 8 and Eq. (3)", () => {
+    const links = [link("from execution errors (Fig. ", "8", "figure.caption.10", ") qualitatively"), link("as in Eq. (", "3", "equation.3", ") we")];
+    expect(links.map(anchorOf)).toEqual([{ kind: "figure", label: "8" }, { kind: "equation", label: "3" }]);
+    expect(linked("从执行错误中恢复（图 8），如式 (3) 所示", links)).toEqual([
+      ["图 8", "figure.caption.10"],
+      ["式 (3)", "equation.3"],
+    ]);
+  });
+
+  it("links an e-mail address whole, not the end of another", () => {
+    const mail: PageLink = { rect: { x: 0, y: 0, w: 1, h: 1 }, url: "mailto:li@x.org", text: "li@x.org", label: "li", pre: "", post: "@x.org" };
+    expect(linked("邮箱：ba@x.org, li@x.org", [mail])).toEqual([["li@x.org", "mailto:li@x.org"]]);
   });
 });
 

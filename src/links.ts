@@ -93,12 +93,24 @@ export function toRect(t: number[], r: number[]): Rect {
   return { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
 }
 
-/** Widths, in ems, of what fonts without widths are guessed to have:
- * about Times'. */
-export const guess = (ch: string) =>
-  /[0-9]/.test(ch) ? 0.5 : /[a-z]/.test(ch) ? (/[ilj]/.test(ch) ? 0.28 : /[mw]/.test(ch) ? 0.75 : 0.47)
-    : /[A-Z]/.test(ch) ? (/[IJ]/.test(ch) ? 0.36 : /[MW]/.test(ch) ? 0.9 : 0.68)
-    : /[.,:;'!|]/.test(ch) ? 0.27 : /[()[\]\-/]/.test(ch) ? 0.33 : ch.codePointAt(0)! > 0x2e80 ? 1 : 0.5;
+/** The characters GUESSED has widths for, and the widths, in hundredths
+ * of an em: the mean of Times' and Computer Modern's, the faces papers
+ * are mostly set in. */
+const GUESSED = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.,;:()[]-/!?'%&+=*@";
+const GUESSES = [
+  47, 53, 44, 53, 44, 32, 50, 53, 28, 29, 51, 28, 81, 53, 50, 53, 51, 36, 39, 33, 53, 51, 72, 51, 51, 44,
+  74, 69, 69, 74, 65, 60, 75, 74, 35, 45, 75, 62, 90, 74, 75, 62, 75, 70, 56, 67, 74, 74, 99, 74, 74, 61,
+  26, 26, 28, 28, 36, 36, 31, 31, 33, 39, 31, 46, 31, 83, 78, 67, 67, 50, 85,
+];
+
+/** Widths, in ems, of what fonts without widths are guessed to have: a
+ * composite font's, whose widths go by CID, or a Type 3 font's. A guess
+ * off by a little at each glyph is off by a word far into a line, so
+ * each character has its own. */
+export const guess = (ch: string) => {
+  const k = GUESSED.indexOf(ch);
+  return k >= 0 ? GUESSES[k]! / 100 : /[0-9]/.test(ch) ? 0.5 : ch.codePointAt(0)! > 0x2e80 ? 1 : 0.5;
+};
 
 interface Glyphs {
   /** The page's text, the items one after the other. */
@@ -198,10 +210,28 @@ export function anchorLinks(page: LinkPage, sources: LinkSource[]): PageLink[] {
     if (start < 0) continue;
     // The label: the first word the rect covers most of, or else the one
     // it covers most of all; and the words cut at the rect's edges whole.
-    const covered = (tk: { start: number; end: number }) => Math.max(0, Math.min(g.x1[tk.end - 1]!, rect.x + rect.w) - Math.max(g.x0[tk.start]!, rect.x));
-    const part = (tk: { start: number; end: number }) => covered(tk) / Math.max(1e-6, g.x1[tk.end - 1]! - g.x0[tk.start]!);
+    // A word that fits in the rect comes first: a link lies on whole words,
+    // so where glyphs placed by a guess at their widths put some of Figure
+    // in the rect of the 2 after it, the 2 is the label.
+    type Token = (typeof tokens)[number];
+    const covered = (tk: Token) => Math.max(0, Math.min(g.x1[tk.end - 1]!, rect.x + rect.w) - Math.max(g.x0[tk.start]!, rect.x));
+    const width = (tk: Token) => g.x1[tk.end - 1]! - g.x0[tk.start]!;
+    const part = (tk: Token) => covered(tk) / Math.max(1e-6, width(tk));
+    const size = g.size[start]!;
+    const fits = (tk: Token) => width(tk) <= rect.w + 0.25 * size;
     const near = tokens.filter((tk) => tk.end > start && tk.start < end);
-    const label = near.find((tk) => part(tk) >= 0.5) ?? near.reduce<(typeof near)[number] | undefined>((a, tk) => (!a || covered(tk) > covered(a) ? tk : a), undefined);
+    // Such glyphs may put no word's middle in the rect at all, only the dot
+    // of (Fig. 8): then the word that fits on its line nearest to it, if
+    // less than an em away.
+    if (!near.length) {
+      const mid = rect.x + rect.w / 2;
+      const off = (tk: Token) =>
+        !fits(tk) || Math.abs(g.base[tk.start]! - g.base[start]!) > 0.3 * size ? Infinity : Math.max(0, g.x0[tk.start]! - mid, mid - g.x1[tk.end - 1]!);
+      const best = tokens.reduce<Token | undefined>((a, tk) => (off(tk) < (a ? off(a) : size) ? tk : a), undefined);
+      if (best) near.push(best);
+    }
+    const most = (list: Token[]) => list.find((tk) => part(tk) >= 0.5) ?? list.reduce<Token | undefined>((a, tk) => (!a || covered(tk) > covered(a) ? tk : a), undefined);
+    const label = most(near.filter(fits)) ?? most(near);
     const first = near[0];
     const last = near[near.length - 1];
     if (first && first.start < start) start = first.start;
@@ -260,12 +290,129 @@ export interface Anchor {
   label: string;
   /** The label follows others of a list: the 3 of Figures 2 and 3. */
   listed?: boolean;
+  /** A citation by its authors and year, Carion et al. (2025): who, as
+   * names() puts them ("Carion et al"), and the year with its letter
+   * ("2025", "2024b"; "" for none). */
+  author?: string;
+  year?: string;
 }
+
+// ------------------------------------------------ author–year citations
+
+/** Latin letters, which the names of a citation are written in, in the
+ * original and in a translation alike. */
+const LAT = String.raw`A-Za-zÀ-ɏ`;
+/** A name: a capitalised word (Carion, O'Neil, CaP-X), after any of the
+ * lowercase particles some names start with (van der Waals). */
+const CAP = String.raw`[A-ZÀ-Þ][${LAT}'’]*(?:-[${LAT}]+)*(?![${LAT}\d])`;
+const NAME = String.raw`(?:(?:van|von|der|den|de|di|da|du|del|la|le|dos|das)\s+)*${CAP}`;
+const ETAL = String.raw`\s*(?:et\s*al\.?|等人?)`;
+const AND = String.raw`\s*(?:and|&|和|与|及)\s*`;
+/** Who a citation names: one author and others, Carion et al., Carion
+ * 等人; two, Smith and Jones, Smith 和 Jones; or a name of up to four
+ * words, Liang, Qwen Team, Franka Robotics GmbH, Qwen 团队. */
+const WHO = String.raw`${NAME}${ETAL}|${NAME}${AND}${NAME}(?:${ETAL})?|${NAME}(?:\s+${CAP}){0,3}(?:\s*团队)?`;
+/** A year, with its letter if the authors have two that year (2025a), and
+ * 年 if a translation adds it. */
+const YEAR = String.raw`(?:1[89]|20)\d{2}[a-z]?(?![${LAT}\d])(?:\s*年)?`;
+/** The years of one author: 2023, 2024; 2024b,a. */
+const YEARS = String.raw`${YEAR}(?:\s*[,，、]\s*(?:${YEAR}|[a-z](?![${LAT}\d])))*`;
+/** A citation by its authors and years, Carion et al. (2025) or (Carion et
+ * al., 2025; Yao et al., 2023), the years ending with the brackets, or
+ * where the next citation starts; or by its authors alone, Hua et al.,
+ * where the reference has no year. */
+const AUTHOR_YEAR = new RegExp(
+  String.raw`(?<![${LAT}\d'’\-])(?:(${WHO})(\s*[(（]\s*|\s*[,，]\s*)(${YEARS})(?=\s*(?:[)）;；\]］]|[,，、]\s*[A-Z]))|(${NAME}${ETAL}))`,
+  "g",
+);
+
+/** Who a citation names, the same in the original and a translation:
+ * 等人 and et al. alike, 和 and and, 团队 and Team. */
+const names = (s: string) =>
+  s.replace(/\s*(?:et\s*al\.?|等人?)/g, " et al").replace(/\s*(?:\band\b|&|和|与|及)\s*/g, " & ").replace(/\s*团队/g, " Team").replace(/\s+/g, " ").trim();
+
+/** A citation by authors and years in a text. */
+interface Cited {
+  /** Where its names are, and who they are (names()). */
+  start: number;
+  whoEnd: number;
+  who: string;
+  /** Each year, with its letter (a bare letter, the a of 2024b,a, takes
+   * the year before it), and where it is. */
+  years: { year: string; start: number; end: number }[];
+  /** Where it ends: past the bracket that closes its years, if a bracket
+   * opened them. */
+  end: number;
+}
+
+/** citations finds the citations by authors and years in a text. */
+function citations(s: string): Cited[] {
+  const out: Cited[] = [];
+  for (const m of s.matchAll(AUTHOR_YEAR)) {
+    const who = m[1] ?? m[4]!;
+    const c: Cited = { start: m.index, whoEnd: m.index + who.length, who: names(who), years: [], end: m.index + m[0].length };
+    if (m[3] !== undefined) {
+      const at = m.index + m[1]!.length + m[2]!.length;
+      let last = "";
+      for (const y of m[3].matchAll(/((?:1[89]|20)\d{2})?([a-z]?)(?:\s*年)?/g)) {
+        if (!y[0]) continue;
+        if (y[1]) last = y[1];
+        c.years.push({ year: (y[1] ?? last) + y[2], start: at + y.index, end: at + y.index + y[0].length });
+      }
+      const close = /^\s*[)）]/.exec(s.slice(c.end));
+      if (/[(（]/.test(m[2]!) && close) c.end += close[0].length;
+    }
+    out.push(c);
+  }
+  return out;
+}
+
+/** whoAt finds where who starts in the names of c, which may name more
+ * (MuJoCo Todorov for Todorov): the start of a word from which the names
+ * are who, or -1. */
+function whoAt(s: string, c: Cited, who: string): number {
+  const raw = s.slice(c.start, c.whoEnd);
+  for (const w of raw.matchAll(new RegExp(String.raw`(?<![${LAT}'’\-])[${LAT}]`, "g"))) if (names(raw.slice(w.index)) === who) return c.start + w.index;
+  return -1;
+}
+
+/** authorYear tells which citation by authors and years a link lies on,
+ * from the page's text around it: a link on the names goes with the first
+ * year, one on a year with that year. Null if it lies on none. */
+function authorYear(l: PageLink): Anchor | null {
+  if (!l.label) return null;
+  const ctx = l.pre + l.label + l.post;
+  const at = l.pre.length;
+  for (const c of citations(ctx)) {
+    if (at < c.start || at >= c.end) continue;
+    let who = c.who;
+    let year: string | undefined;
+    if (at < c.whoEnd) {
+      year = c.years[0]?.year ?? "";
+      // On a name after the first of them: the names start there, Todorov
+      // of MuJoCo Todorov (2012), the words before it are not the link's.
+      const rest = names(ctx.slice(at, c.whoEnd));
+      if (at > c.start && /^[A-ZÀ-Þ]/.test(l.label) && rest) who = rest;
+    } else year = c.years.find((y) => at >= y.start && at < y.end)?.year;
+    if (year === undefined) return null;
+    return { kind: "cite", label: `${who} (${year})`, author: who, year };
+  }
+  return null;
+}
+
+/** Citations' names, to tell their links apart. */
+const isCite = (l: PageLink) => typeof l.dest === "string" && /^cite\./.test(l.dest);
 
 /** anchorOf tells what a link's words are, or null if it cannot tell
  * well enough to find them in a translation. */
 export function anchorOf(l: PageLink): Anchor | null {
   if (l.url) return { kind: "url", label: l.url };
+  // A citation by its authors and years, which hyperref links in two
+  // parts or more: the names, Carion et al, and the year, (2025.
+  if (isCite(l)) {
+    const a = authorYear(l);
+    if (a) return a;
+  }
   // A footnote's mark, by the number hyperref names its destination for:
   // the mark's own glyphs run on into the word before it (problem1).
   if (typeof l.dest === "string" && /^Hfootnote/.test(l.dest)) {
@@ -340,6 +487,22 @@ function find(plain: string, a: Anchor, text: string): { start: number; end: num
     });
   const L = esc(a.label);
   if (a.kind === "footnote") return footnoteMarks(text, plain, a.label);
+  if (a.kind === "cite" && a.author !== undefined) {
+    // The whole citation, names and year, Carion 等人（2025）; of one with
+    // more years, Huang 等 (2023, 2024), the names with the first year, and
+    // a later year alone. The names may follow other capitalised words,
+    // which are not the link's: Todorov (2012) of MuJoCo Todorov (2012).
+    const out: { start: number; end: number }[] = [];
+    for (const c of citations(plain)) {
+      const k = a.year ? c.years.findIndex((y) => y.year === a.year) : c.years.length ? -1 : 0;
+      const start = whoAt(plain, c, a.author);
+      if (k < 0 || start < 0) continue;
+      const y = c.years[k];
+      const last = !y || k === c.years.length - 1;
+      out.push({ start: k === 0 ? start : y!.start, end: last ? c.end : y!.end });
+    }
+    return out;
+  }
   if (a.kind === "cite") {
     const out: { start: number; end: number }[] = [];
     for (const m of plain.matchAll(/[[［]([^[\]［］\n]{1,400})[\]］]/g)) {
@@ -352,8 +515,11 @@ function find(plain: string, a: Anchor, text: string): { start: number; end: num
     return out;
   }
   if (a.kind === "url") {
-    const bare = a.label.replace(/^[a-z]+:\/\//i, "");
-    const found = all(new RegExp(String.raw`(?:[a-z]+://)?${esc(bare)}/?`, "gi"));
+    // An address as the page shows it: without its scheme; a mail one
+    // whole, not the end of another (a@x.org of ba@x.org).
+    const mail = /^mailto:/i.test(a.label);
+    const bare = a.label.replace(/^(?:[a-z]+:\/\/|mailto:)/i, "");
+    const found = all(new RegExp(String.raw`${mail ? String.raw`(?<![\w.%+-])(?:mailto:)?` : "(?:[a-z]+://)?"}${esc(bare)}/?`, "gi"));
     if (found.length) return found;
     // A part of the URL: what a line break left of it in the paragraph.
     return [...plain.matchAll(/(?:https?:(?:\/\/)?|www\.)[^\s<>"'，。；、）」】]*/gi)]
@@ -412,9 +578,21 @@ export function matchLinks(text: string, links: PageLink[], source?: string): Li
   // blanks of their length, so that places stay those of the text.
   const blank = (m: string) => "\u0001".repeat(m.length);
   const plain = text.replace(MATH, blank).replace(TAG, blank);
+  const anchors = links.map(anchorOf);
+  // The links of a citation by authors and year are one: its names' and
+  // its year's, to one target. Where the year's names run on before the
+  // names' link (In Smith (2020), where In is no name), the names' link
+  // tells where they start.
+  anchors.forEach((a, i) => {
+    if (a?.author === undefined) return;
+    for (const [j, b] of anchors.entries()) {
+      if (b?.author === undefined || b.year !== a.year || targetOf(links[j]!) !== targetOf(links[i]!)) continue;
+      if (b.author.length < a.author.length && a.author.endsWith(" " + b.author)) anchors[i] = b;
+    }
+  });
   const groups = new Map<string, { anchor: Anchor; links: number[] }>();
   links.forEach((l, i) => {
-    const a = anchorOf(l);
+    const a = anchors[i];
     if (!a) return;
     const key = `${a.kind}\n${a.label}\n${a.listed ? 1 : 0}`;
     const g = groups.get(key) ?? { anchor: a, links: [] };
