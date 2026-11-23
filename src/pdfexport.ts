@@ -27,6 +27,7 @@ import {
 import type { RGB } from "./backdrop";
 import { fitLeading } from "./fit";
 import { inlineRuns } from "./inline";
+import { asLaidOut, footMark, isLineList, loose, splitBreakable, supDigits } from "./linebreak";
 import { linkParts, linksIn, markLinks, matchLinks, toRect, type LinkState, type PageLink, type Rect } from "./links";
 import type { Block } from "./mygo";
 import { leading, pageRooms, type Box, type Room } from "./room";
@@ -92,7 +93,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     const all = allByPage.get(pageNo) ?? blocks;
     const rooms = pageRooms(all);
     const laid = blocks.map((b) => {
-      const text = inp.items.get(b.id)!;
+      const text = asLaidOut(b.text, inp.items.get(b.id)!);
       const links = linksIn(b, vp.links ?? []);
       const marked = markLinks(text, matchLinks(text, links, b.text));
       return { b, links, ...layBlock(b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols) };
@@ -751,9 +752,14 @@ export interface Atom<F extends Metrics = Face> {
   /** In the link of this index (markLinks). */
   link?: number;
   /** No line may break before this atom: it is closing punctuation, follows
-   * opening punctuation, or goes on a word across a change of script or
-   * face (H, then the subscript 2). */
+   * opening punctuation or a leading superscript marker, or goes on a word
+   * across a change of script or face (H, then the subscript 2). */
   glue?: boolean;
+  /** A line break of the text: the line ends here. */
+  hard?: boolean;
+  /** It goes on a URL or an e-mail after a /, . or @, where a line may
+   * break: not glued to the atom before it. */
+  allowBreak?: boolean;
 }
 
 const cjk = /[⺀-鿿豈-﫿　-〿＀-￯]/;
@@ -772,31 +778,50 @@ const rise = (s: Script, inner?: Script) => (s === 1 ? 0.36 : s === -1 ? -0.14 :
  * the face that draws it, which measures it. It keeps the Chinese rules
  * for line breaks, no closing punctuation at the start of a line and no
  * opening one at its end, by gluing atoms to the one before them, whatever
- * their script and face. */
+ * their script and face; it glues a marker to the item it opens, and lets
+ * URLs and e-mails break after a /, . or @ (splitBreakable). A line break
+ * in the text (a line list's, layout.ts) is an atom of its own, hard. */
 export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F, symbols?: F): Atom<F>[] {
   const atoms: Atom<F>[] = [];
   for (const r of runs) {
     const own = r.bold ? bold : face;
-    for (const { text, face: f } of inFaces(r.text.replace(/\s+/g, " "), own, symbols)) {
-      for (const m of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
-        const t = m[0];
-        atoms.push({
-          text: t, script: r.script, ...(r.inner ? { inner: r.inner } : {}), face: f, space: t.startsWith(" "), italic: !!r.italic,
-          ...(r.underline ? { underline: true } : {}),
-          w: f.width(t) * scale(r.script, r.inner), ...(r.link !== undefined ? { link: r.link } : {}),
-        });
+    r.text.split("\n").forEach((line, n) => {
+      if (n) atoms.push({ text: "\n", script: 0, face: own, space: false, hard: true, w: 0 });
+      if (!line) return;
+      for (const { text, face: f } of inFaces(line.replace(/\s+/g, " "), own, symbols)) {
+        for (const [t] of text.matchAll(/ +|[⺀-鿿豈-﫿　-〿＀-￯]|[^ ⺀-鿿豈-﫿　-〿＀-￯]+/g)) {
+          for (const { text: c, allowBreak } of t.startsWith(" ") || cjk.test(t) ? [{ text: t }] : splitBreakable(t)) {
+            atoms.push({
+              text: c, script: r.script, ...(r.inner ? { inner: r.inner } : {}), face: f, space: t.startsWith(" "), italic: !!r.italic,
+              ...(r.underline ? { underline: true } : {}), ...(allowBreak ? { allowBreak } : {}),
+              w: f.width(c) * scale(r.script, r.inner), ...(r.link !== undefined ? { link: r.link } : {}),
+            });
+          }
+        }
       }
-    }
+    });
   }
-  let prev = -1; // the last atom that is not a space
+  let prev = -1; // the last atom of the line that is not a space
   atoms.forEach((a, i) => {
+    if (a.hard) return void (prev = -1);
     if (a.space) return;
     const p = atoms[prev];
     if (p) {
+      const next = prev === i - 1;
+      const before = atoms[prev - 1];
+      const first = !before || !!before.hard;
+      const sup = p.script === 1 || supDigits.test(p.text);
+      // A marker holds on to the item it opens, at the start of a line or
+      // after a space: ³滑铁卢大学, $^{3}$ 滑铁卢大学, ∗共同第一作者, but a ∗ b
+      // in a line may break.
+      const mark = (first || before.space || noEnd.test(before.text)) && (sup || footMark.test(p.text)) && (next || sup || first);
       // With the spaces between them, which would let the line break there.
-      if (noStart.test(a.text) || noEnd.test(p.text)) for (let k = prev + 1; k <= i; k++) atoms[k]!.glue = true;
-      // Within one run, a word is one atom already.
-      else if (prev === i - 1 && !cjk.test(p.text.slice(-1)) && !cjk.test(a.text[0]!)) a.glue = true;
+      if (noStart.test(a.text) || noEnd.test(p.text) || mark) for (let k = prev + 1; k <= i; k++) atoms[k]!.glue = true;
+      // A sub- or superscript holds on to what it is set on: 问题¹.
+      else if (next && (a.script !== 0 || supDigits.test(a.text))) a.glue = true;
+      // Within one run, a word is one atom already, but for the cuts in
+      // URLs and e-mails.
+      else if (next && !a.allowBreak && !cjk.test(p.text.slice(-1)) && !cjk.test(a.text[0]!)) a.glue = true;
     }
     prev = i;
   });
@@ -809,8 +834,8 @@ export interface Line<F extends Metrics = Face> {
 }
 
 /** breakLines fills lines up to max wide, breaking only before atoms that
- * are not glued to the one before them. A glued chain wider than a line is
- * broken where it has to be. */
+ * are not glued to the one before them, and at the text's own line breaks.
+ * A glued chain wider than a line is broken where it has to be. */
 export function breakLines<F extends Metrics>(atoms: Atom<F>[], max: number): Line<F>[] {
   const lines: Line<F>[] = [];
   let cur: Line<F> = { atoms: [], w: 0 };
@@ -825,6 +850,11 @@ export function breakLines<F extends Metrics>(atoms: Atom<F>[], max: number): Li
     cur.w += a.w;
   };
   for (let i = 0; i < atoms.length; ) {
+    if (atoms[i]!.hard) {
+      flush();
+      i++;
+      continue;
+    }
     // The chain: this atom and those glued to it.
     let j = i + 1;
     while (atoms[j]?.glue) j++;
@@ -957,19 +987,28 @@ function layBlock(b: Block, room: Room, text: string, face: Face, bold: Face, sy
   return { set, cover: { x: b.x, y: b.y, w: boxW, h: boxH }, room };
 }
 
+/** lineSpacing is the spacing drawBlock adds after each character of each
+ * line, to justify it: none on the last line, nor on a loose one, which
+ * the reader sets flush left too (loose), nor in a block set flush left
+ * (flush: headings, captions and line lists). */
+export function lineSpacing<F extends Metrics>(lines: readonly Line<F>[], max: number, size: number, flush: boolean): number[] {
+  return lines.map((line, n) => {
+    const chars = line.atoms.reduce((k, a) => k + [...a.text].length, 0);
+    if (flush || n === lines.length - 1 || chars < 2 || line.w >= max || loose(line.w, max, size)) return 0;
+    return (max - line.w) / (chars - 1);
+  });
+}
+
 /** drawBlock draws a block's translation as layBlock set it, its italic
  * spans slanted and its underlined ones underlined, and tells where the
  * links marked in it are. */
 function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room }: Laid): { links: { link: number; rect: Rect }[] } {
-  const heading = b.kind === "heading";
+  // Flush left, as in the reader (.tr-block.heading, .caption, .lines).
+  const flush = b.kind === "heading" || b.kind === "caption" || isLineList(b.text);
   const maxW = Math.max(1, room.w - 2 * PAD);
   const { size, lines, lineH } = set;
   // Justify full lines of prose by spacing their characters.
-  const spacing = lines.map((line, n) => {
-    const chars = line.atoms.reduce((k, a) => k + [...a.text].length, 0);
-    const extra = maxW - line.w;
-    return !heading && n < lines.length - 1 && chars > 1 && extra > 0 && extra < size * 3 ? extra / (chars - 1) : 0;
-  });
+  const spacing = lineSpacing(lines, maxW, size, flush);
   lines.forEach((line, n) => {
     const tc = spacing[n]!;
     const base = pageH - (b.y + PAD + n * lineH + baseline(lineH, size));

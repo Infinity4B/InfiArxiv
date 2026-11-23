@@ -29,7 +29,7 @@ func testLayout(n int) *Layout {
 	return l
 }
 
-var segIn = regexp.MustCompile(`<seg id="(\d+)"[^>]*>(.*?)</seg>`)
+var segIn = regexp.MustCompile(`(?s)<seg id="(\d+)"[^>]*>(.*?)</seg>`)
 
 // mockModel answers OpenAI-format requests, translating each segment as
 // "译" + its text, in small stream chunks that split tags. drop returns

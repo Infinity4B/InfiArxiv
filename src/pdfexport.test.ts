@@ -1,7 +1,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { markLinks, matchLinks, toRect, type PageLink } from "./links";
-import { atomsOf, breakLines, exportPDF, inFaces, latex, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
+import { atomsOf, breakLines, exportPDF, inFaces, latex, lineSpacing, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
 import { rulesOf } from "./pagetext";
 
 // A stand-in font: Chinese characters and full-width punctuation are 1 wide,
@@ -128,6 +128,78 @@ describe("breakLines", () => {
     eachWidth("我们 使用 预训练 的 embeddings ，并且 微调", (ls) => {
       for (const l of ls) expect(l).not.toMatch(/^ | $/);
     });
+  });
+
+  it("breaks at the text's line breaks, and only within its lines", () => {
+    const text = "日期：2026年6月18日\n作者邮箱：hwl@umd.edu\n项目主页：https://guava-harness.github.io";
+    expect(lines(text, 40)).toEqual(["日期：2026年6月18日", "作者邮箱：hwl@umd.edu", "项目主页：https://guava-harness.github.io"]);
+    for (let max = 11; max <= 40; max += 0.5) {
+      const ls = lines(text, max);
+      // Each line of the text is set in lines of its own.
+      let at = 0;
+      for (const source of text.split("\n")) {
+        let got = "";
+        while (got.length < source.length) got += ls[at++];
+        expect(got, `max ${max}: ${ls.join(" | ")}`).toBe(source);
+      }
+      expect(at).toBe(ls.length);
+    }
+  });
+
+  it("breaks URLs and e-mails after /, . and @", () => {
+    const url = "项目主页：https://guava-harness.github.io/a/b";
+    // From the width of the longest piece, https://guava-harness.
+    for (let max = 11; max <= 30; max += 0.5) {
+      const ls = lines(url, max);
+      expect(ls.join("")).toBe(url);
+      for (const l of ls.slice(0, -1)) expect(l, `max ${max}: ${ls.join(" | ")}`).toMatch(/[/.：-]$/);
+      expect(ls.some((l) => l.endsWith("https://")), `max ${max}: ${ls.join(" | ")}`).toBe(false);
+    }
+    // Not on a line of its own, broken where it had to be.
+    expect(lines(url, 15)).toEqual(["项目主页：https://guava-", "harness.github.io/a/b"]);
+    const mail = lines("作者邮箱：hwl@umd.edu, shaoxiong@illinois.edu", 8);
+    expect(mail.join("")).toBe("作者邮箱：hwl@umd.edu,shaoxiong@illinois.edu");
+    for (const l of mail.slice(0, -1)) expect(l, mail.join(" | ")).toMatch(/[@.,：]$/);
+    // Numbers stay whole.
+    for (let max = 2; max <= 10; max += 0.5) expect(lines("测试版本 3.14 的数值", max).some((l) => l.includes("3.14"))).toBe(true);
+  });
+
+  it("never breaks a marker from the item it opens", () => {
+    const cases = [
+      "$^{1}$马里兰大学帕克分校 $^{2}$伊利诺伊大学厄巴纳-香槟分校 $^{3}$滑铁卢大学 $^{6}$Amazon FAR",
+      "$^{1}$ 马里兰大学 $^{3}$ 滑铁卢大学",
+      "¹马里兰大学 ²伊利诺伊大学 ³滑铁卢大学",
+      "∗共同第一作者\n∗ 共同通讯作者\n*Co-first Authors",
+    ];
+    for (const text of cases) {
+      for (let max = 7; max <= 30; max += 0.5) {
+        const ls = lines(text, max);
+        for (const l of ls) expect(l, `max ${max}: ${ls.join(" | ")}`).not.toMatch(/(?:^| )[1236¹²³∗*]$/);
+      }
+    }
+    // Nor a superscript from what it is set on.
+    eachWidth("这是一个组合搜索问题$^{1}$，而且问题²也很难", (ls, max) => {
+      for (const l of ls) expect(l, `max ${max}: ${ls.join(" | ")}`).not.toMatch(/^[1²]/);
+    });
+    // A ∗ in a line may break.
+    const op = atomsOf(runsOf("a ∗ b"), regular, bold);
+    expect(op.map((a) => !!a.glue)).toEqual([false, false, false, false, false]);
+  });
+
+  it("justifies prose but its last line and its loose lines", () => {
+    const set = (text: string, max: number) => breakLines(atomsOf(runsOf(text), regular, bold), max);
+    const prose = set("一二三四五六七八九十一二三四五六七八九十一二三四五", 10.4);
+    expect(prose.length).toBe(3);
+    const sp = lineSpacing(prose, 10.4, 1, false);
+    expect(sp[0]).toBeGreaterThan(0);
+    expect(sp[1]).toBeGreaterThan(0);
+    expect(sp[2]).toBe(0);
+    // Headings, captions and line lists.
+    expect(lineSpacing(prose, 10.4, 1, true)).toEqual([0, 0, 0]);
+    // A long word goes on to the next line, and 一二三四五 is left alone on its line.
+    const word = set("一二三四五六七八九十一二三四五 Supercalifragilistic 一二三四五六七八九十一二三", 10.4);
+    expect(word.map((l) => l.atoms.map((a) => a.text).join(""))).toEqual(["一二三四五六七八九十", "一二三四五", "Supercalifragilistic", "一二三四五六七八九十", "一二三"]);
+    expect(lineSpacing(word, 10.4, 1, false).map((s) => s > 0)).toEqual([true, false, true, true, false]);
   });
 });
 

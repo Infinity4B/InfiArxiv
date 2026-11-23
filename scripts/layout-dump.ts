@@ -20,7 +20,7 @@ const only = Object.entries(marks).filter(([flag]) => process.argv.includes(flag
 const has = (text: string, m: string | RegExp) => (typeof m === "string" ? text.includes(m) : m.test(text));
 for (const b of layout.blocks) {
   if (only.length && !only.some((m) => has(b.text, m))) continue;
-  const text = only.length ? b.text : b.text.slice(0, 110);
+  const text = only.length ? b.text : b.text.replaceAll("\n", " ↵ ").slice(0, 110);
   console.log(`#${b.id} p${b.page} ${b.kind.padEnd(9)} [${b.x.toFixed(0)},${b.y.toFixed(0)} ${b.w.toFixed(0)}x${b.h.toFixed(0)}] s${b.size} L${b.lines}${b.next !== undefined ? ` →#${b.next}` : ""}  ${text}`);
 }
 const chars = layout.blocks.reduce((n, b) => n + b.text.length, 0);
