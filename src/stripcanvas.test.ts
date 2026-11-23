@@ -412,4 +412,25 @@ describe("RedrawQueue", () => {
     vi.advanceTimersByTime(500);
     expect(batches).toEqual([[1, 2]]);
   });
+
+  it("flushNow does not wait for a redraw in flight, and a superseded redraw ending leaves the new one tracked", () => {
+    vi.useFakeTimers();
+    const batches: number[][] = [];
+    const q = new RedrawQueue((pages) => batches.push(pages), { debounceMs: 100, maxWaitMs: 300 });
+
+    q.begin(1);
+    q.flushNow([1]);
+    expect(batches).toEqual([[1]]);
+
+    // The replacement begins before the superseded redraw reports its end.
+    q.begin(1);
+    q.end(1);
+    q.mark([1]);
+    vi.advanceTimersByTime(500);
+    expect(batches).toEqual([[1]]);
+
+    q.end(1);
+    vi.advanceTimersByTime(100);
+    expect(batches).toEqual([[1], [1]]);
+  });
 });

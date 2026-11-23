@@ -484,14 +484,20 @@ export interface RedrawQueueOptions {
 }
 
 /** RedrawQueue coalesces and throttles page redraw requests as translations
- * stream in. Pages whose redraw is already in flight are held aside and
- * scheduled again once that redraw ends, never cancelled mid-flight. */
+ * stream in. A streaming mark for a page whose redraw is in flight is held
+ * aside and scheduled again once that redraw ends, so a steady stream of
+ * segments never cancels every redraw before it lands. A mode switch
+ * (flushNow) does not wait: the canvas drawn for the old mode would show in
+ * the new one until the follow-up landed, so the page is flushed at once and
+ * the caller supersedes the redraw in flight. */
 export class RedrawQueue {
   private readonly debounceMs: number;
   private readonly maxWaitMs: number;
   private readonly now: () => number;
   private pending = new Set<number>();
-  private inFlight = new Set<number>();
+  /** How many redraws of each page are running: a superseded redraw ends,
+   * and says so, after its replacement began. */
+  private inFlight = new Map<number, number>();
   private deferred = new Set<number>();
   private firstMarkedAt: number | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -520,13 +526,14 @@ export class RedrawQueue {
     this.schedule();
   }
 
-  /** flushNow flushes the given pages (or all currently pending pages) at once,
-   * bypassing the debounce window — used for explicit mode switches. */
+  /** flushNow flushes the given pages, and all pending ones, at once,
+   * bypassing the debounce window and any redraw in flight: used for mode
+   * and document switches. */
   flushNow(pages?: Iterable<number>) {
     if (pages) {
       for (const p of pages) {
-        if (this.inFlight.has(p)) this.deferred.add(p);
-        else this.pending.add(p);
+        this.deferred.delete(p);
+        this.pending.add(p);
       }
     }
     this.fire();
@@ -535,12 +542,18 @@ export class RedrawQueue {
   /** begin records that an async redraw of page has started. */
   begin(page: number) {
     this.pending.delete(page);
-    this.inFlight.add(page);
+    this.inFlight.set(page, (this.inFlight.get(page) ?? 0) + 1);
   }
 
-  /** end records that an async redraw of page finished; if new updates arrived
-   * for it while it was drawing, it is queued for a follow-up redraw. */
+  /** end records that an async redraw of page finished or was cancelled. If
+   * updates arrived for the page while it was drawing, and no other redraw of
+   * it is still running, it is queued for a follow-up redraw. */
   end(page: number) {
+    const n = (this.inFlight.get(page) ?? 0) - 1;
+    if (n > 0) {
+      this.inFlight.set(page, n);
+      return;
+    }
     this.inFlight.delete(page);
     if (this.deferred.delete(page)) {
       this.pending.add(page);
