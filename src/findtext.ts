@@ -7,7 +7,7 @@ import { inlineRuns } from "./inline";
 
 /** A text folded for matching, and for each of its code units the source
  * character it came from: where that starts and ends in the source. */
-export interface Folded {
+interface Folded {
   text: string;
   from: number[];
   to: number[];
@@ -159,7 +159,7 @@ export function readingOrder<T extends { id: number; page: number }>(blocks: rea
 }
 
 /** A place in a document: a page, and a height on it in its units. */
-export interface Place {
+interface Place {
   page: number;
   y: number;
 }

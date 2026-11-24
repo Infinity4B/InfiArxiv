@@ -26,7 +26,7 @@ export interface Room {
 }
 
 /** Line heights, in ems, of translated prose and headings. */
-export const LEADING = { text: 1.32, heading: 1.2 };
+const LEADING = { text: 1.32, heading: 1.2 };
 /** The closest a translation's lines may be set, in ems. Papers set their
  * lines about 1.1em apart, close enough for Latin letters, whose ink rarely
  * fills the line; Chinese characters fill it and need a little more. */

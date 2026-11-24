@@ -34,11 +34,11 @@ class Name {
   constructor(readonly name: string) {}
 }
 /** An operand of an operator: a string is its bytes. */
-export type Operand = number | boolean | null | Name | Uint8Array | Operand[] | Map<string, Operand>;
+type Operand = number | boolean | null | Name | Uint8Array | Operand[] | Map<string, Operand>;
 
 /** An operator with its operands, and where it is in the stream: from its
  * first operand to its end. */
-export interface Op {
+interface Op {
   op: string;
   args: Operand[];
   start: number;

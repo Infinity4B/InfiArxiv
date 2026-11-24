@@ -8,7 +8,7 @@ export interface Measure {
   wide: boolean;
 }
 
-export interface Fit {
+interface Fit {
   scale: number;
   /** It is too tall for its box even at the smallest scale, and grows below it. */
   over: boolean;
@@ -40,7 +40,7 @@ export interface Try {
 
 /** Search is a fit found a measure at a time: it yields each size to try,
  * takes how the translation lays out at it, and returns the fit. */
-export type Search<F> = Generator<Try, F, Measure>;
+type Search<F> = Generator<Try, F, Measure>;
 
 /** scaleSearch is fitScale's search, in one line height. first is the
  * measure at full size, if already taken. */
@@ -63,7 +63,7 @@ function* scaleSearch(tight: boolean, min: number, steps: number, first?: Measur
 }
 
 /** leadSearch is fitLeading's search. */
-export function* leadSearch(min: number, steps = 6): Search<LeadFit> {
+function* leadSearch(min: number, steps = 6): Search<LeadFit> {
   const full = yield { scale: 1, tight: false };
   const tight = full.tall;
   // In the normal line height, the measure at full size is the one taken.
@@ -71,7 +71,7 @@ export function* leadSearch(min: number, steps = 6): Search<LeadFit> {
 }
 
 /** run carries a search through, measuring each size as it asks. */
-export function run<F>(search: Search<F>, measure: (t: Try) => Measure): F {
+function run<F>(search: Search<F>, measure: (t: Try) => Measure): F {
   for (let r = search.next(); ; r = search.next(measure(r.value))) if (r.done) return r.value;
 }
 

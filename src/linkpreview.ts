@@ -4,7 +4,7 @@
 import { anchorOf, type PageLink, type Rect } from "./links";
 
 /** Semantic kind of an internal link target, used to choose its crop box. */
-export type TargetKind = "reference" | "figure" | "table" | "section" | "equation" | "footnote" | "other";
+type TargetKind = "reference" | "figure" | "table" | "section" | "equation" | "footnote" | "other";
 
 /** Minimal layout block shape needed to compute crop regions. */
 export interface PreviewBlock {
@@ -18,7 +18,7 @@ export interface PreviewBlock {
 }
 
 /** A box in viewport/client coordinates (e.g. DOMRect). */
-export interface ClientBox {
+interface ClientBox {
   left: number;
   top: number;
   right: number;
@@ -26,7 +26,7 @@ export interface ClientBox {
 }
 
 /** Detected horizontal column structure of a page, in scale-1 page units. */
-export interface Columns {
+interface Columns {
   twoColumn: boolean;
   contentLeft: number;
   contentRight: number;
@@ -36,7 +36,7 @@ export interface Columns {
 }
 
 /** Inputs to computeCropBox, all in top-left scale-1 page units. */
-export interface CropInput {
+interface CropInput {
   pageW: number;
   pageH: number;
   targetX: number | null;
@@ -400,7 +400,7 @@ export function computePreviewSize(
   };
 }
 
-export interface PreviewPlacement {
+interface PreviewPlacement {
   left: number;
   top: number;
   placement: "below" | "above";
@@ -444,9 +444,9 @@ const defaultTimers: TimerScheduler = {
   clear: (id) => globalThis.clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
 };
 
-export type HoverPhase = "idle" | "pending" | "visible" | "hiding";
+type HoverPhase = "idle" | "pending" | "visible" | "hiding";
 
-export interface HoverCallbacks<T> {
+interface HoverCallbacks<T> {
   onShow: (payload: T) => void;
   onHide: () => void;
 }

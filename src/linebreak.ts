@@ -3,7 +3,7 @@
 // hold on to the text after them, and which lines are too short to justify.
 
 /** A piece of text from splitBreakable. */
-export interface BreakChunk {
+interface BreakChunk {
   text: string;
   /** A line may break before it: it follows a /, . or @ in a URL or an
    * e-mail, where nothing else would let a line break. */
@@ -96,11 +96,11 @@ export function asLaidOut(source: string, translation: string): string {
 const cjkChar = new RegExp(`[${cjk}]`);
 
 /** Justifying a line may take up at most this much room, in ems... */
-export const MAX_STRETCH = 3;
+const MAX_STRETCH = 3;
 /** ...and at most this much of the line's own width: a line of Chinese
  * has a gap between each two characters, about one an em, so this is as
  * far apart, in ems, as justifying may pull two of them. */
-export const MAX_SPREAD = 0.12;
+const MAX_SPREAD = 0.12;
 
 /** loose tells whether a line w wide, of text at size, is too short of max
  * to be justified: a long word, URL or formula went on to the next line,

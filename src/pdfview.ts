@@ -79,7 +79,7 @@ export interface FindProgress {
 
 /** A box on a page, in the page's units, as the paragraphs are found (the
  * page at scale 1, top left at 0). */
-export interface PageBox {
+interface PageBox {
   x: number;
   y: number;
   w: number;
@@ -1789,7 +1789,7 @@ async function readOutline(doc: pdfjs.PDFDocumentProxy): Promise<OutlineEntry[]>
 }
 
 /** A resolved internal PDF destination in top-left scale-1 page units. */
-export interface DestTarget {
+interface DestTarget {
   page: number;
   /** X coordinate in top-left page units, or null when the destination did not specify X. */
   x: number | null;
@@ -1801,7 +1801,7 @@ export interface DestTarget {
 
 /** resolveDestination resolves a named or explicit PDF destination into its
  * 1-based page number and top-left scale-1 coordinates. */
-export async function resolveDestination(doc: pdfjs.PDFDocumentProxy, dest: string | unknown[]): Promise<DestTarget | null> {
+async function resolveDestination(doc: pdfjs.PDFDocumentProxy, dest: string | unknown[]): Promise<DestTarget | null> {
   const explicit = typeof dest === "string" ? await doc.getDestination(dest) : dest;
   if (!Array.isArray(explicit)) return null;
   const ref = explicit[0];

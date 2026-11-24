@@ -133,7 +133,7 @@ const TYPING: Partial<Record<Command, "field" | "none">> = {
  * to take the key (preventDefault), so that the menu bar does not get it
  * either. A plain key, such as Page Down, is taken only if the command
  * ran: otherwise the view, the field or the input method has it. */
-export interface KeyAction {
+interface KeyAction {
   command: Command;
   run: boolean;
   keep: boolean;

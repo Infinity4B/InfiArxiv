@@ -37,7 +37,7 @@ export class Tracker {
   }
 }
 
-export type Parsed = { ok: true; value: number } | { ok: false; error: string };
+type Parsed = { ok: true; value: number } | { ok: false; error: string };
 
 /** parseInteger reads a whole number between min and max. */
 export function parseInteger(raw: string, min: number, max: number): Parsed {

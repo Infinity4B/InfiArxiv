@@ -42,7 +42,7 @@ export function paragraphBlocks(blocks: ArrayLike<Block | undefined>, prev: Read
 }
 
 /** The size of a page as laid out, in the window. */
-export interface PageRect {
+interface PageRect {
   left: number;
   top: number;
   width: number;
@@ -57,7 +57,7 @@ export function pageUnits(rect: PageRect, size: { w: number; h: number }, x: num
 }
 
 /** One side of the split, as the pairing sees it. */
-export interface PairSide {
+interface PairSide {
   /** The view's scrolling element, which holds its pages. */
   el: HTMLElement;
   pageDiv(page: number): HTMLElement | null;

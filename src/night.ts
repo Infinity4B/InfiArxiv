@@ -10,13 +10,13 @@ import type { KeyValue } from "./viewmemory";
 
 /** What the user chose in the reader: on or off whatever the appearance,
  * or null to follow it; and whether photos keep their colours. */
-export interface NightPrefs {
+interface NightPrefs {
   override: boolean | null;
   keepImages: boolean;
 }
 
 /** Night reading as it is now. */
-export interface NightState {
+interface NightState {
   on: boolean;
   keepImages: boolean;
 }

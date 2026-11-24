@@ -23,7 +23,6 @@
   --progress: light-dark(#55565c, #b4b4bb);
   --focus-ring: var(--accent);
   --shadow: 0 10px 30px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.5));
-  --radius: 8px;
   --titlebar: var(--mygo-titlebar-height, 44px);
   /* The font of translations, in the reader as in exported PDFs, which
      the settings choose (applyAppearance in appearance.ts). */

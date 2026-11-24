@@ -6,7 +6,7 @@
 export type RGB = readonly [number, number, number];
 
 /** A box in the units of the pixels sampled (see sampleBox). */
-export interface Box {
+interface Box {
   x: number;
   y: number;
   w: number;

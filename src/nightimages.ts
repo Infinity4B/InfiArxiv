@@ -12,7 +12,7 @@ import type { Pixels } from "./backdrop";
 import { yieldGpu } from "./pagepixels";
 
 /** An image's box, in fractions of the page as shown (0 to 1). */
-export interface ImageBox {
+interface ImageBox {
   x: number;
   y: number;
   w: number;

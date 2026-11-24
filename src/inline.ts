@@ -3,7 +3,7 @@
 // <c=#rrggbb>…</c> (see internal/engine/inline.go). The tags are the only
 // markup in it: everything else is text.
 
-export interface InlineRun {
+interface InlineRun {
   text: string;
   bold: boolean;
   italic: boolean;

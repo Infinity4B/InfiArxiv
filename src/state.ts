@@ -47,7 +47,7 @@ function compareInstants(a: Instant, b: Instant): number {
 }
 
 /** How the library orders its papers. */
-export type SortKey = "recent" | "added" | "title" | "published";
+type SortKey = "recent" | "added" | "title" | "published";
 
 /** The sort keys, in the order the sort menu lists them. */
 export const sortKeys: readonly { key: SortKey; label: string }[] = [

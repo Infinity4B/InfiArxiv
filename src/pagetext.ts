@@ -125,7 +125,7 @@ export interface Glyph {
 }
 
 /** What paintOf finds a page draws. */
-export interface Paint {
+interface Paint {
   rules: Rule[];
   frames: Frame[];
   glyphs: Glyph[];

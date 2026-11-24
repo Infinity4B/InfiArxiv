@@ -76,7 +76,7 @@ export interface PageLink {
 }
 
 /** The text of a page with what draws it, to read the words under links. */
-export interface LinkPage {
+interface LinkPage {
   /** pdf.js's viewport transform at scale 1. */
   viewportTransform: number[];
   items: TextItem[];
@@ -299,7 +299,7 @@ const EN_LIST = String.raw`(?:\(?[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*\)?(?:\([a-z]\))
 /** Destinations LaTeX names for what is not a citation. */
 const NOT_CITE = /^(?:figure|table|section|subsection|subsubsection|paragraph|appendix|chapter|equation|theorem|algorithm|lstlisting|Item|page|Hfootnote)\./i;
 
-export interface Anchor {
+interface Anchor {
   kind: string;
   label: string;
   /** The label follows others of a list: the 3 of Figures 2 and 3. */
@@ -456,7 +456,7 @@ export function anchorOf(l: PageLink): Anchor | null {
 
 /** A stretch of a translation that a link of its block goes on: from
  * start to end, in the translation's own text, markup and all. */
-export interface LinkSpan {
+interface LinkSpan {
   start: number;
   end: number;
   /** The link's index in the block's links. */

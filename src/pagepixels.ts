@@ -7,16 +7,16 @@ const MAX_PIXELS = 1_500_000;
 
 /** How long to let the GPU process finish a queued downscale blit before
  * reading back the small intermediate canvas. */
-export const GPU_SETTLE_MS = 50;
+const GPU_SETTLE_MS = 50;
 
-export interface PagePixels {
+interface PagePixels {
   img: ImageData;
   /** Pixels per unit of the page. */
   k: number;
 }
 
 /** A box on the screen, as getBoundingClientRect gives it. */
-export interface ScreenBox {
+interface ScreenBox {
   left: number;
   top: number;
   right: number;

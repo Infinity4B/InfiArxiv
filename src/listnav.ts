@@ -6,7 +6,7 @@ import { isIME } from "./ui";
 type ListKeyEvent = Pick<KeyboardEvent, "key" | "shiftKey" | "metaKey" | "ctrlKey" | "altKey" | "isComposing" | "keyCode">;
 
 /** What a key does to the focused row of a list of papers. */
-export type ListAction = { move: number } | "open" | "menu" | "delete";
+type ListAction = { move: number } | "open" | "menu" | "delete";
 
 /**
  * listAction says what a key pressed on row current of a list of n rows

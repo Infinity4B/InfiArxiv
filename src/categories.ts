@@ -11,11 +11,11 @@ import { texNode } from "./texmeta";
 import { clear, h, icon, isIME, modal, run, toast } from "./ui";
 
 /** The library's categories, in order. */
-export const categories = new Signal<string[]>([]);
+const categories = new Signal<string[]>([]);
 
 /** What the library shows: a category, or every paper when null, and
  * only the starred ones when starred is set. The two combine. */
-export interface LibraryView {
+interface LibraryView {
   category: string | null;
   starred: boolean;
 }
@@ -234,7 +234,7 @@ async function addToCategory(id: string, c: string) {
 }
 
 /** addManyToCategory adds one or more papers to category c in one flow. */
-export async function addManyToCategory(ids: readonly string[], c: string) {
+async function addManyToCategory(ids: readonly string[], c: string) {
   if (ids.length === 0) return;
   if (ids.length === 1) return addToCategory(ids[0]!, c);
   const todo = ids.filter((id) => !(paperById(id)?.tags ?? []).includes(c));
@@ -330,7 +330,7 @@ async function deleteCategory(c: string) {
 // ----------------------------------------------------------- paper dialog
 
 /** editTags opens the dialog that puts a paper in categories. */
-export function editTags(p: LibraryPaper) {
+function editTags(p: LibraryPaper) {
   const checked = new Set(p.tags ?? []);
   const names = categories.value.slice();
   const list = h("div.tag-choices");
@@ -386,7 +386,7 @@ export function editTags(p: LibraryPaper) {
 
 /** addTagsMany opens the dialog that adds a batch of papers to one or more
  * categories without removing their existing categories. */
-export function addTagsMany(ps: readonly LibraryPaper[]) {
+function addTagsMany(ps: readonly LibraryPaper[]) {
   if (ps.length === 0) return;
   const added = new Set<string>();
   const names = categories.value.slice();

@@ -5,7 +5,7 @@
 import { MenuService, events } from "./mygo";
 import { CommandGate, isCommand, shortcutKey, type Command } from "./shortcuts";
 
-export interface CommandHost {
+interface CommandHost {
   /** run carries out command, if it applies now, and reports whether it
    * did. target is where its key went; null for the menu's click. */
   run(command: Command, target: EventTarget | null): boolean;

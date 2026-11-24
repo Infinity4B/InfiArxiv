@@ -4,7 +4,7 @@ import { byKeyboard, menuKey, openLayer } from "./keys";
 import { currentEntry, type OutlineEntry, type PagePlace } from "./outline";
 import { clear, h, iconButton } from "./ui";
 
-export interface OutlineHost {
+interface OutlineHost {
   /** Jumps to a bookmark's destination in the open paper. */
   goToDest(dest: string | unknown[]): void;
   /** Opens a bookmark's external URL in the browser. */

@@ -761,7 +761,7 @@ export interface Metrics {
   has(ch: string): boolean;
 }
 
-export interface Atom<F extends Metrics = Face> {
+interface Atom<F extends Metrics = Face> {
   text: string;
   script: Script;
   /** The script within the script (Run). */
@@ -858,7 +858,7 @@ export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F, symbol
   return atoms;
 }
 
-export interface Line<F extends Metrics = Face> {
+interface Line<F extends Metrics = Face> {
   atoms: Atom<F>[];
   w: number;
 }
@@ -925,7 +925,7 @@ const baseline = (lineH: number, size: number) => (lineH - size) / 2 + size * 0.
 const UNDER_OFFSET = 0.2;
 const UNDER_WIDTH = 0.05;
 
-export interface SetBlock<F extends Metrics = Face> {
+interface SetBlock<F extends Metrics = Face> {
   size: number;
   lines: Line<F>[];
   /** The line height, in page units. */

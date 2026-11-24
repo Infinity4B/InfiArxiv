@@ -180,7 +180,7 @@ export interface TextDrawState {
   hasCharProc?: (id: string) => boolean;
 }
 
-export interface FilterGlyphsResult {
+interface FilterGlyphsResult {
   /** Replacement glyphs array with stripped glyphs turned into exact spacing
    * numbers, or null when nothing in this showText call changed. */
   glyphs: (PdfGlyph | number)[] | null;
@@ -344,7 +344,7 @@ function drawDataBounds(d: ArrayLike<number>): [number, number, number, number] 
   return b;
 }
 
-export type FilterPathResult =
+type FilterPathResult =
   | { kind: "keep" }
   | { kind: "drop" }
   | { kind: "partial"; data: Float32Array; minMax: Float32Array };
@@ -721,7 +721,7 @@ export function installGlyphStripper(
   return found;
 }
 
-export interface GlyphStripHook {
+interface GlyphStripHook {
   /** Whether the RenderTask could be hooked on the main thread. */
   ok: boolean;
   /** Returns the IDs of blocks in plan.zones that lost at least one visible
@@ -769,7 +769,7 @@ export function attachGlyphStripper(
 
 // -------------------------------------------------- redraw coalescer / queue
 
-export interface RedrawQueueOptions {
+interface RedrawQueueOptions {
   /** Wait this long after the last mark to coalesce rapid streaming segments. */
   debounceMs?: number;
   /** Flush at least this often during continuous streaming so pages keep up. */

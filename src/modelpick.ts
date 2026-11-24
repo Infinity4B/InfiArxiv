@@ -36,7 +36,7 @@ function knownModels(s: Settings, providerId: string, extra: ModelChoice[]): str
 }
 
 /** How a model menu differs from the assistant panel's. */
-export interface ModelMenuOptions {
+interface ModelMenuOptions {
   /** A provider ID: only this service's models are offered. */
   only?: string;
   /** Whether the menu ends with a link to the settings; the settings' own

@@ -32,7 +32,7 @@ export function addedText(title: string, isNew: boolean): string {
   return isNew ? `已加入文献库：${t}` : `已在文献库中：${t}`;
 }
 
-export type Status =
+type Status =
   | { kind: "empty" }
   | { kind: "more"; shown: number; total: number }
   | { kind: "all"; total: number }
@@ -89,10 +89,10 @@ export function categoryQuery(id: string): string {
 export const latestSort: SortOrder = "submittedDate";
 
 export type SortOrder = "relevance" | "submittedDate" | "lastUpdatedDate";
-export const sortOrders: readonly SortOrder[] = ["relevance", "submittedDate", "lastUpdatedDate"];
+const sortOrders: readonly SortOrder[] = ["relevance", "submittedDate", "lastUpdatedDate"];
 
 /** What the discover page remembers: the last search and its order. */
-export interface SavedSearch {
+interface SavedSearch {
   query: string;
   sort: SortOrder;
 }
@@ -116,7 +116,7 @@ export function parseSaved(raw: string | null): SavedSearch {
 }
 
 /** The part of Storage used to remember the search. */
-export interface SearchStorage {
+interface SearchStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 }

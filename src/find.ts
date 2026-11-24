@@ -22,7 +22,7 @@ export interface FindScope {
   switchable: boolean;
 }
 
-export interface FindHost {
+interface FindHost {
   /** The search scrolls a view: in split view the other follows. */
   moved(view: PdfView): void;
   /** The user picked the side to search, in split view. */

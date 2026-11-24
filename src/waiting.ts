@@ -25,7 +25,7 @@ export function translating(paperId: string, tr: Pick<Translation, "language" | 
 
 /** The period of the pulse, in ms; style.css's .tr-wait animation lasts as
  * long. */
-export const PULSE_MS = 1600;
+const PULSE_MS = 1600;
 
 /** pulseDelay is the animation delay that puts a pulse started at now (ms,
  * on the document's clock) in step with every other: placeholders made as
