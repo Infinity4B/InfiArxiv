@@ -5,10 +5,11 @@
 import type { Block, Task, Translation } from "./mygo";
 
 /** waitable reports whether the translation sends a block to the model, as
- * engine.Translatable does: references only if they are translated, and
- * only text with two letters or more, its style tags aside. */
-export function waitable(b: Pick<Block, "kind" | "text">, references: boolean): boolean {
+ * engine.Translatable does: references and appendix blocks only if they are
+ * translated, and only text with two letters or more, its style tags aside. */
+export function waitable(b: Pick<Block, "kind" | "text" | "appendix">, references: boolean, appendix = false): boolean {
   if (b.kind === "reference" && !references) return false;
+  if (b.appendix && !appendix) return false;
   const letters = b.text.replace(/<\/?(?:[biu]|code)>|<c=#[0-9a-fA-F]{6}>|<\/c>/g, "").match(/\p{L}/gu);
   return (letters?.length ?? 0) >= 2;
 }

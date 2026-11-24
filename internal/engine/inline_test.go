@@ -164,7 +164,7 @@ func TestPageTextsAndTranslatableIgnoreTags(t *testing.T) {
 		t.Fatalf("PageTexts = %q, want %q", got, want)
 	}
 	// The letters of a tag are not the text's.
-	if Translatable(l.Blocks[2], false) {
+	if Translatable(l.Blocks[2], false, false) {
 		t.Fatal("a bold digit is translatable")
 	}
 	if chars(l.Blocks[1]) != len("Analysis. It works.") {

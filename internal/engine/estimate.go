@@ -97,7 +97,7 @@ func EstimateLayout(l *Layout, s Settings, price llm.Price, res *Result) Estimat
 	}
 	var all []int
 	for _, b := range l.Blocks {
-		if Translatable(b, s.References) {
+		if Translatable(b, s.References, s.Appendix) {
 			all = append(all, b.ID)
 		}
 	}

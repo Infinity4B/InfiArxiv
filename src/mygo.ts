@@ -33,6 +33,7 @@ export interface Block {
   text: string;
   next?: number;
   underlines?: Rect[];
+  appendix?: boolean;
 }
 
 /** Category is an arXiv subject to browse. */
@@ -413,6 +414,7 @@ export interface TranslationSettings {
   batchChars: number;
   concurrency: number;
   references: boolean;
+  appendix: boolean;
   customPrompt: string;
 }
 

@@ -41,6 +41,8 @@ type TranslationSettings struct {
 	Concurrency int `json:"concurrency"`
 	// References also translates the bibliography.
 	References bool `json:"references"`
+	// Appendix also translates the appendix.
+	Appendix bool `json:"appendix"`
 	// CustomPrompt is added to the translation instructions, e.g. a
 	// glossary.
 	CustomPrompt string `json:"customPrompt"`

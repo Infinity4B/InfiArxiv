@@ -457,7 +457,7 @@ func resumable(res *engine.Result, hash, model string) *engine.Result {
 func engineSettings(s store.TranslationSettings, p library.Paper, source, target string, start int, extra map[string]any) engine.Settings {
 	return engine.Settings{
 		Model: s.Model, SourceLanguage: source, TargetLanguage: target,
-		BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References,
+		BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References, Appendix: s.Appendix,
 		Extra: extra, CustomPrompt: s.CustomPrompt, Title: p.Title, Abstract: p.Abstract,
 		StartPage: start,
 	}

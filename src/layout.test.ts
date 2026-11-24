@@ -671,4 +671,202 @@ describe("tables", () => {
       "Table 6 demonstrates that the method keeps 20.4 points and 15.5 points of accuracy at 4 and 8 bits, about as much as the full model keeps.",
     );
   });
+
+  it("keeps table cells as kind cell inside an appendix with appendix: true", () => {
+    const p = sheet(
+      [
+        [740, [["bf", "1 Introduction", 72, 12]]],
+        ...prose(716),
+        [670, [["bf", "Appendix", 72, 12]]],
+        [648, [["rm", "Table 1: Appendix ablations.", 72, 9]]],
+        [626, [["rm", "Method", 150], ["rm", "Score", 300]]],
+        [612, [["rm", "Baseline", 150], ["rm", "77.1", 304]]],
+        [600, [["rm", "Ours", 150], ["rm", "88.6", 304]]],
+      ],
+      [[634, 148, 340], [620, 148, 340], [594, 148, 340]],
+    );
+    const blocks = analyze([p]).blocks;
+    const cells = blocks.filter((b) => b.kind === "cell");
+    expect(cells.length).toBeGreaterThan(0);
+    expect(cells.every((b) => b.appendix === true)).toBe(true);
+  });
+});
+
+describe("appendix detection", () => {
+  const bodyLine = (s: string): Part[] => [["rm", s]];
+
+  it("marks blocks after References starting at the next heading, keeping reference blocks out", () => {
+    const layout = analyze([
+      page(
+        [["bf", "1 Introduction", 12]],
+        bodyLine("This paper introduces a fast method for long context inference in practice."),
+        [],
+        [["bf", "References", 12]],
+        bodyLine("[1] Alice Smith. Efficient inference for language models. NeurIPS, 2024."),
+        [],
+        // Stray italic continuation line inside References must not end References.
+        [["it", "In Proceedings of the 30th International Conference on"]],
+        [],
+        bodyLine("[2] Bob Lee. Sparse attention at scale. ICML, 2025."),
+        [],
+        [["bf", "Appendix", 12]],
+        bodyLine("Here we provide complete proofs of the theorems stated in the main paper."),
+        [],
+        bodyLine("Figure 1: Additional ablation results across sequence lengths."),
+      ),
+    ]);
+    expect(layout.version).toBe(LAYOUT_VERSION);
+    expect(LAYOUT_VERSION).toBe(15);
+    const byText = (part: string) => layout.blocks.find((b) => b.text.includes(part))!;
+    expect(byText("1 Introduction").appendix).toBeUndefined();
+    expect(byText("This paper").appendix).toBeUndefined();
+    expect(byText("References").kind).toBe("heading");
+    expect(byText("References").appendix).toBeUndefined();
+    expect(byText("[1]").kind).toBe("reference");
+    expect(byText("[1]").appendix).toBeUndefined();
+    expect(byText("In Proceedings").kind).toBe("reference");
+    expect(byText("In Proceedings").appendix).toBeUndefined();
+    expect(byText("[2]").kind).toBe("reference");
+    expect(byText("[2]").appendix).toBeUndefined();
+    expect(byText("Appendix").kind).toBe("heading");
+    expect(byText("Appendix").appendix).toBe(true);
+    expect(byText("Here we provide").kind).toBe("text");
+    expect(byText("Here we provide").appendix).toBe(true);
+    expect(byText("Figure 1:").kind).toBe("caption");
+    expect(byText("Figure 1:").appendix).toBe(true);
+  });
+
+  it("marks any heading after References as appendix even without the word Appendix", () => {
+    const layout = analyze([
+      page(
+        [["bf", "1 Introduction", 12]],
+        bodyLine("Attention mechanisms allow modeling of dependencies without regard to distance."),
+        [],
+        [["bf", "References", 12]],
+        bodyLine("[1] Vaswani et al. Attention is all you need. NeurIPS, 2017."),
+        [],
+        [["bf", "Attention Visualizations", 14]],
+        bodyLine("Figure 3: An example of the attention mechanism following long-distance links."),
+      ),
+    ]);
+    const vis = layout.blocks.find((b) => b.text === "Attention Visualizations")!;
+    const fig = layout.blocks.find((b) => b.text.startsWith("Figure 3:"))!;
+    expect(vis.kind).toBe("heading");
+    expect(vis.appendix).toBe(true);
+    expect(fig.kind).toBe("caption");
+    expect(fig.appendix).toBe(true);
+  });
+
+  it("detects explicit and numbered appendix headings before References, leaving References as reference", () => {
+    for (const heading of [
+      "Appendix",
+      "Appendices",
+      "Appendix A: Proofs",
+      "10 APPENDIX",
+      "A. Proofs",
+      "Supplementary Material",
+      "Supplemental",
+      "附录",
+      "附录 A：实验细节",
+    ]) {
+      const layout = analyze([
+        page(
+          [["bf", "1 Introduction", 12]],
+          bodyLine("We present our main theorem and empirical findings in the body of the paper."),
+          [],
+          [["bf", heading, 12]],
+          bodyLine("Detailed derivation of the bound used in Section 2 of the paper."),
+          [],
+          [["bf", "References", 12]],
+          bodyLine("[1] Carol Chen. Optimization bounds for neural networks. ICLR, 2025."),
+        ),
+      ]);
+      const intro = layout.blocks.find((b) => b.text === "1 Introduction")!;
+      const appHead = layout.blocks.find((b) => b.text === heading.normalize("NFKC"))!;
+      const appBody = layout.blocks.find((b) => b.text.startsWith("Detailed derivation"))!;
+      const refHead = layout.blocks.find((b) => b.text === "References")!;
+      const refEntry = layout.blocks.find((b) => b.text.startsWith("[1]"))!;
+      expect(intro.appendix, heading).toBeUndefined();
+      expect(appHead.appendix, heading).toBe(true);
+      expect(appBody.appendix, heading).toBe(true);
+      expect(refHead.appendix, heading).toBeUndefined();
+      expect(refEntry.kind, heading).toBe("reference");
+      expect(refEntry.appendix, heading).toBeUndefined();
+    }
+  });
+
+  it("detects space-separated lettered appendix before References without misfiring on TOC or Roman numerals", () => {
+    const layout = analyze([
+      page(
+        [["bf", "A Survey of Attention Methods", 16]],
+        [],
+        [["bf", "Contents", 12]],
+        [["bf", "1 Introduction", 10]],
+        [["bf", "A Details of Filtering", 10]],
+        [["bf", "B Details of Training", 10]],
+      ),
+      page(
+        [["bf", "1 Introduction", 12]],
+        bodyLine("In this work we study large language models across diverse benchmarks."),
+        [],
+        [["bf", "A Details of Filtering", 12]],
+        bodyLine("We remove near-duplicate documents from the training corpus before tokenizing."),
+        [],
+        [["bf", "B Details of Training", 12]],
+        bodyLine("All models are trained with cosine learning rate decay and weight decay."),
+        [],
+        [["bf", "References", 12]],
+        bodyLine("[1] Tom Brown et al. Language models are few-shot learners. NeurIPS, 2020."),
+      ),
+    ]);
+    const p1 = layout.blocks.filter((b) => b.page === 1);
+    expect(p1.every((b) => !b.appendix)).toBe(true);
+    const p2 = layout.blocks.filter((b) => b.page === 2);
+    const byText = (prefix: string) => p2.find((b) => b.text.startsWith(prefix))!;
+    expect(byText("1 Introduction").appendix).toBeUndefined();
+    expect(byText("In this work").appendix).toBeUndefined();
+    expect(byText("A Details of Filtering").appendix).toBe(true);
+    expect(byText("We remove").appendix).toBe(true);
+    expect(byText("B Details of Training").appendix).toBe(true);
+    expect(byText("All models").appendix).toBe(true);
+    expect(byText("References").appendix).toBeUndefined();
+    expect(byText("[1]").kind).toBe("reference");
+    expect(byText("[1]").appendix).toBeUndefined();
+
+    // IEEE-style Roman numeral body sections must not trigger appendix.
+    const ieee = analyze([
+      page(
+        [["bf", "I. Introduction", 12]],
+        bodyLine("We investigate distributed optimization over unreliable networks in detail."),
+        [],
+        [["bf", "II. Related Work", 12]],
+        bodyLine("Prior work considers synchronous gradient updates with bounded delay."),
+      ),
+    ]);
+    expect(ieee.blocks.every((b) => !b.appendix)).toBe(true);
+  });
+
+  it("handles a References section inside an appendix and resumes appendix afterwards", () => {
+    const layout = analyze([
+      page(
+        [["bf", "1 Introduction", 12]],
+        bodyLine("Main paper body paragraph describing the core contribution cleanly."),
+        [],
+        [["bf", "Appendix A", 12]],
+        bodyLine("First appendix paragraph proving the auxiliary lemma in detail."),
+        [],
+        [["bf", "References", 12]],
+        bodyLine("[A1] Appendix-only citation for supplementary theorem verification."),
+        [],
+        [["bf", "Appendix B", 12]],
+        bodyLine("Second appendix paragraph with extended experimental tables and notes."),
+      ),
+    ]);
+    const byText = (part: string) => layout.blocks.find((b) => b.text.includes(part))!;
+    expect(byText("First appendix").appendix).toBe(true);
+    expect(byText("[A1]").kind).toBe("reference");
+    expect(byText("[A1]").appendix).toBeUndefined();
+    expect(byText("Appendix B").appendix).toBe(true);
+    expect(byText("Second appendix").appendix).toBe(true);
+  });
 });

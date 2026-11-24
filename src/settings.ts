@@ -576,10 +576,11 @@ function translationPane(pane: HTMLElement): PaneForm {
   const batch = h("input", { type: "number", min: 1000, max: 30000, step: 1000, value: String(t.batchChars) });
   const concurrency = h("input", { type: "number", min: 1, max: 16, step: 1, value: String(t.concurrency) });
   const refs = h("input", { type: "checkbox", checked: t.references });
+  const appendix = h("input", { type: "checkbox", checked: t.appendix });
   const price = priceField(model.value);
   const custom = h("textarea", { rows: 3, placeholder: "例如：术语表 attention → 注意力；token → 词元。译文使用书面语。" }, t.customPrompt);
   const tracker = new Tracker(() => ({
-    ...readControls({ thinking, source, target, batch, concurrency, refs, custom, ...price.controls }),
+    ...readControls({ thinking, source, target, batch, concurrency, refs, appendix, custom, ...price.controls }),
     ...model.value(),
   }));
   const save = async () => {
@@ -597,6 +598,7 @@ function translationPane(pane: HTMLElement): PaneForm {
       batchChars,
       concurrency: n,
       references: refs.checked,
+      appendix: appendix.checked,
       customPrompt: custom.value,
     };
     const saved = await run(async () => {
@@ -625,7 +627,7 @@ function translationPane(pane: HTMLElement): PaneForm {
       field("每个请求的最大字符数", batch, "多个段落合并成一个请求，模型能看到上下文，译文更连贯，请求也少得多。1000–30000，默认 6000。"),
       field("同时进行的请求数", concurrency, "1–16，默认 1，一次只发一个请求。服务允许时可调大以加快翻译；遇到限流（429）时调回 1。"),
     ),
-    h("label.check", refs, " 翻译参考文献"),
+    h("div.check-row", h("label.check", refs, " 翻译参考文献"), h("label.check", appendix, " 翻译附录")),
     field("附加要求", custom, "会加入翻译提示词，适合放术语表或风格要求。"),
     h("div.actions", h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
   );

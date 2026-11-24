@@ -21,6 +21,19 @@ describe("waitable", () => {
     expect(waitable(ref, false)).toBe(false);
     expect(waitable(ref, true)).toBe(true);
   });
+  it("leaves appendix blocks out unless appendix translation is enabled", () => {
+    const appText = { kind: "text", text: "Proof of Theorem 1 follows by induction.", appendix: true };
+    const appHeading = { kind: "heading", text: "Appendix A", appendix: true };
+    const appCell = { kind: "cell", text: "Baseline", appendix: true };
+    for (const b of [appText, appHeading, appCell]) {
+      expect(waitable(b, false)).toBe(false);
+      expect(waitable(b, true, false)).toBe(false);
+      expect(waitable(b, false, true)).toBe(true);
+      expect(waitable(b, true, true)).toBe(true);
+    }
+    // Non-letter appendix blocks still stay non-waitable even when appendix is enabled.
+    expect(waitable({ kind: "text", text: "12.5", appendix: true }, true, true)).toBe(false);
+  });
 });
 
 describe("translating", () => {

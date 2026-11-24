@@ -5,7 +5,7 @@
 import { guess, type Rect } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 14;
+export const LAYOUT_VERSION = 15;
 
 export interface TextItem {
   str: string;
@@ -110,6 +110,9 @@ export interface Block {
   /** The original PDF rules attributed as underlines of this block's text,
    * in top-left page units, for the reader and export strippers to erase. */
   underlines?: Rect[];
+  /** Whether the block belongs to an appendix (skipped when translating
+   * unless appendix translation is enabled). */
+  appendix?: true;
 }
 
 export interface Layout {
@@ -186,6 +189,8 @@ interface RawBlock {
   /** The lines its text starts on a line of its own, past a figure's label
    * ("Prev tool output:", then the output in code): see blocksOf. */
   breaks?: Set<Line>;
+  /** Whether the block belongs to an appendix. */
+  appendix?: boolean;
 }
 
 export function mul(m: number[], n: number[]): number[] {
@@ -670,7 +675,17 @@ const captionRE = /^(?:Figure|Fig\.|Table|Algorithm|Listing)\s*[A-Z]?\d+(?:\.\d+
 // "A1.", "Remark 2.", "Observation:".
 const runInLabel =
   /^(?:[QA]\d{1,2}\s*[.:)]|(?:Remark|Observation|Finding|Takeaway|Insight|Question|Answer|Example|Note)\s*(?:\d{1,2}(?:\.\d{1,2})*)?\s*[.:])/;
-const referencesRE = /^(?:\d+\.?\s*|[A-Z]\.?\s+)?(?:references|bibliography|literature cited)$/i;
+const referencesRE = /^(?:\d+\.?\s*|[A-Z]\.?\s+)?(?:references|bibliography|literature cited|参考文献)$/i;
+const tocRE = /^(?:table of )?contents$|^目录$/i;
+const appendixHeadingRE =
+  /^(?:(?:\d+(?:\.\d+)*\.?\s+|[A-Z]\.?\s+|[IVX]+\.?\s+)?(?:appendi(?:x|ces)|supplementa(?:ry|l)(?:\s+(?:materials?|information|appendix|appendices))?)(?:$|[\s:：.–—]|-(?:\s|$))|(?:\d+\.?\s*|[A-Z]\.?\s+)?附录)/i;
+// Letter-numbered appendix heading with punctuation ("A. Proofs", "A.1 Details"):
+// starts with A so Roman-numeral sections ("I. Introduction") never match.
+const letterDotAppendixRE = /^A(?:\.|\.\d+\.?)\s+\p{L}/u;
+// Space-separated lettered appendix heading ("A Details of Common Crawl Filtering"):
+// distinguished from titles starting with the English article "A " by surrounding sections.
+const letterSpaceAppendixRE = /^A\s+\p{Lu}/u;
+const topArabicSectionRE = /^\d+\.?\s+\p{L}/u;
 
 interface Stats {
   size: number;
@@ -680,17 +695,18 @@ interface Stats {
 function headingLike(l: Line, st: Stats): boolean {
   if (l.text.length > 90 || l.text.length < 2) return false;
   if (/[.,;]$/.test(l.text) && !/^\d+(\.\d+)*\.?\s/.test(l.text)) return false;
-  if (!l.text.includes(" ") && l.text.length <= 4) return false;
+  const hasHan = /\p{Script=Han}{2,}/u.test(l.text);
+  if (!hasHan && !l.text.includes(" ") && l.text.length <= 4) return false;
   // Displayed equations are not headings.
   if (/[=∑∏∫√≤≥≈±×∈→←^_{}]/.test(l.text)) return false;
   const tokens = l.text.split(" ");
   const words = tokens.length;
   if (words > 14) return false;
-  const real = tokens.filter((t) => /\p{L}{3,}/u.test(t) && !/\d/.test(t)).length;
+  const real = tokens.filter((t) => (/\p{L}{3,}/u.test(t) || /\p{Script=Han}{2,}/u.test(t)) && !/\d/.test(t)).length;
   if (real === 0 || real < 0.5 * (words - (numbered.test(l.text) ? 1 : 0))) return false;
   if (l.size >= st.size * 1.12) return words <= 12;
   if (numbered.test(l.text)) return l.font !== st.font || words <= 8;
-  return l.font !== st.font && l.size >= st.size * 0.95 && /^\p{Lu}/u.test(l.text) && words <= 10;
+  return l.font !== st.font && l.size >= st.size * 0.95 && /^[\p{Lu}\p{Script=Han}]/u.test(l.text) && words <= 10;
 }
 
 /** blocksOf groups a page's lines into blocks. A line goes on no block
@@ -1399,15 +1415,108 @@ export function analyze(pages: PageText[]): Layout {
       else b.kind = "skip";
     }
   }
-  // The bibliography, up to the next heading (an appendix).
+  // References and appendices:
+  // - "References" / "Bibliography" marks bibliography entries as kind "reference"
+  //   until the next real heading, which begins the appendix (most arXiv papers
+  //   put appendices after references).
+  // - Explicit appendix headings ("Appendix", "Supplementary Material", "附录",
+  //   "A. Proofs", "Appendix A: ...", or "A Details ..." after numbered body
+  //   sections) also begin the appendix when placed before references.
+  // - References themselves stay kind "reference" and are never marked appendix,
+  //   even if another References section appears inside the appendix.
+  const headingStyle = (b: RawBlock) => {
+    let total = 0;
+    let bold = 0;
+    let italic = 0;
+    for (const l of b.lines)
+      for (const r of l.runs) {
+        const n = r.str.trim().length;
+        total += n;
+        if (r.bold || r.heavy.some(Boolean)) bold += n;
+        if (r.italic) italic += n;
+      }
+    return { bold: total > 0 && bold >= 0.5 * total, italic: total > 0 && italic >= 0.5 * total };
+  };
+  let inToc = false;
+  const tocHeadings = new Set<string>();
+  let seenBody = false;
+  let seenNumberedSection = false;
+  let topSectionSize = 0;
   let inRefs = false;
-  for (const b of ordered) {
-    if (b.kind === "heading" && referencesRE.test(b.text)) {
-      inRefs = true;
+  let refsSize = 0;
+  let inAppendix = false;
+  const isLetterSpaceAppendix = (idx: number): boolean => {
+    if (!seenNumberedSection) return false;
+    const cur = ordered[idx]!;
+    let laterTopArabic = false;
+    for (let j = idx + 1; j < ordered.length; j++) {
+      const n = ordered[j]!;
+      if (n.kind !== "heading") continue;
+      if (referencesRE.test(n.text)) break;
+      if (/^(?:B\.?\s+\p{Lu}|A\.\d+\.?\s+\p{L})/u.test(n.text)) return true;
+      if (topArabicSectionRE.test(n.text) && n.size >= topSectionSize * 0.92) laterTopArabic = true;
+    }
+    return !laterTopArabic && cur.size >= topSectionSize * 0.92;
+  };
+  for (let i = 0; i < ordered.length; i++) {
+    const b = ordered[i]!;
+    if (b.kind === "skip") continue;
+    if (inToc) {
+      if (b.kind === "heading") {
+        if (tocHeadings.has(b.text)) {
+          inToc = false;
+        } else {
+          tocHeadings.add(b.text);
+          continue;
+        }
+      } else if (b.kind === "text" && !/\.\s*\.\s*\.\s*\d+$/.test(b.text) && !/^(?:\d+(?:\.\d+)*|[A-Z])\s+.+\s+\d+$/.test(b.text)) {
+        inToc = false;
+      } else {
+        continue;
+      }
+    }
+    if (!inAppendix && !inRefs && b.kind === "heading" && tocRE.test(b.text)) {
+      inToc = true;
+      tocHeadings.clear();
       continue;
     }
-    if (inRefs && b.kind === "heading" && !/^\[\d+\]/.test(b.text)) inRefs = false;
-    if (inRefs && b.kind !== "skip" && b.kind !== "cell") b.kind = "reference";
+    if (b.kind === "heading" && referencesRE.test(b.text)) {
+      inRefs = true;
+      refsSize = b.size;
+      continue;
+    }
+    if (inRefs) {
+      const style = b.kind === "heading" ? headingStyle(b) : null;
+      const endsRefs =
+        b.kind === "heading" &&
+        !/^\[\d+\]/.test(b.text) &&
+        !/-\s*$/.test(b.text) &&
+        (appendixHeadingRE.test(b.text) ||
+          letterDotAppendixRE.test(b.text) ||
+          b.size >= Math.max(refsSize * 0.92, st.size * 1.08) ||
+          (!!style?.bold && !style.italic));
+      if (endsRefs) {
+        inRefs = false;
+        inAppendix = true;
+      } else {
+        if (b.kind !== "cell") b.kind = "reference";
+        continue;
+      }
+    }
+    if (!inAppendix && seenBody && b.kind === "heading") {
+      if (appendixHeadingRE.test(b.text) || letterDotAppendixRE.test(b.text) || (letterSpaceAppendixRE.test(b.text) && isLetterSpaceAppendix(i))) {
+        inAppendix = true;
+      }
+    }
+    if (inAppendix) {
+      b.appendix = true;
+    } else {
+      if (b.kind === "text") seenBody = true;
+      if (b.kind === "heading" && topArabicSectionRE.test(b.text)) {
+        seenNumberedSection = true;
+        topSectionSize = Math.max(topSectionSize, b.size);
+      }
+    }
   }
 
   // Line-list blocks keep their explicit line breaks in block text.
@@ -1448,6 +1557,7 @@ export function analyze(pages: PageText[]): Layout {
       ...(b.align ? { align: b.align } : {}),
       text: b.kind === "heading" ? unmarked(b.text) : markup(b.styled, b.text, faces),
       ...(underlines.length ? { underlines } : {}),
+      ...(b.appendix ? { appendix: true as const } : {}),
     });
   }
   for (const [a, b] of next) blocks[ids.get(a)!]!.next = ids.get(b)!;
@@ -1525,6 +1635,7 @@ const starter =
 function goesOn(ordered: RawBlock[], i: number, j: number, labels: boolean, st: Stats, pages: PageText[]): boolean {
   const a = ordered[i]!;
   const b = ordered[j]!;
+  if (!!a.appendix !== !!b.appendix) return false;
   const s = a.size;
   // Body text only, in the same fonts (emphasis aside): not table cells,
   // figure text, line lists, an algorithm or a theorem set in italics.

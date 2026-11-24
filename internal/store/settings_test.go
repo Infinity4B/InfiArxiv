@@ -175,3 +175,31 @@ func TestAppearanceRejectsUnknownValues(t *testing.T) {
 		t.Fatalf("reopened with %+v", got)
 	}
 }
+
+func TestAppendixDefaultFalseAndPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	// Old settings file without "appendix" defaults to false.
+	old := `{"providers":[],"translation":{"targetLanguage":"zh-Hans","references":false},"ask":{},"sync":{}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Get().Translation.Appendix {
+		t.Fatal("appendix should default to false for older settings files")
+	}
+	tr := s.Get().Translation
+	tr.Appendix = true
+	if err := s.SaveTranslation(tr); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.Get().Translation.Appendix {
+		t.Fatal("appendix=true did not persist")
+	}
+}

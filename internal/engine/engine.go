@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 14
+const LayoutVersion = 15
 
 // Rect is a box in PDF points from the page's top left corner.
 type Rect struct {
@@ -69,6 +69,8 @@ type Block struct {
 	// in this block, in top-left page points, so the reader and PDF export
 	// can erase them alongside the block's glyphs.
 	Underlines []Rect `json:"underlines,omitempty"`
+	// Appendix reports whether the block belongs to an appendix.
+	Appendix bool `json:"appendix,omitempty"`
 }
 
 // Page is the size of a page in points.
@@ -173,6 +175,8 @@ type Settings struct {
 	Concurrency int
 	// References also translates the bibliography.
 	References bool
+	// Appendix also translates the appendix.
+	Appendix bool
 	// Extra goes into the body of OpenAI-format requests, such as the
 	// switch that turns a model's reasoning off.
 	Extra        map[string]any
@@ -246,8 +250,11 @@ type batch struct {
 func chars(b Block) int { return len([]rune(Plain(b.Text))) }
 
 // Translatable reports whether a block goes to the model.
-func Translatable(b Block, references bool) bool {
+func Translatable(b Block, references, appendix bool) bool {
 	if b.Kind == "reference" && !references {
+		return false
+	}
+	if b.Appendix && !appendix {
 		return false
 	}
 	letters := 0
@@ -388,7 +395,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 	var todo, all []int
 	prog := Progress{Usage: res.Usage}
 	for _, b := range l.Blocks {
-		if Translatable(b, s.References) {
+		if Translatable(b, s.References, s.Appendix) {
 			all = append(all, b.ID)
 		}
 	}

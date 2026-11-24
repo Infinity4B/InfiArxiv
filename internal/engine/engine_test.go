@@ -232,6 +232,97 @@ func TestRunSkipsReferencesAndResumes(t *testing.T) {
 	}
 }
 
+func TestTranslatableAppendix(t *testing.T) {
+	body := Block{ID: 0, Kind: "text", Text: "Main body text."}
+	ref := Block{ID: 1, Kind: "reference", Text: "[1] Vaswani et al."}
+	appText := Block{ID: 2, Kind: "text", Text: "Proof of Lemma 1.", Appendix: true}
+	appHeading := Block{ID: 3, Kind: "heading", Text: "Appendix A", Appendix: true}
+	appCell := Block{ID: 4, Kind: "cell", Text: "Baseline", Appendix: true}
+	appNum := Block{ID: 5, Kind: "text", Text: "12345", Appendix: true}
+
+	if !Translatable(body, false, false) {
+		t.Error("body block should be translatable")
+	}
+	if Translatable(ref, false, true) || !Translatable(ref, true, false) {
+		t.Error("reference should follow references flag, not appendix flag")
+	}
+	for _, b := range []Block{appText, appHeading, appCell} {
+		if Translatable(b, false, false) || Translatable(b, true, false) {
+			t.Errorf("appendix %s should be skipped when appendix=false", b.Kind)
+		}
+		if !Translatable(b, false, true) {
+			t.Errorf("appendix %s should be translatable when appendix=true", b.Kind)
+		}
+	}
+	if Translatable(appNum, true, true) {
+		t.Error("numeric-only appendix block should not be translatable")
+	}
+}
+
+func TestRunSkipsAppendixAndResumesLater(t *testing.T) {
+	var requests atomic.Int32
+	var bodies []string
+	var mu sync.Mutex
+	srv := mockModel(t, nil, &requests, &bodies, &mu)
+	defer srv.Close()
+
+	l := testLayout(6)
+	l.Blocks[3].Kind = "reference"
+	l.Blocks[4].Kind = "heading"
+	l.Blocks[4].Appendix = true
+	l.Blocks[5].Kind = "text"
+	l.Blocks[5].Appendix = true
+
+	res := &Result{Items: map[int]string{}}
+	tr := &Translator{
+		Endpoint: llm.Endpoint{Format: llm.FormatOpenAI, BaseURL: srv.URL},
+		Settings: Settings{Model: "m", TargetLanguage: "zh-Hans", References: false, Appendix: false},
+	}
+	if err := tr.Run(context.Background(), l, res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 3 {
+		t.Fatalf("first run items = %v, want 3 body blocks", res.Items)
+	}
+	for _, id := range []int{3, 4, 5} {
+		if _, ok := res.Items[id]; ok {
+			t.Fatalf("translated skipped block %d", id)
+		}
+	}
+
+	// Turn on Appendix later: only the missing appendix blocks (4, 5) are sent,
+	// existing body translations are kept untouched.
+	res.Items[0] = "保留的已有译文"
+	bodies = nil
+	tr.Settings.Appendix = true
+	if err := tr.Run(context.Background(), l, res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 5 || res.Items[0] != "保留的已有译文" {
+		t.Fatalf("second run items = %v", res.Items)
+	}
+	if _, ok := res.Items[3]; ok {
+		t.Fatal("translated reference when references=false")
+	}
+	if _, ok := res.Items[4]; !ok {
+		t.Fatal("missing appendix heading after enabling appendix")
+	}
+	if _, ok := res.Items[5]; !ok {
+		t.Fatal("missing appendix text after enabling appendix")
+	}
+	sent := strings.Join(bodies, "\n")
+	for _, id := range []string{`id="0"`, `id="1"`, `id="2"`, `id="3"`} {
+		if strings.Contains(sent, id) {
+			t.Errorf("second run re-sent already-translated or skipped block %s", id)
+		}
+	}
+	for _, id := range []string{`id="4"`, `id="5"`} {
+		if !strings.Contains(sent, id) {
+			t.Errorf("second run did not send appendix block %s", id)
+		}
+	}
+}
+
 func TestThinkingExtraReachesBody(t *testing.T) {
 	var got map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
