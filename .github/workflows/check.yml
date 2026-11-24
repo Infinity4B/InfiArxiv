@@ -24,7 +24,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Title is `type(scope): 中文描述`
+      - name: "PR title is type(scope): 中文描述"
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
