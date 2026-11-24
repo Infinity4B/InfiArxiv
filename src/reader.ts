@@ -26,6 +26,7 @@ import { night, setKeepImages, toggleNight } from "./night";
 import { keepImages } from "./nightimages";
 import { SplitPairing } from "./pairing";
 import { SplitDivider } from "./splitdivider";
+import { SplitScrollSync } from "./splitsync";
 import { SelectPress, inSight, popoverPlace, pressedView } from "./selpopover";
 import { LinkPreviewer } from "./linkpreviewer";
 
@@ -117,7 +118,7 @@ export class Reader {
   /** The find bar under the toolbar (⌘F), and the side it searches in
    * split view: the one the user was in as it opened, or picked. */
   private find = new FindBar({
-    moved: (view) => (this.driver = view),
+    moved: (view) => this.scrollSync.setDriver(view),
     pick: (side) => {
       this.findSide = side;
       this.find.setScope(this.findScope());
@@ -131,9 +132,9 @@ export class Reader {
   /** The open paper's view is where the paper was left (see place): what
    * it shows from then on is the user's, and is remembered. */
   private placed = false;
-  /** In split view, the view the user scrolls; the other follows it. */
-  private driver: PdfView | null = null;
-  private syncFrame = 0;
+  /** Coordinates split-view scrolling: same-frame wheel sync and synchronous
+   * fallback for scrollbar/keyboard/jump/find (#164). */
+  private scrollSync = new SplitScrollSync(this.left, this.right);
   /** A translation is being started: its paragraphs found, page by page,
    * then the task queued; the toolbar shows how far, in place of the
    * button. Null when none is. */
@@ -240,9 +241,10 @@ export class Reader {
       view.onLayerRendered = (page, div) => overlay.syncCovered(page, div);
       overlay.onStripChange = (pages, immediate) => view.syncStripped(pages, immediate);
       view.onStretch = (ms) => overlay.hold(ms);
-      view.onUserInput = () => (this.driver = view);
+      view.onUserInput = () => this.scrollSync.setDriver(view);
+      view.onWheelScroll = (dx, dy) => this.scrollSync.handleWheel(view, dx, dy);
       view.onJump = (from) => {
-        this.driver = view;
+        this.scrollSync.setDriver(view);
         this.history.push(from);
       };
       view.onHistory = (dir) => {
@@ -251,12 +253,9 @@ export class Reader {
       };
       // A pinch zooms the view under the pointer; the other follows, even
       // when the zoom leaves the scroll position as it was.
-      view.onUserZoom = () => {
-        this.driver = view;
-        this.follow(view);
-      };
+      view.onUserZoom = () => this.scrollSync.followZoom(view);
       view.el.addEventListener("scroll", () => {
-        this.follow(view);
+        this.scrollSync.follow(view);
         // The place within the page is remembered too.
         if (view === this.left) {
           this.scheduleSave();
@@ -424,24 +423,10 @@ export class Reader {
     return view === this.left ? this.right : this.left;
   }
 
-  /** follow moves the other view of the split to where the user takes
-   * this one. Only the view the user drives moves the other, once per
-   * frame: writing the scroll position of the view being scrolled would
-   * fight its momentum scrolling. The other takes its scale too, stretched
-   * as the user zooms (see PdfView.setViewState), and its horizontal place
-   * when zoomed in. */
-  private follow(view: PdfView) {
-    if (this.mode !== "split" || this.driver !== view || this.syncFrame) return;
-    this.syncFrame = requestAnimationFrame(() => {
-      this.syncFrame = 0;
-      void this.other(view).setViewState(view.viewState);
-    });
-  }
-
   /** syncView makes one view show what the other shows: scale, page, and
    * the place in the page across and down. */
   private async syncView(from: PdfView) {
-    await from.ready;
+    if (!from.isReady) await from.ready;
     await this.other(from).setViewState(from.viewState);
   }
 
@@ -562,7 +547,7 @@ export class Reader {
     const page = doc.pages[b.page - 1];
     if (this.left.document) this.history.push(this.left.viewState);
     // The left view leads; in split view the right one follows it.
-    this.driver = this.left;
+    this.scrollSync.setDriver(this.left);
     void this.left.setViewState(
       { ...this.left.viewState, page: b.page, top: jumpTop(b.y, page?.h ?? 0), x: page?.w ? (b.x + b.w / 2) / page.w : 0.5 },
       false,
@@ -580,7 +565,7 @@ export class Reader {
     const text = sel && sel.text.length <= 120 && !sel.text.includes("\n") ? sel.text : undefined;
     if (this.mode === "split") {
       if (text !== undefined) this.findSide = sel!.translated ? "translation" : "original";
-      else if (this.driver) this.findSide = this.driver === this.right ? "translation" : "original";
+      else if (this.scrollSync.driver) this.findSide = this.scrollSync.driver === this.right ? "translation" : "original";
     }
     this.find.open(this.findScope(), text);
   }
@@ -636,7 +621,7 @@ export class Reader {
     const rightWaits = showRight && (!this.left.document || this.right.document !== this.left.document);
     const rightSeq = rightWaits ? this.statusRight.loading("正在准备并排视图…") : 0;
     this.assistant.currentView = this.mode === "translated" ? "translated" : "original";
-    this.driver = null;
+    this.scrollSync.setDriver(null);
 
     await this.ensureDoc(tr);
     if (!current()) return;
@@ -674,6 +659,7 @@ export class Reader {
   private mountViews(showRight: boolean) {
     this.mount(showRight ? [this.left, this.right] : [this.left]);
     this.stage.classList.toggle("split", showRight);
+    this.scrollSync.setActive(showRight);
   }
 
   /** mount puts the views to show in the stage, in order, and takes out
@@ -716,7 +702,7 @@ export class Reader {
   private splitMoved() {
     clearTimeout(this.splitTimer);
     this.splitTimer = setTimeout(() => {
-      if (this.mode === "split" && !this.away && this.right.document) void this.syncView(this.driver ?? this.left);
+      if (this.mode === "split" && !this.away && this.right.document) void this.syncView(this.scrollSync.driver ?? this.left);
     }, SPLIT_SETTLE_MS);
   }
 
@@ -1493,12 +1479,12 @@ export class Reader {
    * (-1, see pageTurn) in the view the user is in; in split view the other
    * follows. It is not a jump: the history keeps nothing. */
   private turnPage(dir: 1 | -1): boolean {
-    const view = this.mode === "split" && this.driver === this.right && this.right.document ? this.right : this.left;
+    const view = this.mode === "split" && this.scrollSync.driver === this.right && this.right.document ? this.right : this.left;
     if (!view.document) return false;
     const { page, top } = view.viewState;
     const to = pageTurn(page, top, view.pages, dir);
     if (to === undefined) return false;
-    this.driver = view;
+    this.scrollSync.setDriver(view);
     view.page = to;
     return true;
   }
@@ -1511,7 +1497,7 @@ export class Reader {
     if (!Number.isInteger(n) || n < 1 || n > total) return false;
     const cur = this.left.viewState;
     if (cur.page === n && cur.top < 0.01) return true;
-    this.driver = this.left;
+    this.scrollSync.setDriver(this.left);
     this.left.goToPage(n);
     if (this.mode === "split" && this.right.document) void this.syncView(this.left);
     this.syncOutline();
@@ -1543,7 +1529,7 @@ export class Reader {
 
   private stepHistory(dir: "back" | "forward"): boolean {
     if (!this.paper || !this.left.document) return false;
-    const src = this.mode === "split" && this.driver === this.right && this.right.document ? this.right : this.left;
+    const src = this.mode === "split" && this.scrollSync.driver === this.right && this.right.document ? this.right : this.left;
     const to = dir === "back" ? this.history.back(src.viewState) : this.history.forward(src.viewState);
     if (!to) return false;
     this.goToState(to);
@@ -1551,16 +1537,14 @@ export class Reader {
   }
 
   private goToState(to: ViewState) {
-    cancelAnimationFrame(this.syncFrame);
-    this.syncFrame = 0;
-    this.driver = null;
+    this.scrollSync.reset();
     void this.left.setViewState(to, false).then(() => this.syncOutline());
     if (this.mode === "split" && this.right.document) void this.right.setViewState(to, false);
   }
 
   private async goToOutlineDest(dest: string | unknown[]) {
     if (!this.paper || !this.left.document) return;
-    this.driver = this.left;
+    this.scrollSync.setDriver(this.left);
     await this.left.goToDest(dest);
     if (this.mode === "split" && this.right.document) void this.syncView(this.left);
     this.syncOutline();
@@ -1723,6 +1707,7 @@ export class Reader {
     cancelAnimationFrame(this.outlineFrame);
     this.outlineFrame = 0;
     this.history.clear();
+    this.scrollSync.reset();
     this.updatePageLabel(0, 0);
     this.find.close();
     this.placed = false;

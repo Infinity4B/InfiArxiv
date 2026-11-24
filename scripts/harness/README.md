@@ -184,6 +184,38 @@ kill "$MOCK_PID"
 
 ---
 
+## 6. 滚动性能基准：`npm run harness:scroll`
+
+在屏幕外真实 `WKWebView`（`webkit-runner.swift`）里按 `src/reader.ts` 的接线方式挂载 `PdfView` 和 `Overlay`（并排模式挂左右两个 `PdfView` + `Overlay`，单栏模式挂单个），逐帧滚动指定帧数，输出帧耗时分位数（`p50`/`p90`/`p95`/`p99`/`max`）、长帧数（`>33ms`、`>50ms`），以及包装 `PdfView.prototype`、`Overlay.prototype` 和 `CanvasRenderingContext2D.getImageData` 统计出的各方法累计耗时。
+
+```sh
+# 并排模式，每帧滚 40px，共 300 帧（默认 --input wheel）
+npm run harness:scroll -- scratch/2306.14048 --mode split --step 40 --frames 300
+
+# 常用选项
+npm run harness:scroll -- <paperDir|id> \
+  [--mode split|original|translated] \
+  [--input wheel|scroll] \
+  [--step 40] \
+  [--frames 300] \
+  [--font songti|heiti] \
+  [--theme light|dark|system] \
+  [--lang zh-Hans] \
+  [--scale 1.2] \
+  [--width 1400] [--height 900] \
+  [--out scratch/scroll-out] \
+  [--top 20] \
+  [--port 15174] \
+  [--timeout 60]
+```
+
+说明：
+- `--input wheel`（默认）：每帧向驱动侧派发 `WheelEvent`（`deltaMode: 0`）；若事件未被 `preventDefault`，则回退为 `scrollTop += step` 模拟原生滚动。
+- `--input scroll`：每帧直接写 `scrollTop += step`，用于测试滚动条拖动、键盘等不经过 `wheel` 的兜底同步路径。
+- 完整方法耗时数组写入 `<out>/scroll-<mode>-<input>.json`，标准输出打印前 `--top` 项（默认 20）。
+
+---
+
 ## 已知的坑
 
 1. **屏幕外 `WKWebView` 的遮挡检测**：窗口移到屏幕外后，WebKit 默认暂停 `requestAnimationFrame`，pdf.js 不会绘制画布。必须在 **`WKWebView` 实例上**（不是 `NSWindow`）调用私有方法 `_setWindowOcclusionDetectionEnabled:` 传 `NO`，且必须用 Objective-C runtime 的 `method(for:)` + `@convention(c)` 调用（用 KVC `setValue(_:forKey:)` 会直接崩溃）。
