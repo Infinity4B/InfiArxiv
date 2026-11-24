@@ -830,7 +830,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .tr-layer { position: absolute; inset: 0; z-index: 50; pointer-events: none; --tr-paper: #fff; --tr-ink: #161616; }
 .reader-stage.night .tr-layer { --tr-paper: #000; --tr-ink: #f2f2f2; }
 .tr-block {
-  position: absolute; box-sizing: border-box; overflow: hidden; pointer-events: auto;
+  position: absolute; box-sizing: border-box; overflow-x: clip; overflow-y: visible; pointer-events: auto;
   min-height: var(--tr-min-h, 0);
   background: var(--tr-bg, var(--tr-paper)); color: var(--tr-fg, var(--tr-ink)); padding: 0 0.5px;
   font-family: var(--tr-font);
@@ -886,14 +886,22 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .tr-block.cell { text-align: left; }
 .tr-block.cell.center { text-align: center; }
 .tr-block.cell.right { text-align: right; }
-/* Each translation lays out and paints apart from the rest: setting one
-   to a size while fitting it (fitPending in overlay.ts) lays out that one
-   alone. Paint containment clips as overflow: hidden does. */
-.tr-block { contain: layout paint; }
+/* Each translation lays out apart from the rest: setting one to a size while
+   fitting it (fitPending in overlay.ts) lays out that one alone. Vertical
+   overflow stays visible on fitted blocks (with overflow-x: clip above) so
+   subscripts on the last line and superscripts on the first are not clipped;
+   only genuinely overflowing blocks (.overflow) clip vertically (#152). */
+.tr-block { contain: layout; }
+/* While fitting (fitGroup in overlay.ts), let the block take its natural
+   line-box height so measure() reads the lines' height against maxHeight
+   rather than scrollHeight, which counts KaTeX's .vlist subscript boxes
+   protruding below the last line (#152). */
+.tr-block.fitting { max-height: none !important; min-height: 0 !important; }
 /* One too tall for its box even at the smallest size is cut off at the box,
    not left to cover the text below it; it fades out at the bottom, with a
    "…", and the magnifier shows all of it. The fade is in the colour the
    block is set on (--tr-bg), as the magnifier is. */
+.tr-block.overflow { overflow: hidden; contain: layout paint; }
 .tr-block.overflow::after {
   content: "…"; position: absolute; left: 0; right: 0; bottom: 0; box-sizing: border-box;
   height: min(100%, calc(var(--total-scale-factor, 1) * 18px)); padding: 0 calc(var(--total-scale-factor, 1) * 24px) 0 0;
@@ -990,6 +998,12 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .tr-pop:focus-visible { outline: none; }
 .tr-pop .tr-link:not(.boxed) { color: light-dark(#1d4f91, #9cc4ff); }
 :is(.tr-block, .tr-pop) .katex { font-size: 1em; }
+/* KaTeX defaults to line-height: 1.2, whose KaTeX_Main metrics expand tight
+   Chinese lines (1.15em) by ~2.5px even for simple inline formulas like
+   H$_2$O. line-height: 1 keeps ordinary formulas within the line while
+   KaTeX's struts still make room for tall ones (\frac, matrices) without
+   shifting any internal glyph positions (#152). */
+.tr-block .katex { line-height: 1; }
 /* A formula with the punctuation next to it, which may not start or end a
    line (see renderInline). The formula still breaks where KaTeX lets it,
    between its boxes after the first. */

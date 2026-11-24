@@ -11,7 +11,8 @@ vi.mock("katex", () => ({
         : `<k>${src}</k>`,
   },
 }));
-const { renderInline } = await import("./overlay");
+const { measure, renderInline } = await import("./overlay");
+const { fitLeading } = await import("./fit");
 const { luminance } = await import("./backdrop");
 const { markLinks, matchLinks } = await import("./links");
 type PageLink = import("./links").PageLink;
@@ -181,5 +182,93 @@ describe("renderInline: code and colours", () => {
     // At night, as the page's canvas: the green stays green, a darker one,
     // as the paper turns black.
     expect(renderInline("<c=#c00000>红</c>")).toContain("--c: rgb(192 0 0); --c-night: rgb(");
+  });
+});
+
+describe("measure (#152)", () => {
+  type FakeEl = { clientHeight: number; scrollHeight: number; clientWidth: number; scrollWidth: number; height: string; fontSize: string };
+  const withStyle = <T>(fn: () => T): T => {
+    const prev = globalThis.getComputedStyle;
+    globalThis.getComputedStyle = ((el: unknown) => {
+      const f = el as FakeEl;
+      return { height: f.height, fontSize: f.fontSize } as CSSStyleDeclaration;
+    }) as typeof getComputedStyle;
+    try {
+      return fn();
+    } finally {
+      globalThis.getComputedStyle = prev;
+    }
+  };
+  const fakeEl = (o: FakeEl) => o as unknown as HTMLElement;
+
+  it("uses natural line-box height against maxHeight, ignoring KaTeX subscript scrollHeight overhang", () => {
+    withStyle(() => {
+      // A block whose line boxes are 81.4px inside a 93px room, while a last-line
+      // KaTeX subscript pushes scrollHeight 3px past clientHeight.
+      const el = fakeEl({ clientHeight: 81, scrollHeight: 84, clientWidth: 400, scrollWidth: 400, height: "81.4px", fontSize: "20px" });
+      expect(measure(el, 93)).toEqual({ tall: false, wide: false });
+      // When the natural height genuinely exceeds maxHeight + 1, it is tall.
+      expect(measure(el, 80)).toEqual({ tall: true, wide: false });
+      // Within the 1px tolerance it still fits.
+      expect(measure(el, 80.5)).toEqual({ tall: false, wide: false });
+    });
+  });
+
+  it("keeps full font scale in fitLeading despite constant subscript scrollHeight overhang at every scale", () => {
+    withStyle(() => {
+      const maxH = 93;
+      const fit = fitLeading((scale, tight) => {
+        const fontPx = 20 * scale;
+        const linesH = 3 * fontPx * (tight ? 1.15 : 1.32); // 79.2px at scale=1 normal -> fits in 93px
+        // Simulate KaTeX subscript adding a constant +3px to scrollHeight at every scale.
+        const el = fakeEl({
+          clientHeight: Math.round(linesH),
+          scrollHeight: Math.round(linesH) + 3,
+          clientWidth: 400,
+          scrollWidth: 400,
+          height: `${linesH}px`,
+          fontSize: `${fontPx}px`,
+        });
+        return measure(el, maxH);
+      }, 0.5);
+      expect(fit).toEqual({ scale: 1, tight: false, over: false });
+    });
+  });
+
+  it("still shrinks and marks over when natural line-box height genuinely exceeds maxHeight", () => {
+    withStyle(() => {
+      const maxH = 60;
+      const fit = fitLeading((scale, tight) => {
+        const fontPx = 20 * scale;
+        const linesH = 3 * fontPx * (tight ? 1.15 : 1.32); // 79.2px normal, 69px tight at 1.0; fits around 0.87
+        const el = fakeEl({
+          clientHeight: Math.round(linesH),
+          scrollHeight: Math.round(linesH) + 3,
+          clientWidth: 400,
+          scrollWidth: 400,
+          height: `${linesH}px`,
+          fontSize: `${fontPx}px`,
+        });
+        return measure(el, maxH);
+      }, 0.5);
+      expect(fit.tight).toBe(true);
+      expect(fit.over).toBe(false);
+      expect(fit.scale).toBeGreaterThan(0.85);
+      expect(fit.scale).toBeLessThan(0.9);
+    });
+  });
+
+  it("checks sideways overflow with sideSlack and falls back to scrollHeight when maxHeight is omitted or non-finite", () => {
+    withStyle(() => {
+      // KaTeX's 2px trailing .vlist-s cell stays within sideSlack.
+      const katexSide = fakeEl({ clientHeight: 25, scrollHeight: 28, clientWidth: 200, scrollWidth: 202, height: "25px", fontSize: "20px" });
+      expect(measure(katexSide, 28)).toEqual({ tall: false, wide: false });
+      // A wide unbreakable formula past sideSlack (max(3, 0.25*20) = 5) is flagged.
+      const wide = fakeEl({ clientHeight: 25, scrollHeight: 25, clientWidth: 200, scrollWidth: 210, height: "25px", fontSize: "20px" });
+      expect(measure(wide, 28)).toEqual({ tall: false, wide: true });
+      // Omitted / NaN maxHeight falls back to scrollHeight > clientHeight + 1.
+      expect(measure(katexSide)).toEqual({ tall: true, wide: false });
+      expect(measure(katexSide, Number.NaN)).toEqual({ tall: true, wide: false });
+    });
   });
 });
