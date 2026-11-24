@@ -627,3 +627,29 @@ func TestSystemPromptKeepsCode(t *testing.T) {
 		t.Fatalf("system prompt says nothing of code or colours:\n%s", p)
 	}
 }
+
+func TestSaveLayoutKeepsUnderlines(t *testing.T) {
+	dir := t.TempDir()
+	want := []Rect{{X: 108, Y: 528.27, W: 113.76, H: 0.4}}
+	l := &Layout{
+		Version: LayoutVersion,
+		Pages:   []Page{{W: 612, H: 792}},
+		Blocks: []Block{
+			{ID: 0, Page: 1, Kind: "text", Text: "<u>Sparsity</u>: ok", Underlines: want},
+			{ID: 1, Page: 1, Kind: "text", Text: "Plain paragraph."},
+		},
+	}
+	if err := SaveLayout(dir, l); err != nil {
+		t.Fatalf("SaveLayout: %v", err)
+	}
+	got := LoadLayout(dir)
+	if got == nil || len(got.Blocks) != 2 {
+		t.Fatalf("LoadLayout = %#v", got)
+	}
+	if len(got.Blocks[0].Underlines) != 1 || got.Blocks[0].Underlines[0] != want[0] {
+		t.Fatalf("Underlines = %#v, want %#v", got.Blocks[0].Underlines, want)
+	}
+	if got.Blocks[1].Underlines != nil {
+		t.Fatalf("unexpected Underlines on plain block: %#v", got.Blocks[1].Underlines)
+	}
+}

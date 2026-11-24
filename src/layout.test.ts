@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyze, type Block, boldFont, italicFont, LAYOUT_VERSION, linesOf, mathFont, writeTags, type PageText, type Rule, type TextItem } from "./layout";
+import { analyze, type Block, boldFont, italicFont, LAYOUT_VERSION, linesOf, matchesUnderline, mathFont, writeTags, type PageText, type Rule, type TextItem } from "./layout";
 
 const fonts: PageText["fonts"] = {
   rm: { name: "ABCDEF+NimbusRomNo9L-Regu" },
@@ -409,6 +409,44 @@ describe("underlines", () => {
     const U = 4;
     expect(writeTags([..."abcd"], [U | 2, U | 2, U, 0])).toBe("<u><i>ab</i>c</u>d");
     expect(writeTags([..."abcd"], [2, 2 | U, 2 | U, 1])).toBe("<i>a<u>bc</u></i><b>d</b>");
+  });
+
+  it("records only accepted underline rules on the owning block", () => {
+    const lead = "Sparsity for small cache size";
+    const u1 = under(700, at(0), at(lead.length));
+    const u2 = under(676, at(28), at(41));
+    const footnoteRule: Rule = { x0: 72, x1: 220, y0: 792 - 400 + 11, y1: 792 - 400 + 11.4 };
+    const separator = under(500, 72, 540);
+    const thickBar = under(688, at(0), at(10), 2, 1.5);
+    const p = ruled(
+      [u1, u2, footnoteRule, separator, thickBar],
+      [["it", lead], ["rm", ": We observe that even when trained densely, the attention"]],
+      [["rm", "matrices of LLMs are over 95% sparse at inference time, as is"]],
+      [["rm", "shown in our figures and in heavy hitters of this paper here."]],
+      [500, [["rm", "A short line here."]]],
+      [400, [["rm", "the last line of the page's text, before the footnotes go on."]]],
+    );
+    const blocks = analyze([p]).blocks;
+    const first = blocks.find((b) => b.text.includes("Sparsity"))!;
+    expect(first.underlines).toEqual([
+      { x: u1.x0, y: u1.y0, w: u1.x1 - u1.x0, h: 0.4 },
+      { x: u2.x0, y: u2.y0, w: u2.x1 - u2.x0, h: 0.4 },
+    ]);
+    for (const other of blocks.filter((b) => b !== first)) {
+      expect(other.underlines).toBeUndefined();
+    }
+  });
+
+  it("matchesUnderline matches thin horizontal rules within tolerance and rejects others", () => {
+    const rec = [{ x: 108, y: 528.27, w: 113.76, h: 0.4 }];
+    expect(matchesUnderline({ x0: 108, x1: 221.762, y0: 528.267, y1: 528.665 }, rec)).toBe(true);
+    // Slightly shifted or different length (e.g. a table rule or frame)
+    expect(matchesUnderline({ x0: 108, x1: 250, y0: 528.27, y1: 528.67 }, rec)).toBe(false);
+    expect(matchesUnderline({ x0: 108, x1: 221.76, y0: 530.27, y1: 530.67 }, rec)).toBe(false);
+    // Thick filled box
+    expect(matchesUnderline({ x0: 108, x1: 221.76, y0: 520, y1: 535 }, rec)).toBe(false);
+    // Zero-thickness hairline stroke recorded with h=0
+    expect(matchesUnderline({ x0: 100, x1: 160, y0: 200, y1: 200 }, [{ x: 100, y: 200, w: 60, h: 0 }])).toBe(true);
   });
 });
 

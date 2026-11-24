@@ -25,6 +25,7 @@ import {
   type PDFObject,
   type PDFPage,
 } from "pdf-lib";
+import { matchesUnderline, type Rule } from "./layout";
 import type { Rect } from "./links";
 
 // ------------------------------------------------------------- the lexer
@@ -227,6 +228,20 @@ function times(m: M, n: M): M {
 }
 const apply = (m: readonly number[], x: number, y: number): [number, number] => [m[0]! * x + m[2]! * y + m[4]!, m[1]! * x + m[3]! * y + m[5]!];
 const shift = (tx: number, ty: number, m: M): M => times([1, 0, 0, 1, tx, ty], m);
+function boxOf(m: readonly number[], x0: number, y0: number, x1: number, y1: number): Rule {
+  const [ax, ay] = apply(m, x0, y0);
+  const [bx, by] = apply(m, x1, y0);
+  const [cx, cy] = apply(m, x0, y1);
+  const [dx, dy] = apply(m, x1, y1);
+  return {
+    x0: Math.min(ax, bx, cx, dx),
+    x1: Math.max(ax, bx, cx, dx),
+    y0: Math.min(ay, by, cy, dy),
+    y1: Math.max(ay, by, cy, dy),
+  };
+}
+const intersectClip = (c: Rule | null, b: Rule): Rule =>
+  c ? { x0: Math.max(c.x0, b.x0), x1: Math.min(c.x1, b.x1), y0: Math.max(c.y0, b.y0), y1: Math.min(c.y1, b.y1) } : b;
 
 // --------------------------------------------------------------- the fonts
 
@@ -250,7 +265,7 @@ const NAMES = {
   FirstChar: PDFName.of("FirstChar"), FontMatrix: PDFName.of("FontMatrix"), FontDescriptor: PDFName.of("FontDescriptor"),
   MissingWidth: PDFName.of("MissingWidth"), Encoding: PDFName.of("Encoding"), DescendantFonts: PDFName.of("DescendantFonts"),
   W: PDFName.of("W"), DW: PDFName.of("DW"), WMode: PDFName.of("WMode"), Font: PDFName.of("Font"), XObject: PDFName.of("XObject"),
-  ExtGState: PDFName.of("ExtGState"), Form: PDFName.of("Form"), Matrix: PDFName.of("Matrix"), Resources: PDFName.of("Resources"),
+  ExtGState: PDFName.of("ExtGState"), Form: PDFName.of("Form"), Matrix: PDFName.of("Matrix"), BBox: PDFName.of("BBox"), LW: PDFName.of("LW"), Resources: PDFName.of("Resources"),
   Contents: PDFName.of("Contents"), Length: PDFName.of("Length"), Filter: PDFName.of("Filter"), DecodeParms: PDFName.of("DecodeParms"),
 };
 
@@ -389,15 +404,19 @@ function compositeFont(d: PDFDict, ctx: PDFContext): Font {
 
 // ---------------------------------------------------------- the interpreter
 
-/** Where a translation goes: what of the page it takes (area), and the
- * block it translates (own), both in top-left page units. */
+/** Where a translation goes: what of the page it takes (area), the block it
+ * translates (own), and any original PDF underline rules attributed to it,
+ * all in top-left page units. */
 export interface Zone {
   area: Rect;
   own: Rect;
+  underlines?: readonly Rect[];
 }
 
 interface State {
   ctm: M;
+  lw: number;
+  clip: Rule | null;
   font: Font | null;
   size: number;
   tc: number;
@@ -532,6 +551,7 @@ function splice(bytes: Uint8Array, edits: Edit[]): Uint8Array {
 
 class Stripper {
   private fonts = new Map<PDFObject, Font | null>();
+  private underlines: Rect[];
   /** For each zone, the glyphs taken off it that were drawn, in its own block. */
   readonly found: number[];
   constructor(
@@ -541,6 +561,7 @@ class Stripper {
     private others: Rect[],
   ) {
     this.found = zones.map(() => 0);
+    this.underlines = zones.flatMap((z) => z.underlines ?? []);
   }
 
   private fontOf(ref: PDFObject | undefined): Font | null {
@@ -588,6 +609,88 @@ class Stripper {
       tm = tlm;
     };
 
+    interface Subpath {
+      ops: Op[];
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      curved: boolean;
+    }
+    let subpaths: Subpath[] = [];
+    let pendingClip = false;
+    const resetPath = () => {
+      subpaths = [];
+      pendingClip = false;
+    };
+    const addPt = (sub: Subpath, x: number, y: number) => {
+      sub.x0 = Math.min(sub.x0, x);
+      sub.y0 = Math.min(sub.y0, y);
+      sub.x1 = Math.max(sub.x1, x);
+      sub.y1 = Math.max(sub.y1, y);
+    };
+    const startSub = (op: Op, x0: number, y0: number, x1 = x0, y1 = y0) => {
+      subpaths.push({ ops: [op], x0: Math.min(x0, x1), y0: Math.min(y0, y1), x1: Math.max(x0, x1), y1: Math.max(y0, y1), curved: false });
+    };
+    const applyClip = () => {
+      if (!pendingClip || !subpaths.length) return;
+      let x0 = Infinity;
+      let y0 = Infinity;
+      let x1 = -Infinity;
+      let y1 = -Infinity;
+      for (const s of subpaths) {
+        x0 = Math.min(x0, s.x0);
+        y0 = Math.min(y0, s.y0);
+        x1 = Math.max(x1, s.x1);
+        y1 = Math.max(y1, s.y1);
+      }
+      st.clip = intersectClip(st.clip, boxOf(times(st.ctm, this.t as M), x0, y0, x1, y1));
+    };
+    const paintPath = (o: Op, strokedOnly: boolean) => {
+      const hadClip = pendingClip;
+      applyClip();
+      if (this.underlines.length && subpaths.length) {
+        const m = times(st.ctm, this.t as M);
+        const sx = Math.hypot(m[0], m[1]);
+        const sy = Math.hypot(m[2], m[3]);
+        const upright = sx > 0 && sy > 0 && Math.abs(m[1]) <= 0.01 * sx && Math.abs(m[2]) <= 0.01 * sy;
+        if (upright) {
+          const thick = strokedOnly ? st.lw * sy : 0;
+          const c = st.clip;
+          const matched = subpaths.map((sub) => {
+            if (sub.curved) return false;
+            const b = boxOf(m, sub.x0, sub.y0, sub.x1, sub.y1);
+            const r: Rule = { x0: b.x0, x1: b.x1, y0: b.y0 - thick / 2, y1: b.y1 + thick / 2 };
+            if (c) {
+              const mid = (r.y0 + r.y1) / 2;
+              if (mid < c.y0 || mid > c.y1) return false;
+              r.x0 = Math.max(r.x0, c.x0);
+              r.x1 = Math.min(r.x1, c.x1);
+            }
+            return matchesUnderline(r, this.underlines);
+          });
+          const hits = matched.filter(Boolean).length;
+          if (hits === subpaths.length) {
+            edits.push({ start: o.start, end: o.end, text: "n" });
+          } else if (hits > 0) {
+            if (hadClip) {
+              const kept = subpaths
+                .filter((_, i) => !matched[i])
+                .flatMap((sub) => sub.ops.map((op) => latin1(bytes, op.start, op.end)))
+                .join(" ");
+              edits.push({ start: o.start, end: o.end, text: `n ${kept} ${o.op}` });
+            } else {
+              for (let i = 0; i < subpaths.length; i++) {
+                if (!matched[i]) continue;
+                for (const op of subpaths[i]!.ops) edits.push({ start: op.start, end: op.end, text: "" });
+              }
+            }
+          }
+        }
+      }
+      resetPath();
+    };
+
     const show = (op: Op, items: Operand[], prefix: string) => {
       const font = st.font;
       const size = st.size;
@@ -632,15 +735,87 @@ class Stripper {
       const a = o.args;
       switch (o.op) {
         case "q":
+          resetPath();
           stack.push({ ...st });
           break;
         case "Q":
+          resetPath();
           if (stack.length) st = stack.pop()!;
           break;
         case "cm":
+          resetPath();
           if (a.length === 6) st.ctm = times(a.map(n) as M, st.ctm);
           break;
+        case "w":
+          st.lw = n(a[0]);
+          break;
+        case "m":
+          startSub(o, n(a[0]), n(a[1]));
+          break;
+        case "l": {
+          const curSub = subpaths[subpaths.length - 1];
+          if (curSub) {
+            curSub.ops.push(o);
+            addPt(curSub, n(a[0]), n(a[1]));
+          }
+          break;
+        }
+        case "c": {
+          const curSub = subpaths[subpaths.length - 1];
+          if (curSub) {
+            curSub.curved = true;
+            curSub.ops.push(o);
+            addPt(curSub, n(a[0]), n(a[1]));
+            addPt(curSub, n(a[2]), n(a[3]));
+            addPt(curSub, n(a[4]), n(a[5]));
+          }
+          break;
+        }
+        case "v":
+        case "y": {
+          const curSub = subpaths[subpaths.length - 1];
+          if (curSub) {
+            curSub.curved = true;
+            curSub.ops.push(o);
+            addPt(curSub, n(a[0]), n(a[1]));
+            addPt(curSub, n(a[2]), n(a[3]));
+          }
+          break;
+        }
+        case "h": {
+          const curSub = subpaths[subpaths.length - 1];
+          if (curSub) curSub.ops.push(o);
+          break;
+        }
+        case "re": {
+          const rx = n(a[0]);
+          const ry = n(a[1]);
+          startSub(o, rx, ry, rx + n(a[2]), ry + n(a[3]));
+          break;
+        }
+        case "W":
+        case "W*":
+          pendingClip = true;
+          break;
+        case "n":
+          applyClip();
+          resetPath();
+          break;
+        case "S":
+        case "s":
+          paintPath(o, true);
+          break;
+        case "f":
+        case "F":
+        case "f*":
+        case "B":
+        case "B*":
+        case "b":
+        case "b*":
+          paintPath(o, false);
+          break;
         case "BT":
+          resetPath();
           tm = ID;
           tlm = ID;
           break;
@@ -658,6 +833,8 @@ class Stripper {
             st.font = this.fontOf(f.get(0));
             st.size = num(f.lookup(1)) ?? st.size;
           }
+          const lw = num(g?.lookup(NAMES.LW));
+          if (lw !== undefined) st.lw = lw;
           break;
         }
         case "Tc":
@@ -710,6 +887,7 @@ class Stripper {
           show(o, [a[2] ?? new Uint8Array()], `${fmt(st.tw)} Tw ${fmt(st.tc)} Tc T*`);
           break;
         case "Do": {
+          resetPath();
           const name = a[0];
           if (!(name instanceof Name) || !xobjects || depth >= MAX_DEPTH) break;
           const ref = xobjects.get(PDFName.of(name.name));
@@ -735,9 +913,16 @@ class Stripper {
       body = decode(x);
       const m = x.dict.lookupMaybe(NAMES.Matrix, PDFArray);
       const matrix = (m?.size() === 6 ? m.asArray().map((v) => num(v) ?? 0) : ID) as M;
+      const ctm = times(matrix, st.ctm);
+      const bb = x.dict.lookupMaybe(NAMES.BBox, PDFArray);
+      let clip = st.clip;
+      if (bb?.size() === 4) {
+        const b = bb.asArray().map((v) => num(v) ?? 0);
+        clip = intersectClip(clip, boxOf(times(ctm, this.t as M), b[0]!, b[1]!, b[2]!, b[3]!));
+      }
       // A form without resources of its own draws with those of what draws it.
       const own = x.dict.lookupMaybe(NAMES.Resources, PDFDict) ?? res;
-      edits = this.walk(body, own, { ...st, ctm: times(matrix, st.ctm) }, depth + 1, new Set([...forms, x]));
+      edits = this.walk(body, own, { ...st, ctm, clip }, depth + 1, new Set([...forms, x]));
     } catch {
       // A form that cannot be read keeps its glyphs: the blocks over them
       // find none, and are covered instead.
@@ -778,7 +963,7 @@ export function stripText(page: PDFPage, t: number[], zones: Zone[], others: Rec
     at += p.length + 1;
   }
   const s = new Stripper(ctx, t, zones, others);
-  const start: State = { ctm: ID, font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0 };
+  const start: State = { ctm: ID, lw: 1, clip: null, font: null, size: 0, tc: 0, tw: 0, th: 1, tl: 0, rise: 0, tr: 0 };
   const edits = s.walk(bytes, page.node.Resources(), start, 0, new Set());
   if (edits.length) page.node.set(NAMES.Contents, ctx.register(ctx.flateStream(splice(bytes, edits))));
   return s.found;

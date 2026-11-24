@@ -2,10 +2,10 @@
 // items pdf.js finds on each page (strings with a position and a font), the
 // paragraphs, headings and captions of the paper, with their boxes, in
 // reading order. Pure functions, so they run in Node for tests.
-import { guess } from "./links.ts";
+import { guess, type Rect } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 13;
+export const LAYOUT_VERSION = 14;
 
 export interface TextItem {
   str: string;
@@ -107,6 +107,9 @@ export interface Block {
   /** The block the paragraph goes on in, when a column or page break, or
    * a table or figure set beside it, broke it off. */
   next?: number;
+  /** The original PDF rules attributed as underlines of this block's text,
+   * in top-left page units, for the reader and export strippers to erase. */
+  underlines?: Rect[];
 }
 
 export interface Layout {
@@ -160,6 +163,8 @@ interface Line {
   heavy: boolean[];
   /** It is set in a figure: inside a frame the page paints (framed). */
   framed?: boolean;
+  /** The original rules that underline() attributed as underlines of this line's text. */
+  underlines?: Rule[];
 }
 
 interface RawBlock {
@@ -535,6 +540,31 @@ const UNDER_THICK = 0.12;
  * below it (booktabs' \toprule under a caption, and its \midrule and
  * \bottomrule). Of the line's runs, the characters most of whose width is
  * over the rule are underlined, their edges as charEdges places them. */
+/** Maximum thickness (pt) of an underline rule that matchesUnderline will erase,
+ * matching pagetext.ts's MAX_RULE. */
+const MAX_UNDERLINE_RULE = 3;
+/** Coordinate tolerance (pt) when matching a drawn path against a recorded underline rule. */
+const UNDERLINE_TOL = 0.5;
+
+/** matchesUnderline reports whether a thin upright horizontal rule r (in
+ * top-left page units) matches one of the recorded underline rects. */
+export function matchesUnderline(r: Rule, underlines: readonly Rect[]): boolean {
+  const w = r.x1 - r.x0;
+  const h = r.y1 - r.y0;
+  if (!(w > 1 && h >= 0 && h <= MAX_UNDERLINE_RULE && w > 2 * h)) return false;
+  for (const u of underlines) {
+    if (
+      Math.abs(r.x0 - u.x) <= UNDERLINE_TOL &&
+      Math.abs(r.x1 - (u.x + u.w)) <= UNDERLINE_TOL &&
+      Math.abs(r.y0 - u.y) <= UNDERLINE_TOL &&
+      Math.abs(r.y1 - (u.y + u.h)) <= UNDERLINE_TOL
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function underline(lines: Line[], rules: Rule[], fonts: Record<string, FontInfo>) {
   if (!rules.length) return;
   const all = lines.flatMap((l) => l.runs.filter((r) => r.str.trim()));
@@ -542,7 +572,7 @@ function underline(lines: Line[], rules: Rule[], fonts: Record<string, FontInfo>
   for (const u of rules) {
     const w = u.x1 - u.x0;
     // The line it is under, the nearest.
-    let best: { runs: Run[]; on: Run[]; s: number; d: number } | undefined;
+    let best: { line: Line; runs: Run[]; on: Run[]; s: number; d: number } | undefined;
     for (const l of lines) {
       const s = l.size;
       const d = u.y0 - l.base;
@@ -552,7 +582,7 @@ function underline(lines: Line[], rules: Rule[], fonts: Record<string, FontInfo>
       const hit = on.filter((r) => across(r, u) > -0.3 * s);
       // pdf.js may give a word as a little narrower than it is drawn.
       if (!hit.length || u.x0 < Math.min(...hit.map((r) => r.x0)) - 0.5 * s || u.x1 > Math.max(...hit.map((r) => r.x1)) + 0.5 * s) continue;
-      best = { runs: on.filter((r) => across(r, u) > 0), on, s, d };
+      best = { line: l, runs: on.filter((r) => across(r, u) > 0), on, s, d };
     }
     if (!best) continue;
     // A table's: another rule just as wide, and from as far left, and this
@@ -572,6 +602,7 @@ function underline(lines: Line[], rules: Rule[], fonts: Record<string, FontInfo>
       return near && Math.abs(r.x0 + r.x1 - u.x0 - u.x1) / 2 <= 0.25 * s && r.x1 - r.x0 <= w + 0.6 * s && r.x1 - r.x0 >= 0.5 * w;
     });
     if (over) continue;
+    (best.line.underlines ??= []).push(u);
     for (const r of best.runs) {
       const edges = charEdges(r, fonts[r.font]?.widths);
       const under = (r.under ??= new Array<boolean>(r.str.length).fill(false));
@@ -1401,6 +1432,9 @@ export function analyze(pages: PageText[]): Layout {
     if (b.kind === "skip") continue;
     ids.set(b, blocks.length);
     const pad = 0.6;
+    const underlines = b.lines.flatMap((l) =>
+      (l.underlines ?? []).map((u) => ({ x: round(u.x0), y: round(u.y0), w: round(u.x1 - u.x0), h: round(u.y1 - u.y0) })),
+    );
     blocks.push({
       id: blocks.length,
       page: b.page,
@@ -1413,6 +1447,7 @@ export function analyze(pages: PageText[]): Layout {
       kind: b.kind,
       ...(b.align ? { align: b.align } : {}),
       text: b.kind === "heading" ? unmarked(b.text) : markup(b.styled, b.text, faces),
+      ...(underlines.length ? { underlines } : {}),
     });
   }
   for (const [a, b] of next) blocks[ids.get(a)!]!.next = ids.get(b)!;
@@ -1712,6 +1747,13 @@ function pieceLine(p: Piece): Line {
   for (const r of p.runs.slice(1)) addRun(l, r);
   l.x0 = p.x0;
   l.x1 = p.x1;
+  if (p.line.underlines?.length) {
+    const us = p.line.underlines.filter((u) => {
+      const w = u.x1 - u.x0;
+      return w > 0 && Math.min(u.x1, p.x1) - Math.max(u.x0, p.x0) >= 0.5 * w;
+    });
+    if (us.length) l.underlines = us;
+  }
   finishLine(l);
   return l;
 }

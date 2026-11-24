@@ -111,7 +111,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     // are in no other block.
     let found: number[] | null;
     try {
-      found = stripText(page, vp.transform, laid.map((l) => ({ area: l.cover, own: l.b })), all);
+      found = stripText(page, vp.transform, laid.map((l) => ({ area: l.cover, own: l.b, underlines: l.b.underlines })), all);
     } catch {
       found = null;
     }

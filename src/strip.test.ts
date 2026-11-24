@@ -2,6 +2,7 @@ import fontkit from "@pdf-lib/fontkit";
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, decodePDFRawStream, type PDFPage } from "pdf-lib";
 import { describe, expect, it } from "vitest";
 import { toRect, type PageLink, type Rect } from "./links";
+import { rulesOf } from "./pagetext";
 import { exportPDF } from "./pdfexport";
 import { parseOps, stripText, type Zone } from "./strip";
 
@@ -221,6 +222,98 @@ describe("stripText", () => {
     const doc = await PDFDocument.load(await single("BT /F1 10 Tf 20 250 Td (Broken Tj ET"));
     expect(() => stripText(doc.getPages()[0]!, T, [zone(block)], [block])).toThrow();
   });
+
+  it("erases stroked and filled underline rules in translated blocks and keeps all other rules", async () => {
+    // Translated block at y=40..60 (PDF y=240..260), with a stroked underline (cm + w + m l S)
+    // and a filled underline (re f). Also: footnote rule, table rule, shaded box, curved path,
+    // rotated line, and an untranslated block's underline.
+    const content = [
+      // Shaded background box
+      "0.9 0.9 0.9 rg 15 230 200 40 re f 0 g",
+      // Translated text + stroked underline via cm (matches LaTeX \underline)
+      "BT /F1 10 Tf 20 250 Td (Underlined text) Tj ET",
+      "q 1 0 0 1 20 247 cm 0.4 w 0 0 m 75 0 l S Q",
+      // Filled thin rectangle underline via re f
+      "105 246.8 40 0.4 re f",
+      // Table rule (not in underlines)
+      "q 1 0 0 1 20 200 cm 0.8 w 0 0 m 200 0 l S Q",
+      // Footnote rule (not in underlines)
+      "q 1 0 0 1 20 80 cm 0.4 w 0 0 m 120 0 l S Q",
+      // Fraction bar (not in underlines)
+      "160 253 10 0.4 re f",
+      // Untranslated block's underline (not in zones)
+      "BT /F1 10 Tf 20 150 Td (Kept) Tj ET",
+      "q 1 0 0 1 20 147 cm 0.4 w 0 0 m 20 0 l S Q",
+    ].join("\n");
+    const u1: Rect = { x: 20, y: 300 - 247 - 0.2, w: 75, h: 0.4 };
+    const u2: Rect = { x: 105, y: 300 - 247.2, w: 40, h: 0.4 };
+    const trBlock = { x: 18, y: 40, w: 140, h: 20 };
+    const keptBlock = { x: 18, y: 140, w: 40, h: 20 };
+    const orig = await single(content);
+    const { found, bytes, doc } = await strip(orig, [{ area: trBlock, own: trBlock, underlines: [u1, u2] }], [trBlock, keptBlock]);
+    expect(found).toEqual([15]);
+    expect(await words(bytes)).toBe("Kept");
+    // Shaded box stays byte-for-byte.
+    expect(contentOf(doc)).toContain("15 230 200 40 re f");
+    // Check remaining thin horizontal rules via pdf.js's rulesOf:
+    // the 2 underlines are gone; table rule (y=100), footnote rule (y=220),
+    // fraction bar (y=46.6..47), and untranslated block's underline (y=152.8..153.2) stay.
+    const pdf = await pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+    const p = await pdf.getPage(1);
+    const ops = await p.getOperatorList({ annotationMode: 0 });
+    const left = rulesOf(ops.fnArray, ops.argsArray, T).map((r) => [Math.round(r.x0), Math.round(r.x1), Math.round(r.y0 * 10) / 10]);
+    expect(left).toEqual([
+      [20, 220, 99.6],
+      [20, 140, 219.8],
+      [160, 170, 46.6],
+      [20, 40, 152.8],
+    ]);
+  });
+
+  it("drops only the underline subpath from a mixed multi-subpath path, and keeps clips intact", async () => {
+    // One f paints both an underline (20..95 at PDF y=246.8) and a table rule (20..220 at PDF y=200).
+    // Also a clipped underline (W n + re f) and a W f path.
+    const content = [
+      "BT /F1 10 Tf 20 250 Td (Hello) Tj ET",
+      "20 246.8 75 0.4 re 20 200 200 0.5 re f",
+      "q 20 230 50 20 re W n 20 235 100 0.4 re f Q",
+    ].join("\n");
+    const u1: Rect = { x: 20, y: 300 - 247.2, w: 75, h: 0.4 };
+    // Clipped to x=20..70 (width 50) by the clip rect 20 230 50 20
+    const uClipped: Rect = { x: 20, y: 300 - 235.4, w: 50, h: 0.4 };
+    const trBlock = { x: 18, y: 40, w: 80, h: 20 };
+    const { bytes } = await strip(await single(content), [{ area: trBlock, own: trBlock, underlines: [u1, uClipped] }], [trBlock]);
+    const pdf = await pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+    const p = await pdf.getPage(1);
+    const ops = await p.getOperatorList({ annotationMode: 0 });
+    const left = rulesOf(ops.fnArray, ops.argsArray, T).map((r) => [Math.round(r.x0), Math.round(r.x1), Math.round(r.y0 * 10) / 10]);
+    expect(left).toEqual([[20, 220, 99.5]]);
+  });
+
+  it("erases an underline inside a Form XObject in a copy, leaving other uses of the form untouched", async () => {
+    const doc = await PDFDocument.create();
+    const ctx = doc.context;
+    const f1 = font(doc);
+    const form = ctx.register(ctx.stream("BT /F1 10 Tf 0 3 Td (Form) Tj ET 0 0 m 20 0 l 0.4 w S", {
+      Type: "XObject", Subtype: "Form", BBox: [0, -5, 100, 20], Resources: { Font: { F1: f1 } },
+    }));
+    const xobjects = ctx.register(ctx.obj({ X: form }));
+    const p = doc.addPage([SIZE, SIZE]);
+    p.node.set(PDFName.of("Resources"), ctx.obj({ XObject: xobjects }));
+    // Drawn once at y=247 (translated) and once at y=100 (untranslated).
+    p.node.set(PDFName.of("Contents"), ctx.register(ctx.stream("q 1 0 0 1 20 247 cm /X Do Q q 1 0 0 1 20 100 cm /X Do Q")));
+    const orig = await doc.save();
+    const u: Rect = { x: 20, y: 300 - 247 - 0.2, w: 20, h: 0.4 };
+    const trBlock = { x: 18, y: 40, w: 30, h: 20 };
+    const { found, bytes } = await strip(orig, [{ area: trBlock, own: trBlock, underlines: [u] }], [trBlock]);
+    expect(found).toEqual([4]);
+    const pdf = await pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+    const pg = await pdf.getPage(1);
+    const ops = await pg.getOperatorList({ annotationMode: 0 });
+    const left = rulesOf(ops.fnArray, ops.argsArray, T).map((r) => [Math.round(r.x0), Math.round(r.x1), Math.round(r.y0 * 10) / 10]);
+    // Only the untranslated invocation's underline at y=200 stays.
+    expect(left).toEqual([[20, 40, 199.8]]);
+  });
 });
 
 describe("exportPDF without white boxes", () => {
@@ -284,5 +377,35 @@ describe("exportPDF without white boxes", () => {
     expect(rects[0]).toEqual([20, 98, 50, 110]);
     expect(rects).toHaveLength(2);
     expect(rects[1]![0]).toBeGreaterThan(20 + 30);
+  });
+
+  it("erases the original underline and keeps only the translation's underline and unrelated rules", async () => {
+    const content = [
+      "BT /F1 10 Tf 20 250 Td (Sparsity for small cache) Tj ET",
+      "q 1 0 0 1 20 247 cm [] 0 d 0.4 w 0 0 m 120 0 l S Q",
+      // Footnote rule below
+      "q 1 0 0 1 20 80 cm 0.4 w 0 0 m 140 0 l S Q",
+    ].join("\n");
+    const origUnderline: Rect = { x: 20, y: 300 - 247 - 0.2, w: 120, h: 0.4 };
+    const blk = { ...blockOf(0, { x: 18, y: 40, w: 200, h: 16 }), text: "<u>Sparsity for small cache</u>", underlines: [origUnderline] };
+    const out = await exportPDF({
+      original: await single(content),
+      pages,
+      blocks: [blk],
+      items: new Map([[0, "<u>Short</u>: ok"]]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: false,
+    });
+    const pdf = await pdfjs.getDocument({ data: out.translated.slice(), verbosity: 0 }).promise;
+    const pg = await pdf.getPage(1);
+    const ops = await pg.getOperatorList({ annotationMode: 0 });
+    const left = rulesOf(ops.fnArray, ops.argsArray, T);
+    // Exactly two rules remain: the footnote rule (y≈220, w=140) and the translation's short underline (w<40).
+    // The original 120pt underline at y≈52.8 is gone.
+    expect(left).toHaveLength(2);
+    expect(left.some((r) => Math.abs(r.x1 - r.x0 - 120) < 2 && Math.abs(r.y0 - 52.8) < 1)).toBe(false);
+    expect(left.some((r) => Math.abs(r.x1 - r.x0 - 140) < 1 && Math.abs(r.y0 - 219.8) < 1)).toBe(true);
+    expect(left.some((r) => r.y0 < 60 && r.x1 - r.x0 < 40)).toBe(true);
   });
 });
