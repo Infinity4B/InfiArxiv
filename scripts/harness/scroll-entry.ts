@@ -8,6 +8,7 @@ import "../../src/style.css";
 import { applyAppearance, type Theme, type TranslationFont } from "../../src/appearance";
 import { Overlay, TranslationDoc } from "../../src/overlay";
 import { PdfView } from "../../src/pdfview";
+import { SplitScrollSync } from "../../src/splitsync";
 
 type ScrollMode = "split" | "original" | "translated";
 type ScrollInput = "wheel" | "scroll";
@@ -159,6 +160,7 @@ function wrapPrototype(proto: object, prefix: string) {
 function installProfiler() {
   wrapPrototype(PdfView.prototype, "PdfView");
   wrapPrototype(Overlay.prototype, "Overlay");
+  wrapPrototype(SplitScrollSync.prototype, "SplitScrollSync");
   const ctxProto = CanvasRenderingContext2D.prototype;
   const origGetImageData = ctxProto.getImageData;
   ctxProto.getImageData = function (this: CanvasRenderingContext2D, ...args: Parameters<CanvasRenderingContext2D["getImageData"]>) {
@@ -262,28 +264,16 @@ async function run() {
     wireView(right, ovRight);
     stage.appendChild(right.el);
 
-    // Baseline reader.ts split sync wiring: onUserInput + scroll -> rAF -> setViewState.
-    let driver: PdfView | null = null;
-    let syncFrame = 0;
-    const other = (v: PdfView) => (v === left ? right! : left);
-    const follow = (view: PdfView) => {
-      if (driver !== view || syncFrame) return;
-      syncFrame = requestAnimationFrame(() => {
-        syncFrame = 0;
-        void other(view).setViewState(view.viewState);
-      });
-    };
+    // Same split scroll sync wiring as src/reader.ts (#164).
+    const scrollSync = new SplitScrollSync(left, right);
+    scrollSync.setActive(true);
     for (const view of [left, right]) {
-      view.onUserInput = () => {
-        driver = view;
-      };
-      view.onUserZoom = () => {
-        driver = view;
-        follow(view);
-      };
-      view.el.addEventListener("scroll", () => follow(view), { passive: true });
+      view.onUserInput = () => scrollSync.setDriver(view);
+      view.onWheelScroll = (dx, dy) => scrollSync.handleWheel(view, dx, dy);
+      view.onUserZoom = () => scrollSync.followZoom(view);
+      view.el.addEventListener("scroll", () => scrollSync.follow(view), { passive: true });
     }
-    driver = left;
+    scrollSync.setDriver(left);
   }
 
   const metaResp = await fetch(`/__paper/meta?lang=${encodeURIComponent(requestedLang)}`);

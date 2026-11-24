@@ -13,6 +13,7 @@ import { h } from "./ui";
 import { joinChunks, type LoadProgress } from "./loading";
 import { destPoint, flattenOutline, type OutlineEntry, type PagePlace } from "./outline";
 import { RedrawQueue, attachGlyphStripper, type StripPagePlan } from "./stripcanvas";
+import { findPageMetric, wheelScrollDelta, type PageMetric, type ScrollLayout } from "./splitsync";
 import { Burst, PinchInput, anchoredScroll, clampScale, pagePoint, type Box, type Point } from "./zoom";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -87,6 +88,11 @@ export class PdfView {
   /** Settles once pdf.js has laid out the pages of the loading document. */
   private pagesReady: Promise<void> = Promise.resolve();
   private settlePages = () => {};
+  /** True once `pagesinit` has run for the current document. */
+  private pagesSettled = false;
+  /** Cached page geometry and container scroll bounds; invalidated on scale,
+   * resize, document change, or page dimension change (#164). */
+  private layoutCache: ScrollLayout | null = null;
   /** Counts setViewState calls, so that only the latest one scrolls. */
   private stateSeq = 0;
   /** Counts loads and closes, so that only the latest load shows its document. */
@@ -107,6 +113,9 @@ export class PdfView {
   onLayerRendered: ((page: number, div: HTMLElement) => void) | null = null;
   /** Called when the user scrolls this view: wheel, keys, touch, scroll bar. */
   onUserInput: (() => void) | null = null;
+  /** Called on a non-zoom wheel event with pixel deltas; return true when
+   * handled synchronously (calls preventDefault, e.g. split scroll sync). */
+  onWheelScroll: ((dx: number, dy: number, e: WheelEvent) => boolean) | null = null;
   /** Called when the user zooms this view with a pinch or ⌘-wheel. */
   onUserZoom: (() => void) | null = null;
   /** The pages are stretched to a new scale, and pdf.js draws them at it
@@ -204,20 +213,28 @@ export class PdfView {
     this.eventBus.on("pagesinit", () => {
       this.hookPageViews();
       this.viewer.currentScaleValue = "page-width";
+      this.pagesSettled = true;
+      this.invalidateLayout();
       this.settlePages();
     });
+    this.eventBus.on("pagesloaded", () => this.invalidateLayout());
     // Pages scrolled into view while ⌥ is held show the original too.
     this.eventBus.on("updateviewarea", () => this.peekVisible());
     this.eventBus.on("pagechanging", (e: { pageNumber: number }) => {
       this.onPage?.(e.pageNumber, this.viewer.pagesCount);
     });
     this.eventBus.on("scalechanging", (e: { scale: number }) => {
+      this.invalidateLayout();
       this.clearPeek();
       this.onScale?.(e.scale);
     });
-    this.eventBus.on("pagerendered", (e: { pageNumber: number; source: { div: HTMLElement }; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) =>
-      this.onPageRendered?.(e.pageNumber, e.source.div, !e.cssTransform && !e.isDetailView && !e.error),
-    );
+    this.eventBus.on("pagerendered", (e: { pageNumber: number; source: { div: HTMLElement }; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
+      const cached = this.layoutCache?.page(e.pageNumber);
+      if (cached && (Math.abs(e.source.div.offsetHeight - cached.height) > 0.5 || Math.abs(e.source.div.offsetWidth - cached.width) > 0.5)) {
+        this.invalidateLayout();
+      }
+      this.onPageRendered?.(e.pageNumber, e.source.div, !e.cssTransform && !e.isDetailView && !e.error);
+    });
     this.eventBus.on("textlayerrendered", (e: { pageNumber: number; source: { div: HTMLElement } }) => {
       this.onPageRendered?.(e.pageNumber, e.source.div, false);
       this.onLayerRendered?.(e.pageNumber, e.source.div);
@@ -243,7 +260,17 @@ export class PdfView {
       this.onUserZoom?.();
     });
     this.el.addEventListener("wheel", (e) => {
-      if (this.doc && pinch.wheel(e)) e.preventDefault();
+      if (!this.doc) return;
+      if (pinch.wheel(e)) {
+        e.preventDefault();
+        return;
+      }
+      if (!e.defaultPrevented && this.onWheelScroll) {
+        const { dx, dy } = e.deltaMode === 2
+          ? wheelScrollDelta(e, this.el.clientWidth, this.el.clientHeight)
+          : wheelScrollDelta(e, 0, 0);
+        if (this.onWheelScroll(dx, dy, e)) e.preventDefault();
+      }
     }, { passive: false });
     this.el.addEventListener("gesturestart", (e) => {
       e.preventDefault();
@@ -262,6 +289,7 @@ export class PdfView {
     // Keep "fit width" fitting when the panels around the view change size.
     let frame = 0;
     new ResizeObserver(() => {
+      this.invalidateLayout();
       // Refit in the next frame, not inside the observer's own callback.
       if (frame) return;
       frame = requestAnimationFrame(() => {
@@ -319,6 +347,7 @@ export class PdfView {
       return;
     }
     this.lastWidth = w;
+    this.invalidateLayout();
     if (this.resizes.hit()) {
       this.fitPending = false;
       this.viewer.currentScaleValue = "page-width";
@@ -336,7 +365,10 @@ export class PdfView {
   private settleFit() {
     if (!this.fitPending) return;
     this.fitPending = false;
-    if (this.doc) this.viewer.currentScaleValue = "page-width";
+    if (this.doc) {
+      this.viewer.currentScaleValue = "page-width";
+      this.invalidateLayout();
+    }
   }
 
   /** endFit drops the fit a run of resizes would settle, for a zoom. */
@@ -429,6 +461,8 @@ export class PdfView {
     this.doc = doc;
     this.endFit();
     this.linkCache.clear();
+    this.pagesSettled = false;
+    this.invalidateLayout();
     this.pagesReady = new Promise((resolve) => (this.settlePages = resolve));
     this.viewer.setDocument(doc);
     this.linkService.setDocument(doc);
@@ -449,6 +483,8 @@ export class PdfView {
    * it and any loading task, unless another view owns it (see share). */
   private async teardown() {
     // Nothing waits for the pages of a document that is going away.
+    this.pagesSettled = false;
+    this.invalidateLayout();
     this.settlePages();
     this.resetStripState();
     if (this.doc) {
@@ -534,6 +570,7 @@ export class PdfView {
   set scale(s: number) {
     this.endFit();
     this.viewer.currentScale = clampScale(s);
+    this.invalidateLayout();
   }
   get fitsWidth() {
     return this.fitPending || this.viewer.currentScaleValue === "page-width";
@@ -541,6 +578,7 @@ export class PdfView {
   fitWidth() {
     this.endFit();
     this.viewer.currentScaleValue = "page-width";
+    this.invalidateLayout();
   }
   zoom(factor: number) {
     this.zoomTo(this.scale * factor);
@@ -555,8 +593,9 @@ export class PdfView {
     const r = c.getBoundingClientRect();
     const offset = at ? { x: at.x - r.left - c.clientLeft, y: at.y - r.top - c.clientTop } : { x: c.clientWidth / 2, y: c.clientHeight / 2 };
     const point = { x: c.scrollLeft + offset.x, y: c.scrollTop + offset.y };
-    const page = this.pageAt(point.y);
-    const f = page && pagePoint(boxOf(page), point);
+    const metric = this.pageMetricAt(point.y);
+    const page = metric?.div ?? null;
+    const f = metric && pagePoint({ left: metric.left, top: metric.top, width: metric.width, height: metric.height }, point);
     this.rescale(scale);
     if (!page || !f || !c.clientWidth) return;
     const to = anchoredScroll(f, boxOf(page), offset, { x: c.scrollWidth - c.clientWidth, y: c.scrollHeight - c.clientHeight });
@@ -570,16 +609,84 @@ export class PdfView {
   private rescale(scale: number) {
     this.endFit();
     this.viewer.updateScale({ scaleFactor: clampScale(scale) / this.viewer.currentScale, drawingDelay: ZOOM_REDRAW_MS });
+    this.invalidateLayout();
     this.onStretch?.(ZOOM_REDRAW_MS);
+  }
+
+  private invalidateLayout() {
+    this.layoutCache = null;
+  }
+
+  /** scrollLayout returns cached page positions and container scroll bounds,
+   * building them once per scale/size/document change so scrolling never
+   * forces per-frame DOM queries or offsetTop reads (#164). */
+  scrollLayout(): ScrollLayout | null {
+    const c = this.el;
+    if (this.layoutCache && c.isConnected !== false) return this.layoutCache;
+    const pages: PageMetric[] = [];
+    const byPage = new Map<number, PageMetric>();
+    const count = this.viewer.pagesCount;
+    if (count > 0) {
+      for (let i = 0; i < count; i++) {
+        const pv = this.viewer.getPageView(i) as { id?: number; div?: HTMLElement } | undefined;
+        const div = pv?.div;
+        if (!div) continue;
+        const page = pv.id ?? (Number(div.dataset?.pageNumber) || i + 1);
+        const m: PageMetric = {
+          page,
+          div,
+          top: div.offsetTop,
+          height: div.offsetHeight,
+          left: div.offsetLeft,
+          width: div.offsetWidth,
+        };
+        pages.push(m);
+        byPage.set(page, m);
+      }
+    }
+    if (pages.length === 0) {
+      for (const div of this.viewerEl.querySelectorAll<HTMLElement>(".page")) {
+        const page = Number(div.dataset?.pageNumber) || pages.length + 1;
+        const m: PageMetric = {
+          page,
+          div,
+          top: div.offsetTop,
+          height: div.offsetHeight,
+          left: div.offsetLeft,
+          width: div.offsetWidth,
+        };
+        pages.push(m);
+        byPage.set(page, m);
+      }
+    }
+    if (pages.length === 0) return null;
+    const clientWidth = c.clientWidth || 0;
+    const clientHeight = c.clientHeight || 0;
+    const scrollHeight = c.scrollHeight || 0;
+    const scrollWidth = c.scrollWidth || 0;
+    const layout: ScrollLayout = {
+      pages,
+      page: (n) => byPage.get(n),
+      clientWidth,
+      clientHeight,
+      maxScrollTop: Math.max(0, scrollHeight - clientHeight),
+      maxScrollLeft: Math.max(0, scrollWidth - clientWidth),
+    };
+    if (this.pagesSettled && c.isConnected !== false && pages[0]!.height > 0) {
+      this.layoutCache = layout;
+    }
+    return layout;
+  }
+
+  private pageMetricAt(y: number): PageMetric | null {
+    const layout = this.scrollLayout();
+    return layout ? findPageMetric(layout.pages, y) : null;
   }
 
   /** pageAt returns the page at a height of the content: the first one
    * not wholly above it. */
   private pageAt(y: number): HTMLElement | null {
-    for (const p of this.viewerEl.querySelectorAll<HTMLElement>(".page")) {
-      if (p.offsetTop + p.offsetHeight > y) return p;
-    }
-    return null;
+    return this.pageMetricAt(y)?.div ?? null;
   }
 
   /** find searches the document's text for a query, as pdf.js's own find
@@ -631,19 +738,19 @@ export class PdfView {
    * it, in its units. */
   get top(): { page: number; y: number } {
     const c = this.el;
-    const p = this.pageAt(c.scrollTop);
-    const page = Number(p?.dataset.pageNumber ?? this.page);
+    const m = this.pageMetricAt(c.scrollTop);
+    const page = m?.page ?? this.page;
     const f = this.unitScale(page);
-    return { page, y: p && f ? Math.max(0, (c.scrollTop - p.offsetTop) / f) : 0 };
+    return { page, y: m && f ? Math.max(0, (c.scrollTop - m.top) / f) : 0 };
   }
 
   /** placeAt is the place dy pixels below the view's top edge: the page
    * there, and the fraction of it above that line. */
   placeAt(dy: number): PagePlace {
     const y = this.el.scrollTop + dy;
-    const p = this.pageAt(y);
-    if (!p || !p.offsetHeight) return { page: this.page, y: 0 };
-    return { page: Number(p.dataset.pageNumber ?? this.page), y: Math.max(0, Math.min(1, (y - p.offsetTop) / p.offsetHeight)) };
+    const m = this.pageMetricAt(y);
+    if (!m || !m.height) return { page: this.page, y: 0 };
+    return { page: m.page, y: Math.max(0, Math.min(1, (y - m.top) / m.height)) };
   }
 
   /** revealRect scrolls the view, if it must, to show a box given in the
@@ -687,45 +794,83 @@ export class PdfView {
     return this.pagesReady;
   }
 
+  /** True once `pagesinit` has completed for the currently attached document. */
+  get isReady(): boolean {
+    return this.pagesSettled && !!this.doc;
+  }
+
   get viewState(): ViewState {
     const c = this.el;
     const state: ViewState = { scale: this.scale, fit: this.fitsWidth, page: 1, top: 0, x: 0.5 };
-    const p = this.pageAt(c.scrollTop);
-    if (p) {
-      state.page = Number(p.dataset.pageNumber ?? 1);
-      state.top = Math.max(0, (c.scrollTop - p.offsetTop) / p.offsetHeight);
-      state.x = (c.scrollLeft + c.clientWidth / 2 - p.offsetLeft) / p.offsetWidth;
+    const layout = this.scrollLayout();
+    const m = layout ? findPageMetric(layout.pages, c.scrollTop) : null;
+    if (m && layout) {
+      state.page = m.page;
+      state.top = m.height > 0 ? Math.max(0, (c.scrollTop - m.top) / m.height) : 0;
+      state.x = m.width > 0 ? (c.scrollLeft + layout.clientWidth / 2 - m.left) / m.width : 0.5;
     }
     return state;
   }
 
-  /** setViewState shows what another view shows. It zooms first, then
-   * scrolls on the next frame, once pdf.js has laid the pages out at the
-   * new scale and kept its own place; only the latest call scrolls. A
-   * live state, which follows another view as the user zooms it, is shown
-   * by stretching the pages until the zooming stops (see rescale). */
-  async setViewState(s: ViewState, live = true): Promise<void> {
+  /** setViewState shows what another view shows. When pages are already laid
+   * out and scale does not change, it writes scrollTop/scrollLeft synchronously
+   * without yielding to microtasks or rAF (#164). Otherwise it waits for pages
+   * and/or one frame after rescaling; only the latest call scrolls. */
+  setViewState(s: ViewState, live = true): Promise<void> {
     const seq = ++this.stateSeq;
-    await this.pagesReady;
-    if (seq !== this.stateSeq || !this.doc) return;
-    if (this.takeScale(s, live)) {
+    if (this.pagesSettled && this.doc) {
+      if (!this.takeScale(s, live)) {
+        this.applyStateScroll(s);
+        return Promise.resolve();
+      }
+      return this.finishSetViewState(seq, s, true, live);
+    }
+    return this.finishSetViewState(seq, s, false, live);
+  }
+
+  private async finishSetViewState(seq: number, s: ViewState, scaled: boolean, live: boolean): Promise<void> {
+    if (!scaled) {
+      await this.pagesReady;
+      if (seq !== this.stateSeq || !this.doc) return;
+      scaled = this.takeScale(s, live);
+    }
+    if (scaled) {
       await new Promise((resolve) => requestAnimationFrame(resolve));
       if (seq !== this.stateSeq || !this.doc) return;
+      this.invalidateLayout();
+    }
+    this.applyStateScroll(s);
+  }
+
+  private applyStateScroll(s: ViewState) {
+    const c = this.el;
+    const clamp = (v: number, max: number) => Math.max(0, Math.min(v, Math.max(0, max)));
+    const layout = this.scrollLayout();
+    const m = layout?.page(s.page);
+    if (m && layout) {
+      const top = clamp(m.top + s.top * m.height, layout.maxScrollTop);
+      const left = clamp(m.left + s.x * m.width - layout.clientWidth / 2, layout.maxScrollLeft);
+      const curTop = c.scrollTop;
+      const curLeft = c.scrollLeft;
+      if (Math.abs(curTop - top) >= 0.5) c.scrollTop = top;
+      if (Math.abs(curLeft - left) >= 0.5) c.scrollLeft = left;
+      return;
     }
     const p = this.pageDiv(s.page);
     if (!p) return;
-    const c = this.el;
-    const clamp = (v: number, max: number) => Math.max(0, Math.min(v, max));
-    const top = clamp(p.offsetTop + s.top * p.offsetHeight, c.scrollHeight - c.clientHeight);
-    const left = clamp(p.offsetLeft + s.x * p.offsetWidth - c.clientWidth / 2, c.scrollWidth - c.clientWidth);
-    if (Math.abs(c.scrollTop - top) >= 1) c.scrollTop = top;
-    if (Math.abs(c.scrollLeft - left) >= 1) c.scrollLeft = left;
+    const top = clamp(p.offsetTop + s.top * p.offsetHeight, (c.scrollHeight || 0) - c.clientHeight);
+    const left = clamp(p.offsetLeft + s.x * p.offsetWidth - c.clientWidth / 2, (c.scrollWidth || 0) - c.clientWidth);
+    const curTop = c.scrollTop;
+    const curLeft = c.scrollLeft;
+    if (Math.abs(curTop - top) >= 0.5) c.scrollTop = top;
+    if (Math.abs(curLeft - left) >= 0.5) c.scrollLeft = left;
   }
 
   /** restore shows a state again after the view was out of the document,
    * which reset its scroll position without a scroll event, and draws the
    * pages it then shows: pdf.js draws pages only as it sees the view scroll. */
   async restore(s: ViewState): Promise<void> {
+    this.invalidateLayout();
     await this.setViewState(s, false);
     if (this.doc) this.viewer.update();
   }
@@ -1161,7 +1306,11 @@ export class PdfView {
 
   /** pageDiv returns the element of a page (1-based). */
   pageDiv(n: number): HTMLElement | null {
-    return this.viewerEl.querySelector<HTMLElement>(`.page[data-page-number="${n}"]`);
+    const cached = this.layoutCache?.page(n)?.div;
+    if (cached && cached.isConnected !== false) return cached;
+    const pv = n >= 1 ? (this.viewer.getPageView(n - 1) as { div?: HTMLElement } | undefined) : undefined;
+    if (pv?.div) return pv.div;
+    return this.viewerEl.querySelector?.<HTMLElement>(`.page[data-page-number="${n}"]`) ?? null;
   }
 
   /** extractText returns the text of each page, lines kept apart; once

@@ -28,15 +28,37 @@ const PAGE_W = 600;
 
 interface FakeEl {
   clientWidth: number;
-  addEventListener(): void;
+  clientHeight: number;
+  scrollWidth: number;
+  scrollHeight: number;
+  scrollLeft: number;
+  scrollTop: number;
+  isConnected: boolean;
+  listeners: Map<string, ((e: unknown) => void)[]>;
+  pages: FakePageDiv[];
+  queryCount: number;
+  addEventListener(name: string, fn: (e: unknown) => void): void;
+  dispatch(name: string, e: unknown): void;
+}
+
+interface FakePageDiv {
+  dataset: { pageNumber: string };
+  offsetTop: number;
+  offsetHeight: number;
+  offsetLeft: number;
+  offsetWidth: number;
+  isConnected: boolean;
 }
 
 /** What the fake viewer was asked: fit the width exactly ("fit"), or take
  * a scale stretched until a redraw ("stretch <scale> <drawingDelay>"). */
 interface FakeViewer {
   log: string[];
+  bus: { dispatch(name: string, e: unknown): void };
   currentScaleValue: string;
   currentScale: number;
+  pagesCount: number;
+  pageDivs: FakePageDiv[];
   imagesRightClickMinSize?: number;
   imageCoords?: Map<number, ArrayLike<number> | null>;
 }
@@ -144,15 +166,18 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
   }
   class PDFViewer {
     log: string[] = [];
+    bus: EventBus;
     currentPageNumber = 1;
     pagesCount = 0;
+    pageDivs: FakePageDiv[] = [];
     private value = "auto";
     private scale = 1;
     private container: FakeEl;
     imagesRightClickMinSize?: number;
     imageCoords = new Map<number, ArrayLike<number> | null>();
-    constructor(opts: { container: FakeEl; imagesRightClickMinSize?: number }) {
+    constructor(opts: { container: FakeEl; eventBus: EventBus; imagesRightClickMinSize?: number }) {
       this.container = opts.container;
+      this.bus = opts.eventBus;
       this.imagesRightClickMinSize = opts.imagesRightClickMinSize;
       viewers.push(this as unknown as FakeViewer);
     }
@@ -182,7 +207,13 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
       this.log.push(`stretch ${this.scale} ${drawingDelay}`);
     }
     getPageView(i: number) {
-      return { width: PAGE_W * this.scale, scale: this.scale, imageCoordinates: this.imageCoords.get(i) ?? null };
+      return {
+        id: i + 1,
+        div: this.pageDivs[i],
+        width: PAGE_W * this.scale,
+        scale: this.scale,
+        imageCoordinates: this.imageCoords.get(i) ?? null,
+      };
     }
   }
   class PDFFindController {
@@ -205,16 +236,42 @@ vi.mock("./mygo", () => ({ LibraryService: { openExternal: async () => {} } }));
 vi.mock("./pagetext", () => ({ pageLinks: async () => [] }));
 vi.mock("./ui", () => ({
   h: () => {
-    const el = {
-      addEventListener() {},
+    const listeners = new Map<string, ((e: unknown) => void)[]>();
+    const el: FakeEl & {
+      clientLeft: number;
+      clientTop: number;
+      getBoundingClientRect(): { left: number; top: number };
+      querySelectorAll(): FakePageDiv[];
+      querySelector(sel: string): FakePageDiv | null;
+    } = {
+      listeners,
+      pages: [],
+      queryCount: 0,
+      addEventListener(name: string, fn: (e: unknown) => void) {
+        listeners.set(name, [...(listeners.get(name) ?? []), fn]);
+      },
+      dispatch(name: string, e: unknown) {
+        for (const fn of listeners.get(name) ?? []) fn(e);
+      },
       clientWidth: 0,
       clientHeight: 0,
+      scrollWidth: 0,
+      scrollHeight: 0,
       clientLeft: 0,
       clientTop: 0,
       scrollLeft: 0,
       scrollTop: 0,
+      isConnected: true,
       getBoundingClientRect: () => ({ left: 0, top: 0 }),
-      querySelectorAll: () => [],
+      querySelectorAll() {
+        el.queryCount++;
+        return el.pages;
+      },
+      querySelector(sel: string) {
+        el.queryCount++;
+        const m = sel.match(/data-page-number="(\d+)"/);
+        return m ? el.pages.find((p) => p.dataset.pageNumber === m[1]) ?? null : null;
+      },
     };
     elements.push(el);
     return el;
@@ -627,5 +684,121 @@ describe("PdfView.imageCoords", () => {
     viewer.imageCoords!.set(0, coords);
     expect(view.imageCoords(1)).toBe(coords);
     expect(view.imageCoords(2)).toBeNull();
+  });
+});
+
+describe("PdfView wheel scroll, cached layout, and sync setViewState (#164)", () => {
+  async function openedReady() {
+    const view = new PdfView();
+    // h() creates viewerEl first, then container el.
+    const viewerEl = elements[elements.length - 2]!;
+    const el = elements[elements.length - 1]!;
+    const viewer = viewers[viewers.length - 1]!;
+    const resized = resizeObservers[resizeObservers.length - 1]!;
+    el.clientWidth = 600;
+    el.clientHeight = 900;
+    el.scrollWidth = 600;
+    el.scrollHeight = 2500;
+    const pages: FakePageDiv[] = [0, 1, 2].map((i) => ({
+      dataset: { pageNumber: String(i + 1) },
+      offsetTop: 12 + i * 814,
+      offsetHeight: 800,
+      offsetLeft: 0,
+      offsetWidth: 600,
+      isConnected: true,
+    }));
+    viewerEl.pages = pages;
+    viewer.pagesCount = pages.length;
+    viewer.pageDivs = pages;
+    const load = view.load("syncdoc");
+    await flush();
+    fetches.get("syncdoc")!.resolve();
+    await flush();
+    task("syncdoc").open();
+    await load;
+    viewer.bus.dispatch("pagesinit", {});
+    return { view, el, viewerEl, viewer, resized, pages };
+  }
+
+  it("delegates plain wheel to onWheelScroll with pixel deltas and preserves ⌘/ctrl pinch zoom", async () => {
+    const { view, el } = await openedReady();
+    const calls: { dx: number; dy: number }[] = [];
+    view.onWheelScroll = (dx, dy) => {
+      calls.push({ dx, dy });
+      return true;
+    };
+
+    let prevented = false;
+    el.dispatch("wheel", {
+      deltaX: 2,
+      deltaY: 3,
+      deltaMode: 1, // lines -> *20px
+      ctrlKey: false,
+      metaKey: false,
+      clientX: 100,
+      clientY: 100,
+      defaultPrevented: false,
+      preventDefault: () => (prevented = true),
+    });
+    expect(calls).toEqual([{ dx: 40, dy: 60 }]);
+    expect(prevented).toBe(true);
+
+    // ⌘-wheel zooms via PinchInput and never invokes onWheelScroll.
+    calls.length = 0;
+    prevented = false;
+    el.dispatch("wheel", {
+      deltaX: 0,
+      deltaY: -10,
+      deltaMode: 0,
+      ctrlKey: false,
+      metaKey: true,
+      clientX: 100,
+      clientY: 100,
+      defaultPrevented: false,
+      preventDefault: () => (prevented = true),
+    });
+    expect(calls).toEqual([]);
+    expect(prevented).toBe(true);
+  });
+
+  it("caches page offsets across viewState reads and invalidates on scale or resize", async () => {
+    const { view, el, viewerEl, viewer, resized, pages } = await openedReady();
+    viewerEl.queryCount = 0;
+
+    el.scrollTop = 900;
+    expect(view.viewState.page).toBe(2);
+    el.scrollTop = 1700;
+    expect(view.viewState.page).toBe(3);
+    // Uses viewer.getPageView + cache: zero DOM querySelectorAll calls.
+    expect(viewerEl.queryCount).toBe(0);
+
+    // Mutate underlying page heights and invalidate via scalechanging.
+    for (let i = 0; i < pages.length; i++) {
+      pages[i]!.offsetTop = 12 + i * 1614;
+      pages[i]!.offsetHeight = 1600;
+    }
+    el.scrollHeight = 4900;
+    viewer.bus.dispatch("scalechanging", { scale: 2 });
+    el.scrollTop = 1700;
+    expect(view.viewState.page).toBe(2);
+
+    // Invalidate via ResizeObserver too.
+    pages[0]!.offsetHeight = 500;
+    pages[1]!.offsetTop = 526;
+    pages[1]!.offsetHeight = 500;
+    pages[2]!.offsetTop = 1040;
+    pages[2]!.offsetHeight = 500;
+    resized();
+    el.scrollTop = 1100;
+    expect(view.viewState.page).toBe(3);
+  });
+
+  it("writes scrollTop synchronously in setViewState when pages are ready and scale is unchanged", async () => {
+    const { view, el } = await openedReady();
+    expect(view.isReady).toBe(true);
+
+    // No await: scrollTop must already reflect the new state immediately after call.
+    void view.setViewState({ scale: view.scale, fit: true, page: 2, top: 0.25, x: 0.5 });
+    expect(el.scrollTop).toBe(12 + 814 + 0.25 * 800);
   });
 });
