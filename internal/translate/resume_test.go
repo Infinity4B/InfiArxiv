@@ -270,4 +270,3 @@ func TestResumeTranslatesOnlyAppendixWhenEnabledLater(t *testing.T) {
 		t.Fatalf("final items = %v, want 4", res)
 	}
 }
-
