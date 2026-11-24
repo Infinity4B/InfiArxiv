@@ -193,7 +193,7 @@ const server = createServer(async (req, res) => {
 
     const chars = Array.from(text);
     for (let i = 0; i < chars.length; i += chunkSize) {
-      if (res.writableEnded || req.destroyed) return;
+      if (res.writableEnded || res.destroyed) return;
       const piece = chars.slice(i, i + chunkSize).join("");
       const chunk = {
         id: reqId,
@@ -206,7 +206,7 @@ const server = createServer(async (req, res) => {
       if (delayMs > 0) await sleep(delayMs);
     }
 
-    if (!res.writableEnded && !req.destroyed) {
+    if (!res.writableEnded && !res.destroyed) {
       const doneChunk = {
         id: reqId,
         object: "chat.completion.chunk",
