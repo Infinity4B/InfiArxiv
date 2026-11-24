@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Pixels, RGB } from "./backdrop";
-import { imageBoxes, photoLike, pixelRect, worthKeeping } from "./nightimages";
+import { imageBoxes, keepImages, photoLike, photoLikeSlice, pixelRect, worthKeeping } from "./nightimages";
 
 /** w×h pixels, each from colorAt(i, j). */
 function pixels(w: number, h: number, colorAt: (i: number, j: number) => RGB): Pixels {
@@ -77,6 +77,14 @@ describe("photoLike", () => {
   it("is not a photo with nothing in it", () => {
     expect(photoLike({ data: new Uint8ClampedArray(0), width: 0, height: 0 })).toBe(false);
   });
+
+  it("judges each slice of a packed horizontal strip independently", () => {
+    // Left 10x10 slice is a colourful photo; right 10x10 slice is a white plot.
+    const strip = pixels(20, 10, (i, j) => (i < 10 ? [50 + i * 10, 80 + j * 8, 140] : [255, 255, 255]));
+    expect(photoLikeSlice(strip, 0, 10, 10)).toBe(true);
+    expect(photoLikeSlice(strip, 10, 10, 10)).toBe(false);
+    expect(photoLikeSlice(strip, 15, 10, 10)).toBe(false);
+  });
 });
 
 describe("pixelRect", () => {
@@ -87,5 +95,129 @@ describe("pixelRect", () => {
   it("stays inside the canvas, a pixel at least", () => {
     expect(pixelRect({ x: 0.999, y: 0, w: 0.0001, h: 1 }, 100, 100)).toEqual({ x: 99, y: 0, w: 1, h: 100 });
     expect(pixelRect({ x: 0, y: 0, w: 1, h: 1 }, 10, 10)).toEqual({ x: 0, y: 0, w: 10, h: 10 });
+  });
+});
+
+describe("keepImages async GPU probe (#165)", () => {
+  const origDoc = globalThis.document;
+  afterEach(() => {
+    vi.useRealTimers();
+    globalThis.document = origDoc;
+  });
+
+  function setupDom(stripPixel: RGB) {
+    let getImageDataCalls = 0;
+    const ctxOpts: unknown[] = [];
+    const appended: unknown[] = [];
+    let currentLayer: { remove: ReturnType<typeof vi.fn> } | null = null;
+
+    globalThis.document = {
+      createElement(tag: string) {
+        if (tag === "div") {
+          const children: unknown[] = [];
+          const el = {
+            className: "",
+            style: {} as Record<string, string>,
+            setAttribute: vi.fn(),
+            appendChild: vi.fn((c: unknown) => children.push(c)),
+            remove: vi.fn(() => {
+              if (currentLayer === el) currentLayer = null;
+            }),
+            get childElementCount() {
+              return children.length;
+            },
+          };
+          return el;
+        }
+        let w = 0;
+        let h = 0;
+        const ctx = {
+          fillStyle: "",
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "",
+          fillRect: vi.fn(),
+          drawImage: vi.fn(),
+          getImageData: vi.fn((_x: number, _y: number, gw: number, gh: number) => {
+            getImageDataCalls++;
+            const data = new Uint8ClampedArray(gw * gh * 4);
+            for (let i = 0; i < gw * gh; i++) data.set([...stripPixel, 255], i * 4);
+            return { data, width: gw, height: gh };
+          }),
+        };
+        return {
+          get width() {
+            return w;
+          },
+          set width(v: number) {
+            w = v;
+          },
+          get height() {
+            return h;
+          },
+          set height(v: number) {
+            h = v;
+          },
+          style: {} as Record<string, string>,
+          getContext(_t: string, opts?: unknown) {
+            ctxOpts.push(opts);
+            return ctx;
+          },
+        };
+      },
+    } as unknown as Document;
+
+    const src = { width: 1000, height: 1000, isConnected: true } as unknown as HTMLCanvasElement;
+    const wrapper = {
+      isConnected: true,
+      querySelector(sel: string) {
+        if (sel.includes(".night-images")) return currentLayer;
+        if (sel.includes("canvas")) return src;
+        return null;
+      },
+      appendChild(el: { remove: ReturnType<typeof vi.fn> }) {
+        currentLayer = el;
+        appended.push(el);
+      },
+    };
+    const div = {
+      closest: () => null,
+      querySelector: () => wrapper,
+    } as unknown as HTMLElement;
+
+    return { div, getImageDataCalls: () => getImageDataCalls, ctxOpts, appended, hasLayer: () => currentLayer !== null };
+  }
+
+  it("defers probing off the synchronous call, uses GPU canvas without willReadFrequently, and deduplicates", async () => {
+    vi.useFakeTimers();
+    const { div, getImageDataCalls, ctxOpts, appended } = setupDom([40, 80, 140]);
+    const coords = [0.1, 0.1, 0.1, 0.4, 0.5, 0.1, 0.6, 0.1, 0.6, 0.4, 0.9, 0.1];
+    keepImages(div, coords, true);
+    // Nothing read synchronously during onPageRendered.
+    expect(getImageDataCalls()).toBe(0);
+    expect(appended).toHaveLength(0);
+
+    // Calling again with identical canvas & coords is a no-op.
+    keepImages(div, coords, true);
+    await vi.advanceTimersByTimeAsync(200);
+    // Both candidate boxes packed into one single strip readback, without willReadFrequently.
+    expect(getImageDataCalls()).toBe(1);
+    expect(ctxOpts[0]).toBeUndefined();
+    expect(appended).toHaveLength(1);
+
+    // Calling again after completion with identical canvas & coords does not re-probe.
+    keepImages(div, coords, true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(getImageDataCalls()).toBe(1);
+  });
+
+  it("cancels an in-flight probe cleanly when turned off", async () => {
+    vi.useFakeTimers();
+    const { div, getImageDataCalls, appended } = setupDom([40, 80, 140]);
+    const coords = [0.1, 0.1, 0.1, 0.4, 0.5, 0.1];
+    keepImages(div, coords, true);
+    keepImages(div, coords, false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(getImageDataCalls()).toBe(0);
+    expect(appended).toHaveLength(0);
   });
 });

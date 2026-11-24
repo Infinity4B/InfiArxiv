@@ -5,7 +5,7 @@ import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { translationFont } from "./appearance";
 import { backdropFor, colorAt, nightInk, type Backdrop, type RGB } from "./backdrop";
-import { coversPage, pagePixels } from "./pagepixels";
+import { coversPage, readPagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type LeadFit, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
@@ -145,6 +145,10 @@ const FIT_GROUP_MAX = 32;
 const FITTED_MAX = 5000;
 /** How long a hovered translation stays after the pointer leaves its box. */
 const HOVER_HIDE_MS = 150;
+/** How long scrolling must stay still before deferred backdrop sampling runs. */
+const SAMPLE_SCROLL_IDLE_MS = 150;
+/** Short coalesce delay when pages render without recent scrolling. */
+const SAMPLE_SETTLE_MS = 50;
 /** The width, in page units, of each layer's scale probe. */
 const PROBE = 1000;
 
@@ -166,11 +170,24 @@ export class Overlay {
   /** Each layer's scale probe. */
   private probes = new WeakMap<HTMLElement, HTMLElement>();
   /** The colour of the page under each block, where it is not white
-   * (sampleBackdrops), as pdf.js drew it, and the pages read. A page that
-   * could not be read (its view out of the document, its canvas not there)
-   * is not among them: it is read as soon as it can be (attach, resized). */
+   * (sampleBackdrops), as pdf.js drew it, and the canvas content key each
+   * page was last read for (strip set + night + drawn). A page that could
+   * not be read (its view out of the document, its canvas not there) has no
+   * entry and is queued again as soon as it can be (attach, resized). */
   private colors = new Map<number, RGB>();
-  private sampled = new Set<number>();
+  private sampledKey = new Map<number, string>();
+  /** Pages for which pdf.js has fired a confirmed canvas draw (drawn === true). */
+  private confirmedDrawn = new Set<number>();
+  /** Pages waiting for deferred, off-scroll backdrop sampling. */
+  private sampleQueue = new Set<number>();
+  private sampleTimer: ReturnType<typeof setTimeout> | undefined;
+  private sampleIdle = 0;
+  private sampleAbort: AbortController | null = null;
+  private samplingPage: number | null = null;
+  private samplingKey = "";
+  private scroller: HTMLElement | null = null;
+  private lastScrollAt = -Infinity;
+  private onScrollBound = () => this.onScroll();
   /** Sees the layers take a size, as a view is put back in the document,
    * and the page of each. */
   private sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => this.resized(entries));
@@ -283,6 +300,7 @@ export class Overlay {
    * selecting the original. */
   track(container: HTMLElement) {
     this.container = container;
+    this.watchScroll(container);
     container.addEventListener("mousemove", (e) => {
       this.point = { x: e.clientX, y: e.clientY };
       // The button may have come up outside the window.
@@ -339,9 +357,11 @@ export class Overlay {
     this.marks.clear();
     this.waits.clear();
     this.flashing = null;
+    this.cancelSampling(true);
     this.pending.clear();
     this.colors.clear();
-    this.sampled.clear();
+    this.sampledKey.clear();
+    this.confirmedDrawn.clear();
     this.stripped.clear();
     this.translatedIds = new Set(doc?.items.keys() ?? []);
     this.links.clear();
@@ -357,7 +377,7 @@ export class Overlay {
     this.visible = v;
     for (const l of this.layers.values()) l.hidden = !v;
     if (v) this.refresh();
-    else (this.closeMagnifier(), this.hideNow());
+    else (this.cancelSampling(true), this.closeMagnifier(), this.hideNow());
     if (changed) {
       this.unstrip();
       this.onStripChange?.(null, true);
@@ -582,28 +602,189 @@ export class Overlay {
       // Taken out with the page's content, the blocks lost what marked them.
       if (!made) this.onBlocks?.((this.doc.byPage.get(page) ?? []).map((b) => b.id).filter((id) => this.els.has(id)));
     }
-    if (drawn === true || !this.sampled.has(page)) this.sampleBackdrops(page, div, layer);
+    if (!this.scroller) this.watchScroll(this.container ?? div.closest<HTMLElement>(".pdf-container"));
+    if (drawn === true) this.confirmedDrawn.add(page);
+    this.queueSample(page);
     this.schedule();
     this.rehover();
   }
 
+  /** watchScroll listens passively to scroll events on the view's scroll
+   * container so backdrop sampling stays silent while scrolling (including
+   * split view's right overlay, which does not call track()). */
+  private watchScroll(el: HTMLElement | null) {
+    if (!el || el === this.scroller) return;
+    this.scroller?.removeEventListener("scroll", this.onScrollBound);
+    this.scroller = el;
+    el.addEventListener("scroll", this.onScrollBound, { passive: true });
+  }
+
+  private onScroll() {
+    this.lastScrollAt = performance.now();
+    if (this.sampleAbort) {
+      // Cancel an in-flight GPU yield so getImageData never runs mid-scroll;
+      // the page stays queued and resumes once scrolling settles.
+      this.sampleAbort.abort();
+      this.sampleAbort = null;
+    }
+    if (this.sampleQueue.size) this.scheduleSample();
+  }
+
+  private sampleKey(page: number): string {
+    return samplePageKey(this.stripped.get(page), this.night, this.confirmedDrawn.has(page));
+  }
+
+  /** queueSample enqueues a page for deferred backdrop sampling unless its
+   * current canvas content (strip set, night state, drawn state) has already
+   * been sampled. */
+  private queueSample(page: number) {
+    const doc = this.doc;
+    if (!doc || !this.visible) return;
+    const key = this.sampleKey(page);
+    if (this.sampledKey.get(page) === key) {
+      this.sampleQueue.delete(page);
+      return;
+    }
+    if (!(doc.byPage.get(page)?.length)) {
+      this.sampledKey.set(page, key);
+      this.sampleQueue.delete(page);
+      return;
+    }
+    if (this.samplingPage === page && this.samplingKey !== key && this.sampleAbort) {
+      this.sampleAbort.abort();
+      this.sampleAbort = null;
+    }
+    this.sampleQueue.add(page);
+    this.scheduleSample();
+  }
+
+  private cancelSampling(clearQueue: boolean) {
+    if (this.sampleTimer !== undefined) {
+      clearTimeout(this.sampleTimer);
+      this.sampleTimer = undefined;
+    }
+    if (this.sampleIdle) {
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(this.sampleIdle);
+      this.sampleIdle = 0;
+    }
+    if (this.sampleAbort) {
+      this.sampleAbort.abort();
+      this.sampleAbort = null;
+    }
+    this.samplingPage = null;
+    this.samplingKey = "";
+    if (clearQueue) this.sampleQueue.clear();
+  }
+
+  /** scheduleSample defers sampling until scrolling has been idle for
+   * SAMPLE_SCROLL_IDLE_MS (or a short coalesce delay when not scrolling),
+   * then runs in an idle slice when available. */
+  private scheduleSample() {
+    if (this.sampleTimer !== undefined) {
+      clearTimeout(this.sampleTimer);
+      this.sampleTimer = undefined;
+    }
+    if (this.sampleIdle) {
+      if (typeof cancelIdleCallback === "function") cancelIdleCallback(this.sampleIdle);
+      this.sampleIdle = 0;
+    }
+    if (!this.sampleQueue.size || !this.doc || !this.visible || this.holdTimer !== undefined || this.sampleAbort) return;
+    const sinceScroll = performance.now() - this.lastScrollAt;
+    const delay = sinceScroll < SAMPLE_SCROLL_IDLE_MS ? Math.max(0, SAMPLE_SCROLL_IDLE_MS - sinceScroll) : SAMPLE_SETTLE_MS;
+    this.sampleTimer = setTimeout(() => {
+      this.sampleTimer = undefined;
+      if (!this.sampleQueue.size || !this.doc || !this.visible || this.holdTimer !== undefined || this.sampleAbort) return;
+      if (performance.now() - this.lastScrollAt < SAMPLE_SCROLL_IDLE_MS) {
+        this.scheduleSample();
+        return;
+      }
+      if (typeof requestIdleCallback === "function") {
+        this.sampleIdle = requestIdleCallback(() => {
+          this.sampleIdle = 0;
+          void this.drainSampleQueue();
+        }, { timeout: 50 });
+      } else {
+        void this.drainSampleQueue();
+      }
+    }, delay);
+  }
+
+  /** drainSampleQueue samples queued pages one at a time, visible pages first,
+   * pausing immediately if scrolling resumes. */
+  private async drainSampleQueue() {
+    if (this.sampleAbort) return;
+    while (this.sampleQueue.size && this.doc && this.visible && this.holdTimer === undefined) {
+      if (performance.now() - this.lastScrollAt < SAMPLE_SCROLL_IDLE_MS) {
+        this.scheduleSample();
+        return;
+      }
+      const viewRect = this.scroller?.getBoundingClientRect();
+      const viewTop = viewRect ? viewRect.top : 0;
+      const viewBottom = viewRect ? viewRect.bottom : (typeof innerHeight === "number" ? innerHeight : 0);
+      const candidates: { page: number; top: number; bottom: number; sized: boolean }[] = [];
+      for (const page of this.sampleQueue) {
+        const layer = this.layers.get(page);
+        if (!layer) {
+          this.sampleQueue.delete(page);
+          continue;
+        }
+        const r = layer.getBoundingClientRect();
+        candidates.push({ page, top: r.top, bottom: r.bottom, sized: r.width > 0 && r.height > 0 });
+      }
+      const next = pickSamplePage(candidates, viewTop, viewBottom);
+      if (next === null) return;
+      this.sampleQueue.delete(next);
+      const layer = this.layers.get(next);
+      const div = layer?.parentElement;
+      if (!layer || !div) continue;
+      const aborted = await this.sampleBackdrops(next, div, layer);
+      if (aborted) return;
+    }
+  }
+
   /** sampleBackdrops reads the colour under each block of a page from its
-   * canvas: the canvas is read once, scaled to the page's units, and the
-   * blocks are looked up in that. A page that cannot be read now keeps the
-   * colours it has (none, until it is first read), and is not taken as
-   * read: its layer has no size out of the document, and a page whose
-   * drawing was cancelled has no canvas until pdf.js draws it again. */
-  private sampleBackdrops(page: number, div: HTMLElement, layer: HTMLElement) {
+   * canvas via an asynchronous GPU downscale (readPagePixels) so the main
+   * thread never stalls on a full-canvas readback. Blocks keep their previous
+   * colour (or default white) until the read resolves, updating only when the
+   * sampled colour changed. Returns true if aborted mid-flight (e.g. scroll
+   * resumed). */
+  private async sampleBackdrops(page: number, div: HTMLElement, layer: HTMLElement): Promise<boolean> {
     const doc = this.doc;
     const probe = this.probes.get(layer);
-    if (!doc || !probe) return;
+    if (!doc || !probe || !this.visible) return false;
+    const key = this.sampleKey(page);
+    if (this.sampledKey.get(page) === key) return false;
     const scale = probe.getBoundingClientRect().width / PROBE;
     const r = layer.getBoundingClientRect();
-    if (!(scale > 0) || !r.width || !r.height) return;
+    if (!(scale > 0) || !r.width || !r.height) return false;
     const canvas = pageCanvas(div, r);
-    const read = canvas && pagePixels(canvas, r.width / scale, r.height / scale);
-    if (!read) return;
-    this.sampled.add(page);
+    if (!canvas) return false;
+    const ac = new AbortController();
+    this.sampleAbort = ac;
+    this.samplingPage = page;
+    this.samplingKey = key;
+    let read;
+    try {
+      read = await readPagePixels(canvas, r.width / scale, r.height / scale, { signal: ac.signal });
+    } finally {
+      if (this.sampleAbort === ac) this.sampleAbort = null;
+      if (this.samplingPage === page) {
+        this.samplingPage = null;
+        this.samplingKey = "";
+      }
+    }
+    if (ac.signal.aborted) {
+      if (doc === this.doc && this.visible && this.layers.get(page) === layer && this.sampledKey.get(page) !== this.sampleKey(page)) {
+        this.sampleQueue.add(page);
+      }
+      return true;
+    }
+    if (!read || doc !== this.doc || !this.visible || this.layers.get(page) !== layer) return false;
+    if (this.sampleKey(page) !== key) {
+      this.sampleQueue.add(page);
+      return false;
+    }
+    this.sampledKey.set(page, key);
     for (const b of doc.byPage.get(page) ?? []) {
       const was = this.colors.get(b.id);
       const now = colorAt(read.img, { x: b.x * read.k, y: b.y * read.k, w: b.w * read.k, h: b.h * read.k });
@@ -612,20 +793,21 @@ export class Overlay {
       else this.colors.delete(b.id);
       this.repaint(b.id);
     }
+    return false;
   }
 
-  /** resized reads the pages whose layers have just taken a size, if they
-   * could not be read before: a view taken out of the document (the reader
-   * away, or split view closed) is put back where it was, and pdf.js does
-   * not draw its pages again, so attach is not called for them. */
+  /** resized queues pages whose layers have just taken a size, if they could
+   * not be read before: a view taken out of the document (the reader away, or
+   * split view closed) is put back where it was, and pdf.js does not draw its
+   * pages again, so attach is not called for them. */
   private resized(entries: ResizeObserverEntry[]) {
     if (!this.doc || !this.visible) return;
     for (const e of entries) {
       const layer = e.target as HTMLElement;
       const page = this.layerPages.get(layer);
       const div = layer.parentElement;
-      if (page === undefined || this.layers.get(page) !== layer || this.sampled.has(page) || !div) continue;
-      if (e.contentRect.width > 0 && e.contentRect.height > 0) this.sampleBackdrops(page, div, layer);
+      if (page === undefined || this.layers.get(page) !== layer || !div) continue;
+      if (e.contentRect.width > 0 && e.contentRect.height > 0) this.queueSample(page);
     }
   }
 
@@ -884,10 +1066,12 @@ export class Overlay {
   hold(ms: number) {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
+    this.cancelSampling(false);
     clearTimeout(this.holdTimer);
     this.holdTimer = setTimeout(() => {
       this.holdTimer = undefined;
       this.schedule();
+      this.scheduleSample();
     }, ms);
   }
 
@@ -1058,6 +1242,9 @@ export class Overlay {
 
   dispose() {
     this.setDoc(null);
+    this.cancelSampling(true);
+    this.scroller?.removeEventListener("scroll", this.onScrollBound);
+    this.scroller = null;
     cancelAnimationFrame(this.frame);
     cancelAnimationFrame(this.hoverFrame);
     clearTimeout(this.holdTimer);
@@ -1112,6 +1299,43 @@ function flashMark(m: HTMLElement) {
   void m.offsetWidth;
   m.classList.add("flash");
   m.addEventListener("animationend", () => m.classList.remove("flash"), { once: true });
+}
+
+/** samplePageKey builds the deduplication key for a page's backdrop sampling:
+ * the sorted stripped block IDs, whether night mode is active, and whether a
+ * confirmed canvas draw (drawn === true) has completed for the page. */
+export function samplePageKey(stripped: ReadonlySet<number> | undefined, night: boolean, confirmedDrawn: boolean): string {
+  const ids = stripped?.size ? [...stripped].sort((a, b) => a - b).join(",") : "";
+  return `${ids}|${night ? 1 : 0}|${confirmedDrawn ? 1 : 0}`;
+}
+
+/** pickSamplePage chooses the next queued page to sample: visible pages (overlapping
+ * [viewTop, viewBottom]) come first, ordered by distance from the viewport centre,
+ * followed by off-screen sized pages closest to the viewport centre. */
+export function pickSamplePage(
+  candidates: readonly { page: number; top: number; bottom: number; sized: boolean }[],
+  viewTop: number,
+  viewBottom: number,
+): number | null {
+  if (!candidates.length) return null;
+  const mid = (viewTop + viewBottom) / 2;
+  let best: (typeof candidates)[number] | null = null;
+  let bestVisible = false;
+  let bestDist = Infinity;
+  for (const c of candidates) {
+    const visible = c.sized && c.bottom > viewTop && c.top < viewBottom;
+    const dist = c.sized ? Math.abs((c.top + c.bottom) / 2 - mid) : Infinity;
+    if (
+      !best ||
+      (visible && !bestVisible) ||
+      (visible === bestVisible && (dist < bestDist || (dist === bestDist && c.page < best.page)))
+    ) {
+      best = c;
+      bestVisible = visible;
+      bestDist = dist;
+    }
+  }
+  return best ? best.page : null;
 }
 
 /** pageCanvas returns the canvas pdf.js drew a page on whole, the one that

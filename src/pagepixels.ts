@@ -1,7 +1,13 @@
-// The pixels of a page pdf.js drew, read once, at the page's own units.
+// The pixels of a page pdf.js drew, downscaled on a GPU intermediate canvas
+// and read back asynchronously so the main thread never stalls on a full-size
+// GPU-to-CPU readback.
 
 /** The most pixels read: a poster-sized page is read smaller. */
 const MAX_PIXELS = 1_500_000;
+
+/** How long to let the GPU process finish a queued downscale blit before
+ * reading back the small intermediate canvas. */
+export const GPU_SETTLE_MS = 50;
 
 export interface PagePixels {
   img: ImageData;
@@ -28,33 +34,86 @@ export function coversPage(c: ScreenBox, page: ScreenBox): boolean {
   return near(c.left, page.left) && near(c.top, page.top) && near(c.right, page.right) && near(c.bottom, page.bottom);
 }
 
-let scratch: HTMLCanvasElement | null = null;
-
-/** pagePixels reads a page's canvas, scaled to one pixel per unit of the
- * page (w × h units, as the blocks are placed in), by one copy and one
- * read, not one read for each place looked at. It is null if the canvas is
- * not drawn yet, or cannot be read (tainted, or out of memory). */
-export function pagePixels(canvas: HTMLCanvasElement, w: number, h: number): PagePixels | null {
-  if (!(w > 0 && h > 0) || !canvas.width || !canvas.height) return null;
+/** pixelSize computes the target pixel dimensions for reading a page of size
+ * w × h (in page units), capped at MAX_PIXELS. */
+export function pixelSize(w: number, h: number): { width: number; height: number; k: number } | null {
+  if (!(w > 0 && h > 0)) return null;
   const k = Math.min(1, Math.sqrt(MAX_PIXELS / (w * h)));
-  const pw = Math.max(1, Math.round(w * k));
-  const ph = Math.max(1, Math.round(h * k));
+  const width = Math.max(1, Math.round(w * k));
+  const height = Math.max(1, Math.round(h * k));
+  return { width, height, k: width / w };
+}
+
+/** yieldGpu yields across an animation frame (when available) and a short
+ * timer so the GPU process can finish queued 2D canvas blits off the main
+ * thread before a small getImageData readback. Returns false if aborted. */
+export function yieldGpu(ms = GPU_SETTLE_MS, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let rafId = 0;
+    const finish = (ok: boolean) => {
+      if (timer !== undefined) clearTimeout(timer);
+      if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(ok);
+    };
+    const onAbort = () => finish(false);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const startTimer = () => {
+      if (signal?.aborted) return finish(false);
+      if (ms <= 0) return finish(true);
+      timer = setTimeout(() => finish(!signal?.aborted), ms);
+    };
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        startTimer();
+      });
+    } else {
+      startTimer();
+    }
+  });
+}
+
+/** readPagePixels downscales a page's GPU canvas onto a fresh small GPU-backed
+ * intermediate canvas (without willReadFrequently), yields so the GPU finishes
+ * the blit off the main thread, and then reads back only the small surface.
+ * Releasing the temporary canvas immediately avoids WebKit demoting a reused
+ * canvas to CPU after getImageData. Returns null if aborted, empty, or tainted. */
+export async function readPagePixels(
+  canvas: HTMLCanvasElement,
+  w: number,
+  h: number,
+  opts?: { signal?: AbortSignal; settleMs?: number },
+): Promise<PagePixels | null> {
+  const signal = opts?.signal;
+  if (signal?.aborted || !canvas.width || !canvas.height) return null;
+  const size = pixelSize(w, h);
+  if (!size) return null;
+  let tmp: HTMLCanvasElement | null = null;
   try {
-    scratch ??= document.createElement("canvas");
-    // Setting a size clears the canvas and drops its pixels: only when it changes.
-    if (scratch.width !== pw) scratch.width = pw;
-    if (scratch.height !== ph) scratch.height = ph;
-    const ctx = scratch.getContext("2d", { willReadFrequently: true });
+    tmp = document.createElement("canvas");
+    tmp.width = size.width;
+    tmp.height = size.height;
+    // Omit willReadFrequently so drawImage stays a fast GPU-to-GPU blit.
+    const ctx = tmp.getContext("2d");
     if (!ctx) return null;
     // The canvas is opaque white where nothing is drawn; this is for the
     // moments it is not.
     ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, pw, ph);
+    ctx.fillRect(0, 0, size.width, size.height);
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, pw, ph);
-    return { img: ctx.getImageData(0, 0, pw, ph), k: pw / w };
+    ctx.imageSmoothingQuality = "medium";
+    ctx.drawImage(canvas, 0, 0, canvas.width, canvas.height, 0, 0, size.width, size.height);
+    if (!(await yieldGpu(opts?.settleMs, signal))) return null;
+    return { img: ctx.getImageData(0, 0, size.width, size.height), k: size.k };
   } catch {
     return null;
+  } finally {
+    if (tmp) {
+      tmp.width = 0;
+      tmp.height = 0;
+    }
   }
 }
