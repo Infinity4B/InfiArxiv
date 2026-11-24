@@ -20,6 +20,7 @@ layout.ts、reader.ts、overlay.ts、pdfview.ts、pdfexport.ts 都超过 1000 �
 
 - 临时文件放仓库根的 `scratch/`（已 gitignore）。不要用点开头的目录，vitest 会跳过；不要改 `.git/info/exclude`，所有 worktree 共用它。
 - 回归用的论文：2606.18363、2306.14048、2605.29713，在 `~/Library/Application Support/InfiArxiv/library/<id>/`（paper.pdf、layout.json、translation.*.json）。先复制到 `scratch/`，不要改原件。
+- 复用的验证工具（准备副本、WebKit 阅读器截图/DOM 检查、PDF 导出、layout 回归对比、本地 mock 模型）见 `scripts/harness/README.md`，不要从零重写。
 - `node scripts/layout-dump.ts paper.pdf` 打印识别出的段落。
 - 看截图或渲染出的页面：交给用轻量模型（如 Haiku、Flash）的子代理去看，告诉它看什么，再根据它的描述行动；不要用当前模型直接读图片。能用像素数值比较的就不用看图。
 - 测试不花用户的 API key，用本地 mock 服务代替模型。

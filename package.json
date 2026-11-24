@@ -11,7 +11,10 @@
     "typecheck": "tsc --noEmit",
     "postinstall": "node scripts/copy-pdfjs-assets.mjs",
     "test": "vitest run --dir src",
-    "check": "sh scripts/check.sh"
+    "check": "sh scripts/check.sh",
+    "harness:export": "node --experimental-transform-types --disable-warning=ExperimentalWarning scripts/harness/export.ts",
+    "harness:mock-llm": "node scripts/harness/mock-llm.ts",
+    "harness:reader": "node scripts/harness/reader.ts"
   },
   "dependencies": {
     "@pdf-lib/fontkit": "^1.1.1",
