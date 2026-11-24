@@ -13,7 +13,7 @@
 // outlined, pattern-filled and Type3 fonts per glyph, keeps exact text advance
 // for neighbours on the same line, and reports per-block stripped counts so
 // unreadable/scanned blocks fall back cleanly to sampled-colour covers.
-import { mul } from "./layout";
+import { matchesUnderline, mul, type Rule } from "./layout";
 import type { Rect } from "./links";
 import type { Block } from "./mygo";
 
@@ -22,10 +22,37 @@ export const STRIP_OPS = {
   save: 10,
   restore: 11,
   transform: 12,
+  stroke: 20,
+  closeStroke: 21,
+  fill: 22,
+  eoFill: 23,
+  fillStroke: 24,
+  eoFillStroke: 25,
+  closeFillStroke: 26,
+  closeEOFillStroke: 27,
+  endPath: 28,
+  clip: 29,
+  eoClip: 30,
   showText: 44,
+  paintFormXObjectBegin: 74,
   beginAnnotation: 80,
   endAnnotation: 81,
+  constructPath: 91,
 } as const;
+
+const PAINTED_OPS = new Set<number>([
+  STRIP_OPS.stroke,
+  STRIP_OPS.closeStroke,
+  STRIP_OPS.fill,
+  STRIP_OPS.eoFill,
+  STRIP_OPS.fillStroke,
+  STRIP_OPS.eoFillStroke,
+  STRIP_OPS.closeFillStroke,
+  STRIP_OPS.closeEOFillStroke,
+]);
+const STROKED_ONLY_OPS = new Set<number>([STRIP_OPS.stroke, STRIP_OPS.closeStroke]);
+/** DrawOPS tags in pdf.js's constructPath data buffer. */
+const DRAW_MOVE = 0, DRAW_LINE = 1, DRAW_CURVE = 2, DRAW_QUAD = 3, DRAW_CLOSE = 4;
 
 /** Slack, in top-left page units, around a translated block's box for a
  * glyph's centre, matching strip.ts. */
@@ -42,10 +69,12 @@ export interface StripZone {
 
 /** What a page's render should strip: the translated blocks' boxes, the boxes
  * of untranslated blocks on the same page (protected from a neighbour's slack),
- * and a canonical key that changes iff the set of translated block IDs changes. */
+ * the original PDF underline rules belonging to translated blocks, and a
+ * canonical key that changes iff the set of translated block IDs changes. */
 export interface StripPagePlan {
   zones: readonly StripZone[];
   others: readonly Rect[];
+  underlines: readonly Rect[];
   key: string;
 }
 
@@ -54,18 +83,20 @@ export interface StripPagePlan {
 export function buildStripPlan(blocks: readonly Block[], hasTranslation: (id: number) => boolean): StripPagePlan {
   const zones: StripZone[] = [];
   const others: Rect[] = [];
+  const underlines: Rect[] = [];
   const ids: number[] = [];
   for (const b of blocks) {
     const box: Rect = { x: b.x, y: b.y, w: b.w, h: b.h };
     if (hasTranslation(b.id)) {
       zones.push({ id: b.id, box });
+      if (b.underlines?.length) underlines.push(...b.underlines);
       ids.push(b.id);
     } else {
       others.push(box);
     }
   }
   ids.sort((a, b) => a - b);
-  return { zones, others, key: ids.join(",") };
+  return { zones, others, underlines, key: ids.join(",") };
 }
 
 const inRect = (r: Rect, x: number, y: number, pad: number) =>
@@ -277,6 +308,185 @@ export function filterGlyphs(
   return { glyphs: out, changed: true, allStripped: false, totalWidth: 0 };
 }
 
+function boxOf(m: readonly number[], x0: number, y0: number, x1: number, y1: number): Rule {
+  const [ax, ay] = apply(m, x0, y0);
+  const [bx, by] = apply(m, x1, y0);
+  const [cx, cy] = apply(m, x0, y1);
+  const [dx, dy] = apply(m, x1, y1);
+  return {
+    x0: Math.min(ax, bx, cx, dx),
+    x1: Math.max(ax, bx, cx, dx),
+    y0: Math.min(ay, by, cy, dy),
+    y1: Math.max(ay, by, cy, dy),
+  };
+}
+
+const intersectClip = (c: Rule | null, b: Rule): Rule =>
+  c ? { x0: Math.max(c.x0, b.x0), x1: Math.min(c.x1, b.x1), y0: Math.max(c.y0, b.y0), y1: Math.min(c.y1, b.y1) } : b;
+
+function drawDataBounds(d: ArrayLike<number>): [number, number, number, number] | null {
+  let b: [number, number, number, number] | null = null;
+  const pt = (x: number, y: number) => {
+    if (!b) b = [x, y, x, y];
+    else {
+      b[0] = Math.min(b[0], x);
+      b[1] = Math.min(b[1], y);
+      b[2] = Math.max(b[2], x);
+      b[3] = Math.max(b[3], y);
+    }
+  };
+  for (let k = 0; k < d.length; ) {
+    const tag = d[k++]!;
+    const pts = tag === DRAW_MOVE || tag === DRAW_LINE ? 1 : tag === DRAW_CURVE ? 3 : tag === DRAW_QUAD ? 2 : tag === DRAW_CLOSE ? 0 : -1;
+    if (pts < 0) break;
+    for (let j = 0; j < pts; j++, k += 2) pt(d[k]!, d[k + 1]!);
+  }
+  return b;
+}
+
+export type FilterPathResult =
+  | { kind: "keep" }
+  | { kind: "drop" }
+  | { kind: "partial"; data: Float32Array; minMax: Float32Array };
+
+const KEEP_PATH: FilterPathResult = { kind: "keep" };
+const DROP_PATH: FilterPathResult = { kind: "drop" };
+
+/** filterUnderlinePath checks the subpaths of a pdf.js constructPath call
+ * against underlines (in top-left page units). Returns "keep" if no subpath
+ * matches, "drop" if every subpath matches, or "partial" with a filtered
+ * DrawOPS buffer and minMax containing only the non-matching subpaths. */
+export function filterUnderlinePath(
+  data: ArrayLike<number>,
+  op: number,
+  ctm: readonly number[],
+  lineWidth: number,
+  clip: Rule | null,
+  underlines: readonly Rect[],
+): FilterPathResult {
+  if (!PAINTED_OPS.has(op) || !underlines.length || !data.length) return KEEP_PATH;
+  const sx = Math.hypot(ctm[0]!, ctm[1]!);
+  const sy = Math.hypot(ctm[2]!, ctm[3]!);
+  const upright = sx > 0 && sy > 0 && Math.abs(ctm[1]!) <= 0.01 * sx && Math.abs(ctm[2]!) <= 0.01 * sy;
+  if (!upright) return KEEP_PATH;
+
+  interface Sub {
+    start: number;
+    end: number;
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+    hasPoint: boolean;
+    curved: boolean;
+  }
+  const subs: Sub[] = [];
+  let cur: Sub | null = null;
+  const pt = (s: Sub, x: number, y: number) => {
+    if (!s.hasPoint) {
+      s.x0 = s.x1 = x;
+      s.y0 = s.y1 = y;
+      s.hasPoint = true;
+    } else {
+      s.x0 = Math.min(s.x0, x);
+      s.y0 = Math.min(s.y0, y);
+      s.x1 = Math.max(s.x1, x);
+      s.y1 = Math.max(s.y1, y);
+    }
+  };
+  for (let k = 0; k < data.length; ) {
+    const start = k;
+    const tag = data[k++]!;
+    switch (tag) {
+      case DRAW_MOVE:
+        cur = { start, end: k + 2, x0: 0, y0: 0, x1: 0, y1: 0, hasPoint: false, curved: false };
+        pt(cur, data[k++]!, data[k++]!);
+        subs.push(cur);
+        break;
+      case DRAW_LINE:
+        if (!cur) {
+          cur = { start, end: k + 2, x0: 0, y0: 0, x1: 0, y1: 0, hasPoint: false, curved: false };
+          subs.push(cur);
+        }
+        pt(cur, data[k++]!, data[k++]!);
+        cur.end = k;
+        break;
+      case DRAW_CURVE:
+        if (!cur) {
+          cur = { start, end: k + 6, x0: 0, y0: 0, x1: 0, y1: 0, hasPoint: false, curved: true };
+          subs.push(cur);
+        }
+        cur.curved = true;
+        pt(cur, data[k++]!, data[k++]!);
+        pt(cur, data[k++]!, data[k++]!);
+        pt(cur, data[k++]!, data[k++]!);
+        cur.end = k;
+        break;
+      case DRAW_QUAD:
+        if (!cur) {
+          cur = { start, end: k + 4, x0: 0, y0: 0, x1: 0, y1: 0, hasPoint: false, curved: true };
+          subs.push(cur);
+        }
+        cur.curved = true;
+        pt(cur, data[k++]!, data[k++]!);
+        pt(cur, data[k++]!, data[k++]!);
+        cur.end = k;
+        break;
+      case DRAW_CLOSE:
+        if (cur) cur.end = k;
+        break;
+      default:
+        return KEEP_PATH;
+    }
+  }
+  if (!subs.length) return KEEP_PATH;
+
+  const thick = STROKED_ONLY_OPS.has(op) ? lineWidth * sy : 0;
+  let hits = 0;
+  const matched = subs.map((s) => {
+    if (!s.hasPoint || s.curved) return false;
+    const b = boxOf(ctm, s.x0, s.y0, s.x1, s.y1);
+    const r: Rule = { x0: b.x0, x1: b.x1, y0: b.y0 - thick / 2, y1: b.y1 + thick / 2 };
+    if (clip) {
+      const mid = (r.y0 + r.y1) / 2;
+      if (mid < clip.y0 || mid > clip.y1) return false;
+      r.x0 = Math.max(r.x0, clip.x0);
+      r.x1 = Math.min(r.x1, clip.x1);
+    }
+    const ok = matchesUnderline(r, underlines);
+    if (ok) hits++;
+    return ok;
+  });
+
+  if (hits === 0) return KEEP_PATH;
+  if (hits === subs.length) return DROP_PATH;
+
+  let len = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < subs.length; i++) {
+    if (matched[i]) continue;
+    const s = subs[i]!;
+    len += s.end - s.start;
+    if (s.hasPoint) {
+      minX = Math.min(minX, s.x0);
+      minY = Math.min(minY, s.y0);
+      maxX = Math.max(maxX, s.x1);
+      maxY = Math.max(maxY, s.y1);
+    }
+  }
+  const out = new Float32Array(len);
+  let at = 0;
+  for (let i = 0; i < subs.length; i++) {
+    if (matched[i]) continue;
+    const s = subs[i]!;
+    for (let j = s.start; j < s.end; j++) out[at++] = data[j]!;
+  }
+  return { kind: "partial", data: out, minMax: new Float32Array([minX, minY, maxX, maxY]) };
+}
+
 // ------------------------------------------------ pdf.js CanvasGraphics hook
 
 interface GfxFont {
@@ -300,16 +510,23 @@ interface GfxState {
   charSpacing: number;
   wordSpacing: number;
   textRenderingMode: number;
+  lineWidth?: number;
 }
 
 interface CanvasGraphicsLike {
   current: GfxState;
   stateStack: unknown[];
   contentVisible: boolean;
+  pendingClip?: unknown;
+  _pathCache?: Map<number, unknown>;
   save(opIdx?: number): void;
   restore(opIdx?: number): void;
   transform(opIdx: number, a: number, b: number, c: number, d: number, e: number, f: number): void;
   showText(opIdx: number, glyphs: (PdfGlyph | number)[]): void;
+  clip?(opIdx: number): void;
+  eoClip?(opIdx: number): void;
+  paintFormXObjectBegin?(opIdx: number, matrix: ArrayLike<number> | null, bbox: ArrayLike<number> | null): void;
+  constructPath?(opIdx: number, op: number, data: ArrayLike<number>[] | null, minMax: ArrayLike<number> | null): void;
   beginAnnotation?(opIdx: number, ...args: unknown[]): void;
   endAnnotation?(opIdx: number, ...args: unknown[]): void;
   [op: number]: ((...args: unknown[]) => unknown) | undefined;
@@ -326,18 +543,21 @@ interface RenderTaskLike {
 }
 
 /** installGlyphStripper wraps one CanvasGraphics instance so its showText calls
- * skip glyphs inside plan.zones, returning the live per-zone found counts. */
+ * skip glyphs inside plan.zones and its constructPath calls skip original
+ * underline paths in plan.underlines, returning the live per-zone found counts. */
 export function installGlyphStripper(
   gfx: CanvasGraphicsLike,
   vpTransform: readonly number[],
   plan: StripPagePlan,
 ): number[] {
   const found = new Array<number>(plan.zones.length).fill(0);
-  if (!plan.zones.length) return found;
+  if (!plan.zones.length && !plan.underlines.length) return found;
 
   let ctm: number[] = Array.from(vpTransform);
-  const stack: number[][] = [];
+  let clip: Rule | null = null;
+  const stack: { ctm: number[]; clip: Rule | null }[] = [];
   let inAnnotation = 0;
+  let clipNext = false;
 
   const origSave = gfx.save;
   const origRestore = gfx.restore;
@@ -347,13 +567,17 @@ export function installGlyphStripper(
   const origEndAnnot = gfx.endAnnotation;
 
   const save = function (this: CanvasGraphicsLike, opIdx?: number) {
-    stack.push(ctm);
+    stack.push({ ctm, clip });
     return origSave.call(this, opIdx);
   };
   const restore = function (this: CanvasGraphicsLike, opIdx?: number) {
     // Mirror CanvasGraphics.restore's empty-stack guard so our CTM stack never
     // drifts out of sync on malformed PDFs with extra Q operators.
-    if (this.stateStack.length > 0 && stack.length > 0) ctm = stack.pop()!;
+    if (this.stateStack.length > 0 && stack.length > 0) {
+      const prev = stack.pop()!;
+      ctm = prev.ctm;
+      clip = prev.clip;
+    }
     return origRestore.call(this, opIdx);
   };
   const transform = function (this: CanvasGraphicsLike, opIdx: number, a: number, b: number, c: number, d: number, e: number, f: number) {
@@ -422,6 +646,76 @@ export function installGlyphStripper(
     };
     gfx.endAnnotation = endAnnotation;
     gfx[STRIP_OPS.endAnnotation] = endAnnotation as (...args: unknown[]) => unknown;
+  }
+
+  if (plan.underlines.length > 0) {
+    const origClip = gfx.clip ?? (gfx[STRIP_OPS.clip] as CanvasGraphicsLike["clip"]);
+    if (origClip) {
+      const onClip = function (this: CanvasGraphicsLike, opIdx: number) {
+        clipNext = true;
+        return origClip.call(this, opIdx);
+      };
+      gfx.clip = onClip;
+      gfx[STRIP_OPS.clip] = onClip as (...args: unknown[]) => unknown;
+    }
+    const origEoClip = gfx.eoClip ?? (gfx[STRIP_OPS.eoClip] as CanvasGraphicsLike["eoClip"]);
+    if (origEoClip) {
+      const onEoClip = function (this: CanvasGraphicsLike, opIdx: number) {
+        clipNext = true;
+        return origEoClip.call(this, opIdx);
+      };
+      gfx.eoClip = onEoClip;
+      gfx[STRIP_OPS.eoClip] = onEoClip as (...args: unknown[]) => unknown;
+    }
+    const origFormBegin = gfx.paintFormXObjectBegin ?? (gfx[STRIP_OPS.paintFormXObjectBegin] as CanvasGraphicsLike["paintFormXObjectBegin"]);
+    if (origFormBegin) {
+      const paintFormXObjectBegin = function (this: CanvasGraphicsLike, opIdx: number, matrix: ArrayLike<number> | null, bbox: ArrayLike<number> | null) {
+        const res = origFormBegin.call(this, opIdx, matrix, bbox);
+        if (this.contentVisible && bbox && bbox.length === 4) {
+          clip = intersectClip(clip, boxOf(ctm, bbox[0]!, bbox[1]!, bbox[2]!, bbox[3]!));
+        }
+        return res;
+      };
+      gfx.paintFormXObjectBegin = paintFormXObjectBegin;
+      gfx[STRIP_OPS.paintFormXObjectBegin] = paintFormXObjectBegin as (...args: unknown[]) => unknown;
+    }
+    const origConstructPath = gfx.constructPath ?? (gfx[STRIP_OPS.constructPath] as CanvasGraphicsLike["constructPath"]);
+    if (origConstructPath) {
+      const constructPath = function (
+        this: CanvasGraphicsLike,
+        opIdx: number,
+        op: number,
+        data: ArrayLike<number>[] | null,
+        minMax: ArrayLike<number> | null,
+      ) {
+        const buf = data?.[0];
+        if (clipNext) {
+          const b = minMax && minMax.length === 4 ? [minMax[0]!, minMax[1]!, minMax[2]!, minMax[3]!] : buf ? drawDataBounds(buf) : null;
+          if (b) clip = intersectClip(clip, boxOf(ctm, b[0]!, b[1]!, b[2]!, b[3]!));
+          clipNext = false;
+        }
+        if (inAnnotation > 0 || !this.contentVisible || !buf) {
+          return origConstructPath.call(this, opIdx, op, data, minMax);
+        }
+        const lw = typeof this.current?.lineWidth === "number" ? this.current.lineWidth : 1;
+        const res = filterUnderlinePath(buf, op, ctm, lw, clip, plan.underlines);
+        if (res.kind === "keep") return origConstructPath.call(this, opIdx, op, data, minMax);
+        if (res.kind === "drop") return origConstructPath.call(this, opIdx, STRIP_OPS.endPath, data, minMax);
+        // Partial match: apply any pending clip using the original full path
+        // first, then paint only the kept subpaths without mutating the shared
+        // operatorList _pathCache (which split views and original peeks share).
+        if (this.pendingClip) origConstructPath.call(this, opIdx, STRIP_OPS.endPath, data, minMax);
+        const savedCache = this._pathCache;
+        if (savedCache) this._pathCache = new Map();
+        try {
+          return origConstructPath.call(this, opIdx, op, [res.data], res.minMax);
+        } finally {
+          if (savedCache) this._pathCache = savedCache;
+        }
+      };
+      gfx.constructPath = constructPath;
+      gfx[STRIP_OPS.constructPath] = constructPath as (...args: unknown[]) => unknown;
+    }
   }
 
   return found;

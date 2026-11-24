@@ -184,6 +184,6 @@ describe("inks and tags", () => {
   });
 
   it("is a new version of the layout", () => {
-    expect(LAYOUT_VERSION).toBe(13);
+    expect(LAYOUT_VERSION).toBe(14);
   });
 });

@@ -32,6 +32,7 @@ export interface Block {
   align?: string;
   text: string;
   next?: number;
+  underlines?: Rect[];
 }
 
 /** Category is an arXiv subject to browse. */
@@ -252,6 +253,13 @@ export interface Provider {
   format: Format;
   baseURL: string;
   hasKey: boolean;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface Request {

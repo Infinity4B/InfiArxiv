@@ -7,6 +7,7 @@ import {
   attachGlyphStripper,
   buildStripPlan,
   filterGlyphs,
+  filterUnderlinePath,
   installGlyphStripper,
   linkInBoxes,
   zoneForPoint,
@@ -57,12 +58,9 @@ const glyph = (ch: string, width = 500, extra: Partial<PdfGlyph> = {}): PdfGlyph
 
 describe("STRIP_OPS", () => {
   it("matches pdfjs-dist OPS numeric values", () => {
-    expect(STRIP_OPS.save).toBe(pdfjs.OPS.save);
-    expect(STRIP_OPS.restore).toBe(pdfjs.OPS.restore);
-    expect(STRIP_OPS.transform).toBe(pdfjs.OPS.transform);
-    expect(STRIP_OPS.showText).toBe(pdfjs.OPS.showText);
-    expect(STRIP_OPS.beginAnnotation).toBe(pdfjs.OPS.beginAnnotation);
-    expect(STRIP_OPS.endAnnotation).toBe(pdfjs.OPS.endAnnotation);
+    for (const [name, value] of Object.entries(STRIP_OPS)) {
+      expect(value, name).toBe(pdfjs.OPS[name as keyof typeof pdfjs.OPS]);
+    }
   });
 });
 
@@ -346,6 +344,179 @@ describe("installGlyphStripper and attachGlyphStripper", () => {
     await renderTask.promise;
     expect(reported).toEqual([[3]]);
     expect([...hook.stripped()]).toEqual([3]);
+  });
+
+  it("collects underlines only for translated blocks in buildStripPlan", () => {
+    const uA = { x: 108, y: 528.27, w: 113.76, h: 0.4 };
+    const uB = { x: 108, y: 588.29, w: 125.94, h: 0.4 };
+    const plan = buildStripPlan(
+      [
+        { ...blk(10, 107, 517, 397, 54), underlines: [uA] },
+        { ...blk(11, 107, 577, 397, 54), underlines: [uB] },
+      ],
+      (id) => id === 10,
+    );
+    expect(plan.underlines).toEqual([uA]);
+  });
+
+  it("filterUnderlinePath drops matching underlines, keeps other rules, and splits mixed paths", () => {
+    const vp = [1, 0, 0, -1, 0, 792];
+    const M = 0, L = 1, C = 2, Z = 4;
+    const rectOps = (x: number, y: number, w: number, h: number) => [M, x, y, L, x + w, y, L, x + w, y + h, L, x, y + h, Z];
+    const underline = { x: 108, y: 528.27, w: 113.76, h: 0.4 };
+    // Stroked line at PDF y=263.534 with lineWidth=0.398 -> page y=528.267..528.665
+    const strokeBuf = new Float32Array([M, 108, 263.534, L, 221.762, 263.534]);
+    expect(filterUnderlinePath(strokeBuf, STRIP_OPS.stroke, vp, 0.398, null, [underline])).toEqual({ kind: "drop" });
+    // Footnote rule at PDF y=82.651 -> kept
+    const footBuf = new Float32Array([M, 108, 82.651, L, 251.462, 82.651]);
+    expect(filterUnderlinePath(footBuf, STRIP_OPS.stroke, vp, 0.398, null, [underline])).toEqual({ kind: "keep" });
+    // Shaded box covering the area -> kept
+    const boxBuf = new Float32Array(rectOps(100, 220, 400, 60));
+    expect(filterUnderlinePath(boxBuf, STRIP_OPS.fill, vp, 1, null, [underline])).toEqual({ kind: "keep" });
+    // Curved path -> kept
+    const curveBuf = new Float32Array([M, 108, 263.5, C, 140, 263.5, 180, 263.5, 221.76, 263.5]);
+    expect(filterUnderlinePath(curveBuf, STRIP_OPS.stroke, vp, 0.4, null, [underline])).toEqual({ kind: "keep" });
+    // Rotated CTM -> kept
+    expect(filterUnderlinePath(strokeBuf, STRIP_OPS.stroke, [0, 1, 1, 0, 0, 0], 0.4, null, [underline])).toEqual({ kind: "keep" });
+    // Mixed path: underline + table rule -> only table rule remains
+    const tableRule = rectOps(108, 400, 300, 0.6);
+    const mixed = new Float32Array([...rectOps(108, 263.33, 113.76, 0.4), ...tableRule]);
+    const partial = filterUnderlinePath(mixed, STRIP_OPS.fill, vp, 1, null, [underline]);
+    expect(partial.kind).toBe("partial");
+    if (partial.kind === "partial") {
+      expect(Array.from(partial.data)).toEqual(Array.from(new Float32Array(tableRule)));
+      expect(Array.from(partial.minMax)).toEqual(Array.from(new Float32Array([108, 400, 408, 400.6])));
+    }
+  });
+
+  it("installGlyphStripper skips translated underline paths, preserves clips, shared _pathCache, annotations and other rules", () => {
+    const M = 0, L = 1, Z = 4;
+    const rectOps = (x: number, y: number, w: number, h: number) => [M, x, y, L, x + w, y, L, x + w, y + h, L, x, y + h, Z];
+    const drawn: { opIdx: number; op: number; data: number[] | null; cacheShared: boolean }[] = [];
+    const sharedCache = new Map<number, unknown>([[5, "orig-cached-path"]]);
+    const gfx: {
+      current: {
+        font: { vertical: boolean };
+        fontSize: number;
+        fontDirection: number;
+        fontMatrix: number[];
+        textMatrix: number[] | null;
+        x: number;
+        y: number;
+        textRise: number;
+        textHScale: number;
+        charSpacing: number;
+        wordSpacing: number;
+        textRenderingMode: number;
+        lineWidth: number;
+      };
+      stateStack: unknown[];
+      contentVisible: boolean;
+      pendingClip: number | null;
+      _pathCache: Map<number, unknown>;
+      save(opIdx?: number): void;
+      restore(opIdx?: number): void;
+      transform(opIdx: number, a: number, b: number, c: number, d: number, e: number, f: number): void;
+      showText(opIdx: number, g: (PdfGlyph | number)[]): void;
+      clip(opIdx: number): void;
+      eoClip(opIdx: number): void;
+      paintFormXObjectBegin(opIdx: number, m: ArrayLike<number> | null, b: ArrayLike<number> | null): void;
+      constructPath(opIdx: number, op: number, data: ArrayLike<number>[] | null, minMax: ArrayLike<number> | null): void;
+      beginAnnotation(opIdx?: number): void;
+      endAnnotation(opIdx?: number): void;
+      [op: number]: ((...args: unknown[]) => unknown) | undefined;
+    } = {
+      current: {
+        font: { vertical: false },
+        fontSize: 10,
+        fontDirection: 1,
+        fontMatrix: [0.001, 0, 0, 0.001, 0, 0],
+        textMatrix: [1, 0, 0, 1, 0, 0],
+        x: 0,
+        y: 0,
+        textRise: 0,
+        textHScale: 1,
+        charSpacing: 0,
+        wordSpacing: 0,
+        textRenderingMode: 0,
+        lineWidth: 0.398,
+      },
+      stateStack: [],
+      contentVisible: true,
+      pendingClip: null,
+      _pathCache: sharedCache,
+      save() {
+        this.stateStack.push({});
+      },
+      restore() {
+        this.stateStack.pop();
+      },
+      transform() {},
+      showText() {},
+      clip() {
+        this.pendingClip = 1;
+      },
+      eoClip() {
+        this.pendingClip = 2;
+      },
+      paintFormXObjectBegin(opIdx, matrix) {
+        this.save(opIdx);
+        if (matrix) this.transform(opIdx, matrix[0]!, matrix[1]!, matrix[2]!, matrix[3]!, matrix[4]!, matrix[5]!);
+      },
+      constructPath(opIdx, op, data) {
+        drawn.push({ opIdx, op, data: data?.[0] ? Array.from(data[0]) : null, cacheShared: this._pathCache === sharedCache });
+        this.pendingClip = null;
+      },
+      beginAnnotation() {},
+      endAnnotation() {},
+    };
+
+    const u = { x: 108, y: 528.27, w: 113.76, h: 0.4 };
+    const uClipped = { x: 108, y: 550, w: 50, h: 0.4 };
+    const plan = buildStripPlan([{ ...blk(10, 107, 517, 397, 54), underlines: [u, uClipped] }], () => true);
+    installGlyphStripper(gfx, [1, 0, 0, -1, 0, 792], plan);
+
+    // 1. Stroked underline drawn under cm (like H2O): replaced with endPath
+    gfx.save();
+    gfx.transform(1, 1, 0, 0, 1, 108, 263.534);
+    gfx[STRIP_OPS.constructPath]!(2, STRIP_OPS.stroke, [new Float32Array([M, 0, 0, L, 113.762, 0])], new Float32Array([0, 0, 113.762, 0]));
+    // 2. Inside annotation at same coords: stays stroke
+    gfx.beginAnnotation();
+    gfx[STRIP_OPS.constructPath]!(3, STRIP_OPS.stroke, [new Float32Array([M, 0, 0, L, 113.762, 0])], new Float32Array([0, 0, 113.762, 0]));
+    gfx.endAnnotation();
+    gfx.restore();
+
+    // 3. Footnote rule at PDF y=82.651: stays stroke
+    gfx.save();
+    gfx.transform(4, 1, 0, 0, 1, 108, 82.651);
+    gfx[STRIP_OPS.constructPath]!(4, STRIP_OPS.stroke, [new Float32Array([M, 0, 0, L, 143.462, 0])], new Float32Array([0, 0, 143.462, 0]));
+    gfx.restore();
+
+    // 4. Mixed path (underline + table rule) with pending clip: applies clip via endPath, then draws only table rule without polluting sharedCache
+    gfx.save();
+    const tableRule = rectOps(108, 400, 300, 0.6);
+    const mixed = new Float32Array([...rectOps(108, 263.33, 113.76, 0.4), ...tableRule]);
+    gfx[STRIP_OPS.clip]!(5);
+    gfx[STRIP_OPS.constructPath]!(5, STRIP_OPS.fill, [mixed], new Float32Array([108, 263.33, 408, 400.6]));
+    gfx.restore();
+
+    // 5. Underline clipped by Form XObject BBox to width 50: dropped
+    gfx[STRIP_OPS.paintFormXObjectBegin]!(6, [1, 0, 0, 1, 108, 241.6], [0, -10, 50, 20]);
+    gfx[STRIP_OPS.constructPath]!(7, STRIP_OPS.fill, [new Float32Array(rectOps(0, 0, 100, 0.4))], new Float32Array([0, 0, 100, 0.4]));
+    gfx.restore();
+
+    expect(drawn.map((d) => [d.opIdx, d.op, d.cacheShared])).toEqual([
+      [2, STRIP_OPS.endPath, true],
+      [3, STRIP_OPS.stroke, true],
+      [4, STRIP_OPS.stroke, true],
+      [5, STRIP_OPS.endPath, true],
+      [5, STRIP_OPS.fill, false],
+      [7, STRIP_OPS.endPath, true],
+    ]);
+    expect(drawn[4]!.data).toEqual(Array.from(new Float32Array(tableRule)));
+    // Shared _pathCache was untouched and restored.
+    expect(gfx._pathCache).toBe(sharedCache);
+    expect(sharedCache.get(5)).toBe("orig-cached-path");
   });
 });
 

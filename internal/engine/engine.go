@@ -26,7 +26,15 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 13
+const LayoutVersion = 14
+
+// Rect is a box in PDF points from the page's top left corner.
+type Rect struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+}
 
 // Block is a paragraph, heading or caption on a page. Coordinates are PDF
 // points from the page's top left corner.
@@ -57,6 +65,10 @@ type Block struct {
 	// page break, or a table or figure set beside it, broke it off; 0 if
 	// it ends in this one. The parts are translated as one paragraph.
 	Next int `json:"next,omitempty"`
+	// Underlines are the original PDF rules attributed as underlines of text
+	// in this block, in top-left page points, so the reader and PDF export
+	// can erase them alongside the block's glyphs.
+	Underlines []Rect `json:"underlines,omitempty"`
 }
 
 // Page is the size of a page in points.
