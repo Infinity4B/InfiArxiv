@@ -188,8 +188,7 @@ func (s *syncer) schedule() {
 		return
 	}
 	every := time.Duration(st.Interval) * time.Minute
-	var tick func()
-	tick = func() {
+	tick := func() {
 		s.auto("interval")
 		s.mu.Lock()
 		defer s.mu.Unlock()
