@@ -49,14 +49,14 @@ func parseArgs() -> Options {
         case "--height": opts.height = nextDouble()
         case "--timeout": opts.timeout = nextDouble()
         case "-h", "--help":
-            fail("Usage: webkit-runner --url <url> --png <out.png> [--json <out.json>] [--width 1000] [--height 1300] [--timeout 30] [--eval <js>]", code: 0)
+            fail("Usage: webkit-runner --url <url> [--png <out.png>] [--json <out.json>] [--width 1000] [--height 1300] [--timeout 30] [--eval <js>]", code: 0)
         default:
             fail("Unknown option: \(a)", code: 2)
         }
         i += 1
     }
-    if opts.url.isEmpty || opts.pngPath.isEmpty {
-        fail("Both --url and --png are required.", code: 2)
+    if opts.url.isEmpty {
+        fail("Option --url is required.", code: 2)
     }
     return opts
 }
@@ -173,6 +173,13 @@ final class RunnerDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegat
                 } catch {
                     fail("Failed to write JSON to \(self.opts.jsonPath): \(error.localizedDescription)")
                 }
+            }
+
+            if self.opts.pngPath.isEmpty {
+                if self.opts.jsonPath.isEmpty {
+                    FileHandle.standardOutput.write(Data((jsonText + "\n").utf8))
+                }
+                exit(0)
             }
 
             let snapCfg = WKSnapshotConfiguration()
