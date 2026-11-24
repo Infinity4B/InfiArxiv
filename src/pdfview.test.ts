@@ -57,9 +57,16 @@ interface FakeViewer {
   bus: { dispatch(name: string, e: unknown): void };
   currentScaleValue: string;
   currentScale: number;
+  currentPageNumber: number;
   pagesCount: number;
   pageDivs: FakePageDiv[];
+  pageViews: Record<number, Record<string, unknown>>;
   imagesRightClickMinSize?: number;
+  maxCanvasPixels?: number;
+  enableDetailCanvas?: boolean;
+  updateCalls: number;
+  renderViewCalls: number;
+  renderingQueue: { renderView: (view: { renderingState?: number }) => boolean };
   imageCoords?: Map<number, ArrayLike<number> | null>;
 }
 const viewerDocs: unknown[] = [];
@@ -170,16 +177,32 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
     currentPageNumber = 1;
     pagesCount = 0;
     pageDivs: FakePageDiv[] = [];
+    pageViews: Record<number, Record<string, unknown>> = {};
     private value = "auto";
     private scale = 1;
     private container: FakeEl;
     imagesRightClickMinSize?: number;
+    maxCanvasPixels?: number;
+    enableDetailCanvas?: boolean;
+    updateCalls = 0;
+    renderViewCalls = 0;
+    renderingQueue = {
+      renderView: () => {
+        this.renderViewCalls++;
+        return true;
+      },
+    };
     imageCoords = new Map<number, ArrayLike<number> | null>();
-    constructor(opts: { container: FakeEl; eventBus: EventBus; imagesRightClickMinSize?: number }) {
+    constructor(opts: { container: FakeEl; eventBus: EventBus; imagesRightClickMinSize?: number; maxCanvasPixels?: number; enableDetailCanvas?: boolean }) {
       this.container = opts.container;
       this.bus = opts.eventBus;
       this.imagesRightClickMinSize = opts.imagesRightClickMinSize;
+      this.maxCanvasPixels = opts.maxCanvasPixels;
+      this.enableDetailCanvas = opts.enableDetailCanvas;
       viewers.push(this as unknown as FakeViewer);
+    }
+    update() {
+      this.updateCalls++;
     }
     setDocument(doc: unknown) {
       viewerDocs.push(doc);
@@ -207,6 +230,7 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
       this.log.push(`stretch ${this.scale} ${drawingDelay}`);
     }
     getPageView(i: number) {
+      if (this.pageViews[i]) return this.pageViews[i];
       return {
         id: i + 1,
         div: this.pageDivs[i],
@@ -800,5 +824,262 @@ describe("PdfView wheel scroll, cached layout, and sync setViewState (#164)", ()
     // No await: scrollTop must already reflect the new state immediately after call.
     void view.setViewState({ scale: view.scale, fit: true, page: 2, top: 0.25, x: 0.5 });
     expect(el.scrollTop).toBe(12 + 814 + 0.25 * 800);
+  });
+});
+
+describe("PdfView scroll performance controls (#166)", () => {
+  interface MockPageView {
+    id: number;
+    div: FakePageDiv;
+    width: number;
+    scale: number;
+    viewport: { width: number; height: number; scale: number };
+    renderingState: number;
+    detailView: {
+      id: number;
+      canvas: { width: number; height: number; style: Record<string, string> };
+      pdfPage: null;
+      renderTask: null;
+      _drawCanvas: (opts: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) => Promise<void>;
+    } | null;
+    textLayer: { render: (opts?: Record<string, unknown>) => Promise<void> };
+    annotationLayer: { render: (opts?: Record<string, unknown>) => Promise<void> };
+    textRenderSpy: ReturnType<typeof vi.fn<(opts?: Record<string, unknown>) => Promise<void>>>;
+    annotRenderSpy: ReturnType<typeof vi.fn<(opts?: Record<string, unknown>) => Promise<void>>>;
+    updateAreaSpy: ReturnType<typeof vi.fn<(area: unknown) => void>>;
+    draw: () => Promise<void>;
+    _drawCanvas: (opts: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) => Promise<void>;
+    updateVisibleArea: (area: unknown) => void;
+    reset: ReturnType<typeof vi.fn<() => void>>;
+    drawCalls: number;
+    resetCalls: number;
+    resolveDraw?: () => void;
+  }
+
+  function makePageView(id: number, div: FakePageDiv): MockPageView {
+    const textRenderSpy = vi.fn(async () => {});
+    const annotRenderSpy = vi.fn(async () => {});
+    const updateAreaSpy = vi.fn();
+    const pv: MockPageView = {
+      id,
+      div,
+      width: div.offsetWidth,
+      scale: 1,
+      viewport: { width: div.offsetWidth, height: div.offsetHeight, scale: 1 },
+      renderingState: 0,
+      detailView: null,
+      textLayer: { render: textRenderSpy },
+      annotationLayer: { render: annotRenderSpy },
+      textRenderSpy,
+      annotRenderSpy,
+      updateAreaSpy,
+      drawCalls: 0,
+      resetCalls: 0,
+      _drawCanvas: (_opts, _onCancel, onFinish) => {
+        pv.drawCalls++;
+        pv.renderingState = 1;
+        return new Promise<void>((resolve) => {
+          pv.resolveDraw = () => {
+            pv.renderingState = 3;
+            onFinish({});
+            resolve();
+          };
+        });
+      },
+      draw: async () => {
+        await pv._drawCanvas({}, () => {}, () => {});
+        await pv.textLayer.render({ viewport: pv.viewport });
+        await pv.annotationLayer.render({ viewport: pv.viewport });
+      },
+      updateVisibleArea: updateAreaSpy,
+      reset: vi.fn(() => {
+        pv.resetCalls++;
+        pv.renderingState = 0;
+      }),
+    };
+    return pv;
+  }
+
+  async function openedWithPages(name: string, count = 6) {
+    const view = new PdfView();
+    const viewerEl = elements[elements.length - 2]!;
+    const el = elements[elements.length - 1]!;
+    const viewer = viewers[viewers.length - 1]!;
+    el.clientWidth = 600;
+    el.clientHeight = 800;
+    el.scrollWidth = 600;
+    el.scrollHeight = 12 + count * 814;
+    const divs: FakePageDiv[] = Array.from({ length: count }, (_, i) => ({
+      dataset: { pageNumber: String(i + 1) },
+      offsetTop: 12 + i * 814,
+      offsetHeight: 800,
+      offsetLeft: 0,
+      offsetWidth: 600,
+      isConnected: true,
+    }));
+    const pvs = divs.map((div, i) => makePageView(i + 1, div));
+    viewerEl.pages = divs;
+    viewer.pagesCount = count;
+    viewer.pageDivs = divs;
+    for (let i = 0; i < count; i++) viewer.pageViews[i] = pvs[i] as unknown as Record<string, unknown>;
+
+    const load = view.load(name);
+    await flush();
+    fetches.get(name)!.resolve();
+    await flush();
+    task(name).open();
+    await load;
+    viewer.bus.dispatch("pagesinit", {});
+    return { view, el, viewer, pvs };
+  }
+
+  it("passes maxCanvasPixels and enableDetailCanvas to PDFViewer", () => {
+    new PdfView();
+    const viewer = viewers[viewers.length - 1]!;
+    expect(viewer.maxCanvasPixels).toBe(6_000_000);
+    expect(viewer.enableDetailCanvas).toBe(true);
+  });
+
+  it("defers detailView and text/annotation layers during wheel scroll and flushes after settle", async () => {
+    const { view, el, viewer, pvs } = await openedWithPages("deferdoc", 4);
+    vi.useFakeTimers();
+    try {
+      const pv = pvs[1]!;
+      const layerRendered: number[] = [];
+      view.onLayerRendered = (page) => layerRendered.push(page);
+
+      // Single programmatic scroll does NOT enter active scroll mode: detailView updates immediately.
+      el.dispatch("scroll", {});
+      pv.updateVisibleArea({ minX: 0, maxX: 600, minY: 0, maxY: 400 });
+      expect(pv.updateAreaSpy).toHaveBeenCalledTimes(1);
+
+      // Wheel scrolling enters active scroll mode immediately.
+      el.dispatch("wheel", {
+        deltaX: 0,
+        deltaY: 40,
+        deltaMode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        clientX: 100,
+        clientY: 100,
+        defaultPrevented: false,
+        preventDefault: () => {},
+      });
+
+      // Non-null visibleArea is deferred, while null (off-screen cleanup) still passes through.
+      pv.updateVisibleArea({ minX: 0, maxX: 600, minY: 40, maxY: 440 });
+      expect(pv.updateAreaSpy).toHaveBeenCalledTimes(1);
+      pv.updateVisibleArea(null);
+      expect(pv.updateAreaSpy).toHaveBeenCalledTimes(2);
+
+      // Drawing during active scroll defers textLayer and annotationLayer rendering.
+      const drawPromise = pv.draw();
+      pv.resolveDraw!();
+      await drawPromise;
+      expect(pv.textRenderSpy).not.toHaveBeenCalled();
+      expect(pv.annotRenderSpy).not.toHaveBeenCalled();
+
+      // After scrolling settles, layers build, events dispatch, and viewer.update refreshes detail views.
+      el.scrollTop = 826; // page 2 visible
+      viewer.updateCalls = 0;
+      await vi.advanceTimersByTimeAsync(150);
+      expect(viewer.updateCalls).toBeGreaterThanOrEqual(1);
+      expect(pv.textRenderSpy).toHaveBeenCalledTimes(1);
+      expect(pv.annotRenderSpy).toHaveBeenCalledTimes(1);
+      expect(layerRendered).toEqual([2, 2]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("evicts rendered pages outside the visible page +/- 1 margin on updateviewarea", async () => {
+    const { el, viewer, pvs } = await openedWithPages("evictdoc", 6);
+    // Simulate pages 1..5 rendered.
+    for (let i = 0; i < 5; i++) {
+      const p = pvs[i]!.draw();
+      pvs[i]!.resolveDraw!();
+      await p;
+    }
+    // Scroll to page 5 (offsetTop = 12 + 4 * 814 = 3268), keeping pages 4..6.
+    el.scrollTop = 3268;
+    viewer.currentPageNumber = 5;
+    viewer.bus.dispatch("updateviewarea", {});
+    expect(pvs[0]!.resetCalls).toBe(1);
+    expect(pvs[1]!.resetCalls).toBe(1);
+    expect(pvs[2]!.resetCalls).toBe(1);
+    expect(pvs[3]!.resetCalls).toBe(0);
+    expect(pvs[4]!.resetCalls).toBe(0);
+  });
+
+  it("staggers concurrent canvas draws across two scrolling views", async () => {
+    const a = await openedWithPages("stagA", 3);
+    const b = await openedWithPages("stagB", 3);
+    vi.useFakeTimers();
+    try {
+
+      // Put both views into active scrolling.
+      const wheelEv = {
+        deltaX: 0,
+        deltaY: 40,
+        deltaMode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        clientX: 100,
+        clientY: 100,
+        defaultPrevented: false,
+        preventDefault: () => {},
+      };
+      a.el.dispatch("wheel", wheelEv);
+      b.el.dispatch("wheel", wheelEv);
+
+      // View A starts drawing page 1.
+      const drawA = a.pvs[0]!.draw();
+      expect(a.pvs[0]!.drawCalls).toBe(1);
+
+      // While A's canvas draw is in flight, view B's renderView is staggered instead of drawing in the same frame.
+      b.viewer.updateCalls = 0;
+      b.viewer.renderViewCalls = 0;
+      const res = b.viewer.renderingQueue.renderView({ renderingState: 0 });
+      expect(res).toBe(true);
+      expect(b.viewer.renderViewCalls).toBe(0);
+
+      // Once A finishes drawing, B's viewer.update() wakes up on the next rAF.
+      a.pvs[0]!.resolveDraw!();
+      await drawA;
+      await vi.advanceTimersByTimeAsync(16);
+      expect(b.viewer.updateCalls).toBeGreaterThanOrEqual(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("snaps detailView canvas dimensions and styles to integer CSS pixels", async () => {
+    const { pvs } = await openedWithPages("snapdoc", 2);
+    const pv = pvs[0]!;
+    pv.div.offsetWidth = 1400;
+    pv.div.offsetHeight = 1808;
+    let capturedOpts: { canvas: { width: number; height: number; style: Record<string, string> }; transform: number[] } | null = null;
+    pv.detailView = {
+      id: 1,
+      canvas: { width: 3055, height: 1881, style: {} },
+      pdfPage: null,
+      renderTask: null,
+      _drawCanvas: async (opts) => {
+        capturedOpts = opts as typeof capturedOpts;
+      },
+    };
+    pv.updateVisibleArea({ minX: 52.237, maxX: 1400, minY: 0, maxY: 940.5 });
+    const canvas = pv.detailView.canvas;
+    const transform = [2, 0, 0, 2, -52.237 * 2, 0];
+    await pv.detailView._drawCanvas({ canvas, transform, viewport: { width: 1400, height: 1811.76 } }, () => {}, () => {});
+    expect(capturedOpts).not.toBeNull();
+    // Snap left=52, top=0, width=1400-52=1348, height=941 -> 2696x1882 device px, integer origin.
+    expect(canvas.width).toBe(2696);
+    expect(canvas.height).toBe(1882);
+    expect(transform[4]).toBe(-104);
+    expect(transform[5]).toBe(-0);
+    expect(canvas.style.left).toBe(`${(52 * 100) / 1400}%`);
+    expect(canvas.style.width).toBe(`${(1348 * 100) / 1400}%`);
+    expect(canvas.style.height).toBe(`${(941 * 100) / 1808}%`);
   });
 });
