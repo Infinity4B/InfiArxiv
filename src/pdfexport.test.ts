@@ -670,4 +670,31 @@ describe("code and colours", () => {
     const fonts = ops.fnArray.flatMap((fn, i) => (fn === pdfjs.OPS.setFont ? [(page.commonObjs.get(ops.argsArray[i][0]) as { name: string }).name] : []));
     expect(fonts.some((n) => /Courier/.test(n))).toBe(true);
   });
+
+  it("keeps untranslated appendix blocks as original in exported PDF", async () => {
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const p1 = doc.addPage([300, 300]);
+    const helv = await doc.embedFont(liberation, { subset: true });
+    p1.drawText("Body paragraph text", { x: 20, y: 260, size: 10, font: helv });
+    p1.drawText("Appendix original text", { x: 20, y: 160, size: 10, font: helv });
+    const out = await exportPDF({
+      original: await doc.save(),
+      pages: [{ transform: [1, 0, 0, -1, 0, 300], width: 300, height: 300 }],
+      blocks: [
+        { id: 0, page: 1, x: 18, y: 28, w: 200, h: 16, size: 10, lines: 1, kind: "text", text: "Body paragraph text" },
+        { id: 1, page: 1, x: 18, y: 128, w: 200, h: 16, size: 10, lines: 1, kind: "text", text: "Appendix original text", appendix: true },
+      ],
+      items: new Map([[0, "Translated body"]]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: false,
+    });
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const page = await (await pdfjs.getDocument({ data: out.translated, verbosity: 0 }).promise).getPage(1);
+    const text = (await page.getTextContent()).items.map((it) => ("str" in it ? it.str : "")).join("");
+    expect(text).toContain("Translated body");
+    expect(text).toContain("Appendix original text");
+    expect(text).not.toContain("Body paragraph text");
+  });
 });

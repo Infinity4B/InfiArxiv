@@ -19,6 +19,7 @@ const translation = (providerId = "", model = ""): TranslationSettings => ({
   batchChars: 6000,
   concurrency: 1,
   references: false,
+  appendix: false,
   customPrompt: "",
 });
 const ask = (providerId = "", model = ""): AskSettings => ({

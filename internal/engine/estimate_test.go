@@ -146,6 +146,33 @@ func TestEstimateLayoutReferencesAndPartialResult(t *testing.T) {
 	}
 }
 
+func TestEstimateLayoutAppendixAndResume(t *testing.T) {
+	l := &Layout{
+		Version: LayoutVersion,
+		Pages:   []Page{{W: 612, H: 792}},
+		Blocks: []Block{
+			{ID: 0, Page: 1, Kind: "text", Text: "Main paper body paragraph."},
+			{ID: 1, Page: 1, Kind: "reference", Text: "[1] Vaswani et al. Attention is all you need."},
+			{ID: 2, Page: 1, Kind: "heading", Text: "Appendix A", Appendix: true},
+			{ID: 3, Page: 1, Kind: "text", Text: "Detailed proof of the theorem in Section 2.", Appendix: true},
+		},
+	}
+	base := EstimateLayout(l, Settings{TargetLanguage: "zh-Hans", BatchChars: 6000}, llm.Price{}, nil)
+	if base.Blocks != 1 {
+		t.Fatalf("default (no refs, no appendix): blocks = %d, want 1", base.Blocks)
+	}
+	withApp := EstimateLayout(l, Settings{TargetLanguage: "zh-Hans", BatchChars: 6000, Appendix: true}, llm.Price{}, nil)
+	if withApp.Blocks != 3 || withApp.InputTokens <= base.InputTokens || withApp.SourceChars <= base.SourceChars {
+		t.Fatalf("with appendix: %+v vs base %+v", withApp, base)
+	}
+	// Resuming after enabling appendix only counts the untranslated appendix blocks.
+	alreadyBody := &Result{Items: map[int]string{0: "正文译文"}}
+	resumeApp := EstimateLayout(l, Settings{TargetLanguage: "zh-Hans", BatchChars: 6000, Appendix: true}, llm.Price{}, alreadyBody)
+	if resumeApp.Blocks != 2 {
+		t.Fatalf("resume with appendix enabled: blocks = %d, want 2", resumeApp.Blocks)
+	}
+}
+
 func TestCompareEstimateAndString(t *testing.T) {
 	est := Estimate{Blocks: 10, Batches: 2, InputTokens: 1000, OutputTokens: 500, Cost: 0.05, Currency: "CNY"}
 	if s := est.String(); !strings.Contains(s, "2 批") || !strings.Contains(s, "¥0.05") {

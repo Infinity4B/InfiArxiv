@@ -21,13 +21,15 @@ const has = (text: string, m: string | RegExp) => (typeof m === "string" ? text.
 for (const b of layout.blocks) {
   if (only.length && !only.some((m) => has(b.text, m))) continue;
   const text = only.length ? b.text : b.text.replaceAll("\n", " ↵ ").slice(0, 110);
-  console.log(`#${b.id} p${b.page} ${b.kind.padEnd(9)} [${b.x.toFixed(0)},${b.y.toFixed(0)} ${b.w.toFixed(0)}x${b.h.toFixed(0)}] s${b.size} L${b.lines}${b.next !== undefined ? ` →#${b.next}` : ""}  ${text}`);
+  console.log(`#${b.id} p${b.page} ${b.kind.padEnd(9)} [${b.x.toFixed(0)},${b.y.toFixed(0)} ${b.w.toFixed(0)}x${b.h.toFixed(0)}] s${b.size} L${b.lines}${b.next !== undefined ? ` →#${b.next}` : ""}${b.appendix ? " [app]" : ""}  ${text}`);
 }
 const chars = layout.blocks.reduce((n, b) => n + b.text.length, 0);
 const links = layout.blocks.filter((b) => b.next !== undefined).length;
+const apps = layout.blocks.filter((b) => b.appendix).length;
+const refs = layout.blocks.filter((b) => b.kind === "reference").length;
 const count = (m: string | RegExp) => layout.blocks.filter((b) => has(b.text, m)).length;
 console.error(
-  `${layout.blocks.length} blocks, ${chars} chars, ${doc.numPages} pages, ${links} continued, ` +
+  `${layout.blocks.length} blocks (${refs} refs, ${apps} appendix), ${chars} chars, ${doc.numPages} pages, ${links} continued, ` +
     `${count(marks["--bold"])} with bold, ${count(marks["--italic"])} with italics, ${count(marks["--underline"])} with underlines, ` +
     `${count(marks["--scripts"])} with scripts`,
 );

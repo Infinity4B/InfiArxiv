@@ -218,9 +218,9 @@ export class Overlay {
    * the time given. */
   private flashing: { id: number; until: number } | null = null;
   /** While a translation runs (setWaiting), whether it translates the
-   * references, else null; and the placeholder of each block still waiting
-   * for its translation, in the layer of its page (.tr-wait). */
-  private waitRefs: boolean | null = null;
+   * references and appendix, else null; and the placeholder of each block
+   * still waiting for its translation, in the layer of its page (.tr-wait). */
+  private waitOpts: { references: boolean; appendix: boolean } | null = null;
   private waits = new Map<number, HTMLElement>();
   /** Told of the blocks whose translation's text was set anew or taken
    * away, or put back in its page after pdf.js took the layer out: the
@@ -434,14 +434,18 @@ export class Overlay {
   }
 
   /** setWaiting shows a placeholder on each block the running translation
-   * has yet to translate, given whether it translates the references, or
-   * takes them all away, given null, when it ends. Each goes as its block's
-   * translation arrives (render). Only the pages drawn have them; the rest
-   * get theirs as they are drawn (attach). */
-  setWaiting(references: boolean | null) {
-    if (this.waitRefs === references) return;
-    this.waitRefs = references;
-    if (references === null) {
+   * has yet to translate, given whether it translates the references and
+   * appendix, or takes them all away, given null, when it ends. Each goes as
+   * its block's translation arrives (render). Only the pages drawn have
+   * them; the rest get theirs as they are drawn (attach). */
+  setWaiting(opts: { references: boolean; appendix: boolean } | null) {
+    if (
+      this.waitOpts === opts ||
+      (this.waitOpts && opts && this.waitOpts.references === opts.references && this.waitOpts.appendix === opts.appendix)
+    )
+      return;
+    this.waitOpts = opts;
+    if (opts === null) {
       for (const w of this.waits.values()) w.remove();
       this.waits.clear();
       return;
@@ -457,7 +461,7 @@ export class Overlay {
   private renderWait(layer: HTMLElement, b: Block) {
     const doc = this.doc!;
     let w = this.waits.get(b.id);
-    if (this.waitRefs === null || doc.items.has(b.id) || !waitable(b, this.waitRefs)) {
+    if (this.waitOpts === null || doc.items.has(b.id) || !waitable(b, this.waitOpts.references, this.waitOpts.appendix)) {
       if (w) (w.remove(), this.waits.delete(b.id));
       return;
     }

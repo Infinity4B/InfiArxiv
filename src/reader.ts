@@ -21,7 +21,7 @@ import { ViewStatus, type StatusAction } from "./viewstatus";
 import { FindBar, type FindScope, type FindSide } from "./find";
 import { memory, startMode, startPlace, type Mode } from "./viewmemory";
 import { jumpTop, nextUntranslated, untranslatedTitle } from "./untranslated";
-import { translating } from "./waiting";
+import { translating, waitable } from "./waiting";
 import { night, setKeepImages, toggleNight } from "./night";
 import { keepImages } from "./nightimages";
 import { SplitPairing } from "./pairing";
@@ -316,6 +316,10 @@ export class Reader {
     window.addEventListener("pagehide", () => this.flushSave());
     document.addEventListener("visibilitychange", () => document.hidden && this.flushSave());
     tasks.on(() => this.tasksChanged());
+    settings.on(() => {
+      this.showWaiting();
+      if (this.paper) this.renderToolbar();
+    });
     night.on(() => this.applyNight(), true);
     makingPDF.on(() => this.renderToolbar());
   }
@@ -517,6 +521,7 @@ export class Reader {
       });
     this.showFailedCount();
     this.find.setScope(this.findScope());
+    if (this.paper && this.hasUntranslatedOptional()) this.renderToolbar();
   }
 
   /** showFailedCount updates the toolbar's count of the paragraphs left
@@ -854,15 +859,30 @@ export class Reader {
     this.renderToolbar();
   }
 
+  /** hasUntranslatedOptional reports whether the open translation left out
+   * references or appendix blocks that the current settings now ask to
+   * translate, so the toolbar can offer 补译 without redoing existing work. */
+  private hasUntranslatedOptional(): boolean {
+    if (!this.doc || this.outdated) return false;
+    const refs = !!settings.value?.translation.references;
+    const appendix = !!settings.value?.translation.appendix;
+    if (!refs && !appendix) return false;
+    return this.doc.blocks.some(
+      (b) => !this.doc!.items.has(b.id) && ((b.appendix && appendix) || (b.kind === "reference" && refs)) && waitable(b, refs, appendix),
+    );
+  }
+
   /** showWaiting shows placeholders on the paragraphs still to be
    * translated while the translation shown is being made, and takes them
    * away once its task ends (waiting.ts). */
   private showWaiting() {
     const p = this.paper;
     const on = !!p && !!this.doc && translating(p.id, this.translation(), tasks.value);
-    const refs = on ? !!settings.value?.translation.references : null;
-    this.ovLeft.setWaiting(refs);
-    this.ovRight.setWaiting(refs);
+    const wait = on
+      ? { references: !!settings.value?.translation.references, appendix: !!settings.value?.translation.appendix }
+      : null;
+    this.ovLeft.setWaiting(wait);
+    this.ovRight.setWaiting(wait);
   }
 
   /** taskPill shows a task's progress, with a button to cancel it. */
@@ -971,9 +991,19 @@ export class Reader {
         "div.row-tight.tb-actions",
         usage ? h("span.muted.small.usage-chip.tb-extra", { title: `翻译用量：${usageText(tr.usage)}` }, usage) : null,
         tr.review ? this.reviewNote(tr) : null,
-        tr.review
+        tr.review || this.hasUntranslatedOptional()
           ? this.withEstimate(
-              h("button", { title: `${withShortcut("补译", "translate")}：${tr.message}。只翻译缺少的段落。`, onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "补译")),
+              h(
+                "button",
+                {
+                  title: tr.review
+                    ? `${withShortcut("补译", "translate")}：${tr.message}。只翻译缺少的段落。`
+                    : `${withShortcut("补译", "translate")}：只翻译尚未翻译的段落，保留已有译文。`,
+                  onclick: () => void this.translate(false, true),
+                },
+                icon("refresh", 14),
+                h("span.tb-label", "补译"),
+              ),
               true,
             )
           : null,
@@ -1447,7 +1477,7 @@ export class Reader {
     const tr = this.translation(p);
     if (!tr) return () => void this.translate();
     if (tr.partial) return () => void this.translate(this.outdated, !this.outdated);
-    if (tr.review) return () => void this.translate(false, true);
+    if (tr.review || this.hasUntranslatedOptional()) return () => void this.translate(false, true);
     return null;
   }
 

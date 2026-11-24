@@ -202,3 +202,72 @@ func TestAddStartsOver(t *testing.T) {
 	}
 }
 
+// TestResumeTranslatesOnlyAppendixWhenEnabledLater: a paper translated with
+// Appendix=false leaves appendix blocks untranslated; turning Appendix=true
+// later and calling Resume translates only the appendix blocks, keeping
+// existing body translations untouched.
+func TestResumeTranslatesOnlyAppendixWhenEnabledLater(t *testing.T) {
+	f := newResumeFixture(t)
+	layout := &engine.Layout{
+		Version: engine.LayoutVersion,
+		Pages:   []engine.Page{{W: 612, H: 792}},
+		Blocks: []engine.Block{
+			{ID: 0, Page: 1, Kind: "text", X: 72, Y: 100, W: 400, H: 60, Text: "Body paragraph zero about attention."},
+			{ID: 1, Page: 1, Kind: "text", X: 72, Y: 200, W: 400, H: 60, Text: "Body paragraph one about results."},
+			{ID: 2, Page: 1, Kind: "heading", X: 72, Y: 300, W: 400, H: 30, Text: "Appendix A", Appendix: true},
+			{ID: 3, Page: 1, Kind: "text", X: 72, Y: 350, W: 400, H: 60, Text: "Detailed proof in the appendix.", Appendix: true},
+		},
+	}
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), layout); err != nil {
+		t.Fatal(err)
+	}
+	f.q.Start()
+
+	// First run with default Appendix=false.
+	t1, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t1.ID); done.Status != StatusCompleted {
+		t.Fatalf("first run status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	firstAsked := strings.Join(f.asked, ",")
+	f.asked = nil
+	f.mu.Unlock()
+	if firstAsked != "0,1" {
+		t.Fatalf("first run asked %q, want 0,1", firstAsked)
+	}
+
+	// Enable Appendix in settings and check estimate + Resume.
+	ts := f.q.settings.Get().Translation
+	ts.Appendix = true
+	if err := f.q.settings.SaveTranslation(ts); err != nil {
+		t.Fatal(err)
+	}
+	est, err := f.q.Estimate(f.paperID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if est.Blocks != 2 {
+		t.Fatalf("resume estimate blocks = %d, want 2 (only appendix)", est.Blocks)
+	}
+	t2, err := f.q.Resume(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t2.ID); done.Status != StatusCompleted {
+		t.Fatalf("second run status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	secondAsked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if secondAsked != "2,3" {
+		t.Fatalf("second run asked %q, want 2,3", secondAsked)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || len(res.Items) != 4 {
+		t.Fatalf("final items = %v, want 4", res)
+	}
+}
+
