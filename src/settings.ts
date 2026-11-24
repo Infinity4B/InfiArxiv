@@ -1,6 +1,6 @@
 // The settings dialog: model services, translation, questions, the app's
 // appearance, where the library folder is, and syncing it.
-import { FONT_FAMILIES, THEMES, TRANSLATION_FONTS, fontOf, themeOf, type Theme, type TranslationFont } from "./appearance";
+import { FONT_FAMILIES, THEMES, TRANSLATION_FONTS, fontOf, linkPreviewOf, themeOf, type Theme, type TranslationFont } from "./appearance";
 import { ensureAll } from "./autopdf";
 import { autoFill, fillUses, presetFor, testModelFor, unset, usable } from "./firstsetup";
 import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate";
@@ -715,6 +715,7 @@ function appearancePane(pane: HTMLElement): PaneForm {
   const fonts = radios<TranslationFont>("appearance-font", TRANSLATION_FONTS, fontOf(a), (v, text) =>
     h("span.font-choice", h("span", text), h("span.font-sample", { style: { fontFamily: FONT_FAMILIES[v] } }, FONT_SAMPLE)),
   );
+  const linkPreview = h("input", { type: "checkbox", checked: linkPreviewOf(a), onchange: () => void save() });
   const picked = <T extends string>(els: HTMLElement[]) => els.map((l) => l.querySelector("input")!).find((i) => i.checked)?.value as T;
   const pick = (els: HTMLElement[], v: string) => {
     for (const l of els) {
@@ -727,9 +728,9 @@ function appearancePane(pane: HTMLElement): PaneForm {
   let saving = Promise.resolve();
   const save = () =>
     (saving = saving.then(async () => {
-      const next = { theme: picked<Theme>(themes), translationFont: picked<TranslationFont>(fonts) };
+      const next = { theme: picked<Theme>(themes), translationFont: picked<TranslationFont>(fonts), linkPreview: linkPreview.checked };
       const cur = settings.value!.appearance;
-      if (next.theme === themeOf(cur) && next.translationFont === fontOf(cur)) return;
+      if (next.theme === themeOf(cur) && next.translationFont === fontOf(cur) && next.linkPreview === linkPreviewOf(cur)) return;
       const ok = await run(async () => {
         await SettingsService.saveAppearance(next);
         return true;
@@ -742,6 +743,7 @@ function appearancePane(pane: HTMLElement): PaneForm {
       const now = settings.value!.appearance;
       pick(themes, themeOf(now));
       pick(fonts, fontOf(now));
+      linkPreview.checked = linkPreviewOf(now);
     }));
   const group = (label: string, choices: HTMLElement[], hint: string) =>
     h(
@@ -759,6 +761,12 @@ function appearancePane(pane: HTMLElement): PaneForm {
       "译文字体",
       fonts,
       "阅读器中的译文和导出的译文 PDF 都使用这种字体。换字体后，已经生成的 PDF 保持原样；在阅读器工具栏「导出 PDF」时，用其他字体生成的 PDF 会按新字体重新生成。",
+    ),
+    h(
+      "div.field",
+      h("span.field-label", "阅读"),
+      h("label.check", linkPreview, " 悬停预览链接"),
+      h("span.field-hint", "鼠标停留在论文中的引用、图表、章节、公式等内部链接上时，弹出目标位置预览；点击预览窗可跳转。"),
     ),
   );
   return { dirty: () => false, save: async () => (await saving, true) };

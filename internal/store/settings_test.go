@@ -118,7 +118,7 @@ func TestAppearanceDefaultsForAnOlderSettingsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Get()
-	if want := (AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti}); got.Appearance != want {
+	if want := (AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti, LinkPreview: true}); got.Appearance != want {
 		t.Fatalf("appearance %+v, want %+v", got.Appearance, want)
 	}
 	if got.Translation.TargetLanguage != "en" {
@@ -132,7 +132,7 @@ func TestAppearancePersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := AppearanceSettings{Theme: ThemeDark, TranslationFont: FontHeiti}
+	want := AppearanceSettings{Theme: ThemeDark, TranslationFont: FontHeiti, LinkPreview: false}
 	if err := s.SaveAppearance(want); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +142,22 @@ func TestAppearancePersists(t *testing.T) {
 	}
 	if got := reopened.Get().Appearance; got != want {
 		t.Fatalf("reopened with %+v, want %+v", got, want)
+	}
+}
+
+func TestLinkPreviewDefaultsOnForOlderAppearanceFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	// Written before linkPreview existed: appearance has theme/font only.
+	old := `{"appearance":{"theme":"dark","translationFont":"heiti"}}`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path, memKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (AppearanceSettings{Theme: ThemeDark, TranslationFont: FontHeiti, LinkPreview: true}); s.Get().Appearance != want {
+		t.Fatalf("appearance %+v, want %+v", s.Get().Appearance, want)
 	}
 }
 

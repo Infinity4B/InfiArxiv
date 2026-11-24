@@ -91,6 +91,7 @@ vi.mock("pdfjs-dist", () => ({
       }),
       getPage: vi.fn(async () => ({
         getViewport: () => ({
+          width: 600,
           height: 800,
           convertToViewportPoint: (x: number, y: number) => [x, 800 - y],
         }),
@@ -600,6 +601,19 @@ describe("PdfView navigation and outline", () => {
 
     await view.close();
     expect(await view.outline()).toEqual([]);
+  });
+
+  it("resolves named and explicit destinations to page coordinates for link preview", async () => {
+    nextDests = {
+      "cite.vaswani": [{ num: 9, gen: 0 }, { name: "XYZ" }, 54, 620, null],
+      "sec.fitH": [1, { name: "FitH" }, 700],
+    };
+    nextPageIndex = { 9: 2 };
+
+    const { view } = await opened();
+    expect(await view.resolveDest("cite.vaswani")).toEqual({ page: 3, x: 54, y: 180, pageW: 600, pageH: 800 });
+    expect(await view.resolveDest("sec.fitH")).toEqual({ page: 2, x: null, y: 100, pageW: 600, pageH: 800 });
+    expect(await view.resolveDest("missing")).toBeNull();
   });
 });
 

@@ -27,6 +27,7 @@ import { keepImages } from "./nightimages";
 import { SplitPairing } from "./pairing";
 import { SplitDivider } from "./splitdivider";
 import { SelectPress, inSight, popoverPlace, pressedView } from "./selpopover";
+import { LinkPreviewer } from "./linkpreviewer";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -46,6 +47,8 @@ export class Reader {
   /** The translations over each view. */
   private ovLeft = new Overlay((n) => this.left.pageDiv(n), this.left.links);
   private ovRight = new Overlay((n) => this.right.pageDiv(n), this.right.links);
+  /** Zotero-style hover preview for internal PDF links (#156). */
+  private linkPreview = new LinkPreviewer(() => this.doc);
   /** Split view's paired paragraphs and its divider (#80). */
   private pairing = new SplitPairing([
     { el: this.left.el, pageDiv: (n) => this.left.pageDiv(n) },
@@ -222,6 +225,7 @@ export class Reader {
         if (view === this.left) this.scheduleSave();
       };
       view.onScale = (s) => {
+        this.linkPreview.dismiss();
         if (view === this.primary) this.scaleLabel.textContent = `${Math.round(s * 100)}%`;
         if (view === this.left) this.scheduleSave();
       };
@@ -268,6 +272,8 @@ export class Reader {
       view.el.addEventListener("contextmenu", (e) => this.contextMenu(e, view, hadSelection));
     }
     this.ovLeft.track(this.left.el);
+    this.linkPreview.attach(this.left, this.ovLeft);
+    this.linkPreview.attach(this.right, this.ovRight);
     // A selection made over a view's pages brings up its popover as the
     // button comes up, wherever the drag ended (selpopover.ts): taken on the
     // document, as the button may come up outside the view.
@@ -297,6 +303,7 @@ export class Reader {
     // typing, where ⌥ composes characters. Losing the window or the key
     // up in another element still ends it.
     const peek = (on: boolean) => {
+      if (on) this.linkPreview.dismiss();
       document.body.classList.toggle("peek-original", on);
       this.left.setPeeking(on);
       this.right.setPeeking(on);
@@ -823,6 +830,7 @@ export class Reader {
 
   private setMode(m: Mode) {
     if (this.mode === m) return;
+    this.linkPreview.dismiss();
     this.mode = m;
     // Papers not yet read here open in the mode last chosen.
     memory.lastMode = m;
@@ -1681,6 +1689,7 @@ export class Reader {
     // The place is kept while the view still has it.
     this.flushSave();
     this.away = true;
+    this.linkPreview.dismiss();
     this.hidePopover();
     this.cancelPageEdit();
     this.outline.close();
@@ -1706,6 +1715,7 @@ export class Reader {
   private reset() {
     // The paper going keeps the page it was left at.
     this.flushSave();
+    this.linkPreview.clearCache();
     this.session++;
     this.cancelPageEdit();
     this.outline.setEntries([]);

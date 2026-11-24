@@ -259,6 +259,24 @@ export class Overlay {
     return this.els.get(id);
   }
 
+  /** linkFor returns the PageLink associated with a translated .tr-link element,
+   * whether inside a page's translation block or inside the magnifier popover. */
+  linkFor(el: Element): PageLink | undefined {
+    const a = el.closest<HTMLElement>(".tr-link");
+    if (!a) return undefined;
+    const idx = Number(a.dataset.link);
+    if (Number.isNaN(idx)) return undefined;
+    const block = a.closest<HTMLElement>(".tr-block");
+    if (block) {
+      const id = Number(block.dataset.id);
+      return Number.isNaN(id) ? undefined : this.blockLinks.get(id)?.[idx];
+    }
+    if (this.popEl?.contains(a) && this.popId !== null) {
+      return this.blockLinks.get(this.popId)?.[idx];
+    }
+    return undefined;
+  }
+
   /** track follows the pointer over the view the overlay lies on, for
    * hover mode. The hidden translations take no pointer events, so the
    * blocks are found from their boxes, and the text layer under them keeps
