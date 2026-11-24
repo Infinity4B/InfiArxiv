@@ -11,7 +11,7 @@ vi.mock("katex", () => ({
         : `<k>${src}</k>`,
   },
 }));
-const { measure, renderInline } = await import("./overlay");
+const { measure, pickSamplePage, renderInline, samplePageKey } = await import("./overlay");
 const { fitLeading } = await import("./fit");
 const { luminance } = await import("./backdrop");
 const { markLinks, matchLinks } = await import("./links");
@@ -270,5 +270,47 @@ describe("measure (#152)", () => {
       expect(measure(katexSide)).toEqual({ tall: true, wide: false });
       expect(measure(katexSide, Number.NaN)).toEqual({ tall: true, wide: false });
     });
+  });
+});
+
+describe("backdrop sampling key and priority (#165)", () => {
+  it("deduplicates by sorted stripped block IDs, night state and drawn state", () => {
+    expect(samplePageKey(new Set([5, 2, 9]), false, true)).toBe(samplePageKey(new Set([9, 5, 2]), false, true));
+    expect(samplePageKey(undefined, false, true)).toBe(samplePageKey(new Set(), false, true));
+    // Changing stripped set, night mode, or drawn confirmation changes the key.
+    expect(samplePageKey(new Set([2, 5]), false, true)).not.toBe(samplePageKey(new Set([2, 5, 9]), false, true));
+    expect(samplePageKey(new Set([2, 5]), false, true)).not.toBe(samplePageKey(new Set([2, 5]), true, true));
+    expect(samplePageKey(new Set([2, 5]), false, false)).not.toBe(samplePageKey(new Set([2, 5]), false, true));
+  });
+
+  it("prioritizes visible pages closest to viewport centre over off-screen pages", () => {
+    expect(pickSamplePage([], 0, 800)).toBeNull();
+    // Viewport [0, 800], centre 400:
+    // page 1 is off-screen above [-900, -100], page 2 is partially visible [-100, 300] (mid 100, dist 300),
+    // page 3 is centred [310, 710] (mid 510, dist 110), page 4 is off-screen below [900, 1700].
+    expect(
+      pickSamplePage(
+        [
+          { page: 1, top: -900, bottom: -100, sized: true },
+          { page: 2, top: -100, bottom: 300, sized: true },
+          { page: 3, top: 310, bottom: 710, sized: true },
+          { page: 4, top: 900, bottom: 1700, sized: true },
+        ],
+        0,
+        800,
+      ),
+    ).toBe(3);
+    // When no candidate is visible, pick the sized off-screen page nearest the viewport centre.
+    expect(
+      pickSamplePage(
+        [
+          { page: 1, top: -2000, bottom: -1200, sized: true },
+          { page: 5, top: 900, bottom: 1700, sized: true },
+          { page: 6, top: 0, bottom: 0, sized: false },
+        ],
+        0,
+        800,
+      ),
+    ).toBe(5);
   });
 });
