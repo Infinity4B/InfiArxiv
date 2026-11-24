@@ -16,6 +16,8 @@ export interface Rect {
 
 /** A link annotation as pdf.js reads it. */
 export interface LinkSource {
+  /** pdf.js's annotation ID, matching data-annotation-id / data-element-id. */
+  id?: string;
   /** In PDF space: [x1, y1, x2, y2]. */
   rect: number[];
   /** Where an internal link goes: a named or an explicit destination. */
@@ -57,6 +59,8 @@ export function linkBox(src: LinkSource): LinkBox | undefined {
 
 /** A link of a page, with the original words it lies on. */
 export interface PageLink {
+  /** pdf.js's annotation ID, when read from an annotation layer. */
+  id?: string;
   rect: Rect;
   dest?: string | unknown[];
   url?: string;
@@ -205,7 +209,17 @@ export function anchorLinks(page: LinkPage, sources: LinkSource[]): PageLink[] {
       end = k + 1;
     }
     const box = linkBox(src);
-    const link: PageLink = { rect, text: "", label: "", pre: "", post: "", ...(dest ? { dest } : {}), ...(url ? { url } : {}), ...(box ? { box } : {}) };
+    const link: PageLink = {
+      rect,
+      text: "",
+      label: "",
+      pre: "",
+      post: "",
+      ...(src.id ? { id: src.id } : {}),
+      ...(dest ? { dest } : {}),
+      ...(url ? { url } : {}),
+      ...(box ? { box } : {}),
+    };
     out.push(link);
     if (start < 0) continue;
     // The label: the first word the rect covers most of, or else the one

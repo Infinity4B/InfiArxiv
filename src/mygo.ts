@@ -7,6 +7,7 @@ import { call, event, type Channel } from "mygo-runtime";
 export interface AppearanceSettings {
   theme: string;
   translationFont: string;
+  linkPreview: boolean;
 }
 
 export interface AskSettings {

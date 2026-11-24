@@ -500,6 +500,13 @@ export class PdfView {
     if (this.doc) await this.linkService.goToDestination(dest).catch(() => {});
   }
 
+  /** resolveDest resolves a named or explicit PDF destination into its
+   * 1-based page number, top-left scale-1 coordinates, and page dimensions. */
+  async resolveDest(dest: string | unknown[]): Promise<DestTarget | null> {
+    if (!this.doc) return null;
+    return resolveDestination(this.doc, dest).catch(() => null);
+  }
+
   /** outline lists the open document's outline, each entry with the
    * place it goes to once that is read; none for a document without. */
   outline(): Promise<OutlineEntry[]> {
@@ -1305,6 +1312,41 @@ async function readOutline(doc: pdfjs.PDFDocumentProxy): Promise<OutlineEntry[]>
   const entries = flattenOutline(await doc.getOutline().catch(() => null));
   await Promise.all(entries.map(async (e) => (e.at = e.dest ? await destPlace(doc, e.dest).catch(() => null) : null)));
   return entries;
+}
+
+/** A resolved internal PDF destination in top-left scale-1 page units. */
+export interface DestTarget {
+  page: number;
+  /** X coordinate in top-left page units, or null when the destination did not specify X. */
+  x: number | null;
+  /** Y coordinate in top-left page units (0 when the destination did not specify Y). */
+  y: number;
+  pageW: number;
+  pageH: number;
+}
+
+/** resolveDestination resolves a named or explicit PDF destination into its
+ * 1-based page number and top-left scale-1 coordinates. */
+export async function resolveDestination(doc: pdfjs.PDFDocumentProxy, dest: string | unknown[]): Promise<DestTarget | null> {
+  const explicit = typeof dest === "string" ? await doc.getDestination(dest) : dest;
+  if (!Array.isArray(explicit)) return null;
+  const ref = explicit[0];
+  const n = Number.isInteger(ref)
+    ? (ref as number) + 1
+    : ref && typeof ref === "object"
+      ? (doc.cachedPageNumber(ref as { num: number; gen: number }) || (await doc.getPageIndex(ref as { num: number; gen: number })) + 1)
+      : 0;
+  if (!(n >= 1 && n <= doc.numPages)) return null;
+  const { x, y } = destPoint(explicit);
+  const vp = (await doc.getPage(n)).getViewport({ scale: 1 });
+  const [vx, vy] = vp.convertToViewportPoint(x ?? 0, y ?? 0);
+  return {
+    page: n,
+    x: x === null ? null : Math.max(0, Math.min(vp.width, vx)),
+    y: y === null ? 0 : Math.max(0, Math.min(vp.height, vy)),
+    pageW: vp.width,
+    pageH: vp.height,
+  };
 }
 
 /** destPlace finds where a destination is: its page, and the fraction of

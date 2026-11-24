@@ -41,9 +41,17 @@ export function fontOf(a: Partial<AppearanceSettings> | undefined): TranslationF
   return a?.translationFont === "heiti" ? "heiti" : DEFAULT_FONT;
 }
 
+/** linkPreviewOf reports whether hovering an internal link previews its target. */
+export function linkPreviewOf(a: Partial<AppearanceSettings> | undefined): boolean {
+  return a?.linkPreview !== false;
+}
+
 /** The font translations are set in now. The reader fits translations in
  * it, and exported PDFs are set in it. */
 export const translationFont = new Signal<TranslationFont>(DEFAULT_FONT);
+
+/** Whether hovering an internal link shows a preview of its target. */
+export const linkPreviewEnabled = new Signal<boolean>(true);
 
 /** pdfFontOf is the font of the PDFs kept with a translation: those made
  * before the font could be chosen (no pdfFont) are in Songti. */
@@ -64,6 +72,7 @@ export function otherFont(tr: Pick<Translation, "file" | "bilingual" | "pdfFont"
 export function applyAppearance(s: Pick<Settings, "appearance"> | null, root?: HTMLElement) {
   const a = s?.appearance;
   const font = fontOf(a);
+  const preview = linkPreviewOf(a);
   root ??= typeof document === "undefined" ? undefined : document.documentElement;
   if (root) {
     const theme = themeOf(a);
@@ -72,6 +81,7 @@ export function applyAppearance(s: Pick<Settings, "appearance"> | null, root?: H
     root.style.setProperty("--tr-font", FONT_FAMILIES[font]);
   }
   if (translationFont.value !== font) translationFont.set(font);
+  if (linkPreviewEnabled.value !== preview) linkPreviewEnabled.set(preview);
 }
 
 settings.on((s) => applyAppearance(s), true);

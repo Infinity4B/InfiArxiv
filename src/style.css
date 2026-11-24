@@ -998,6 +998,52 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .tr-pop.night .tr-link:not(.boxed) { color: #9cc4ff; }
 .tr-pop:focus-visible { outline: none; }
 .tr-pop .tr-link:not(.boxed) { color: light-dark(#1d4f91, #9cc4ff); }
+
+/* Zotero-style hover preview of internal PDF link targets (#156). */
+.link-preview {
+  position: fixed; z-index: 75; box-sizing: border-box; overflow: hidden;
+  display: flex; flex-direction: column;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+  cursor: pointer; -webkit-user-select: none; user-select: none;
+  transform-origin: top center;
+  transition: opacity 0.12s ease-out, scale 0.12s ease-out;
+}
+.link-preview[data-placement="above"] { transform-origin: bottom center; }
+@starting-style {
+  .link-preview { opacity: 0; scale: 0.97; }
+}
+.link-preview-body {
+  background: #fff; line-height: 0; overflow: hidden;
+}
+.link-preview-canvas {
+  display: block; max-width: 100%; height: auto;
+}
+.link-preview-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 5px 10px; border-top: 1px solid var(--border);
+  background: var(--panel); color: var(--muted); font-size: 11.5px; line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.link-preview-hint { color: var(--faint); }
+.link-preview:hover .link-preview-hint { color: var(--accent); }
+/* At night the preview matches night reading (.reader-stage.night and .tr-pop.night). */
+.link-preview.night {
+  color-scheme: dark;
+  background: #1f2024; color: #e8e8ea; border-color: #2f3036;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.link-preview.night .link-preview-body { background: #000; }
+.link-preview.night .link-preview-canvas { filter: invert(1) hue-rotate(180deg); }
+.link-preview.night .link-preview-foot {
+  background: #1f2024; border-top-color: #2f3036; color: #9a9aa2;
+}
+.link-preview.night .link-preview-hint { color: #6c6d75; }
+.link-preview.night:hover .link-preview-hint { color: #f05a5a; }
+@media (prefers-reduced-motion: reduce) {
+  .link-preview { transition: opacity 0.12s ease-out; }
+  @starting-style { .link-preview { scale: none; } }
+}
 :is(.tr-block, .tr-pop) .katex { font-size: 1em; }
 /* KaTeX defaults to line-height: 1.2, whose KaTeX_Main metrics expand tight
    Chinese lines (1.15em) by ~2.5px even for simple inline formulas like

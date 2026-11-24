@@ -80,13 +80,15 @@ type Settings struct {
 	Appearance AppearanceSettings `json:"appearance"`
 }
 
-// AppearanceSettings choose how the app looks.
+// AppearanceSettings choose how the app looks and behaves in the reader.
 type AppearanceSettings struct {
 	// Theme is one of Themes: follow the system, or always light or dark.
 	Theme string `json:"theme"`
 	// TranslationFont is one of TranslationFonts, the face translations
 	// are set in, both in the reader and in exported PDFs.
 	TranslationFont string `json:"translationFont"`
+	// LinkPreview pops up a preview of an internal link's target on hover.
+	LinkPreview bool `json:"linkPreview"`
 }
 
 // The themes, and the fonts translations may be set in.
@@ -144,7 +146,7 @@ func defaults() Settings {
 		Sync: SyncSettings{Folder: DefaultSyncFolder, OnStart: true, OnQuit: true, Interval: 30},
 		// Songti, which suits papers, as exported PDFs were set in before
 		// the font could be chosen.
-		Appearance: AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti},
+		Appearance: AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti, LinkPreview: true},
 	}
 }
 
