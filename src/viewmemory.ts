@@ -2,6 +2,7 @@
 // Mac (not synced): each paper's reading mode, zoom and place, the paper
 // open at quit, and the side panels. Reading and writing it, without the
 // DOM, for the tests; the page passes its storage in.
+import { clamp } from "./geom";
 import { MAX_SCALE, MIN_SCALE } from "./zoom";
 
 /** "hover" shows the original, and a paragraph's translation while the
@@ -9,7 +10,7 @@ import { MAX_SCALE, MIN_SCALE } from "./zoom";
 export type Mode = "original" | "translated" | "split" | "hover";
 const MODES: readonly Mode[] = ["original", "translated", "split", "hover"];
 
-export function isMode(v: unknown): v is Mode {
+function isMode(v: unknown): v is Mode {
   return typeof v === "string" && (MODES as readonly string[]).includes(v);
 }
 
@@ -32,15 +33,14 @@ export interface KeyValue {
 }
 
 /** How many papers' views are kept; the least recently left go first. */
-export const MAX_PAPER_VIEWS = 200;
+const MAX_PAPER_VIEWS = 200;
 
-export const VIEWS_KEY = "paperViews";
-export const MODE_KEY = "readerMode";
-export const LAST_PAPER_KEY = "lastPaper";
+const VIEWS_KEY = "paperViews";
+const MODE_KEY = "readerMode";
+const LAST_PAPER_KEY = "lastPaper";
 export const CHROME_KEY = "panels";
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi));
 
 /** paperView reads one paper's view, or undefined if it is not one; what
  * is out of range is brought into it. */
@@ -94,7 +94,7 @@ export function rememberView(list: PaperViews, id: string, view: PaperView, max 
 }
 
 /** forgetView drops a paper's view, as when the paper is deleted. */
-export function forgetView(list: PaperViews, id: string): PaperViews {
+function forgetView(list: PaperViews, id: string): PaperViews {
   return list.filter(([k]) => k !== id);
 }
 
@@ -182,7 +182,7 @@ export class ViewMemory {
 export const memory = new ViewMemory(() => globalThis.localStorage ?? null);
 
 /** The side panels as the user left them. */
-export interface Chrome {
+interface Chrome {
   sidebar: boolean;
   sidebarWidth: number;
   assistant: boolean;
@@ -226,8 +226,8 @@ export function clampWidth(w: number, bounds: { min: number; max: number }, wind
 export const SPLIT_KEY = "splitRatio";
 export const SPLIT_RATIO = { min: 0.2, max: 0.8, initial: 0.5 };
 /** How far an arrow key moves the divider, and with ⇧. */
-export const SPLIT_STEP = 0.02;
-export const SPLIT_BIG_STEP = 0.1;
+const SPLIT_STEP = 0.02;
+const SPLIT_BIG_STEP = 0.1;
 
 /** clampRatio keeps a split's ratio within bounds, to a thousandth; what
  * is not a number is the initial halves. */

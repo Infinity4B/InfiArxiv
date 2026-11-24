@@ -28,11 +28,12 @@ import {
   setCharacterSpacing,
   StandardFonts,
 } from "pdf-lib";
-import type { RGB } from "./backdrop";
+import { parseHex, type RGB } from "./backdrop";
 import { fitLeading } from "./fit";
+import { mul, type Rect } from "./geom";
 import { inlineRuns } from "./inline";
 import { asLaidOut, footMark, isLineList, loose, splitBreakable, supDigits } from "./linebreak";
-import { linkParts, linksIn, markLinks, matchLinks, toRect, type LinkState, type PageLink, type Rect } from "./links";
+import { linkParts, linksIn, markLinks, matchLinks, toRect, type LinkState, type PageLink } from "./links";
 import type { Block } from "./mygo";
 import { leading, pageRooms, type Box, type Room } from "./room";
 import { stripText } from "./strip";
@@ -303,17 +304,6 @@ function isolate(page: PDFPage) {
   const start = ctx.register(ctx.contentStream([pushGraphicsState()]));
   const end = ctx.register(ctx.contentStream([popGraphicsState()]));
   page.node.wrapContentStreams(start, end);
-}
-
-function mul(m: number[], n: number[]): number[] {
-  return [
-    m[0]! * n[0]! + m[2]! * n[1]!,
-    m[1]! * n[0]! + m[3]! * n[1]!,
-    m[0]! * n[2]! + m[2]! * n[3]!,
-    m[1]! * n[2]! + m[3]! * n[3]!,
-    m[0]! * n[4]! + m[2]! * n[5]! + m[4]!,
-    m[1]! * n[4]! + m[3]! * n[5]! + m[5]!,
-  ];
 }
 
 function invert(m: number[]): number[] {
@@ -761,7 +751,7 @@ export interface Metrics {
   has(ch: string): boolean;
 }
 
-export interface Atom<F extends Metrics = Face> {
+interface Atom<F extends Metrics = Face> {
   text: string;
   script: Script;
   /** The script within the script (Run). */
@@ -858,7 +848,7 @@ export function atomsOf<F extends Metrics>(runs: Run[], face: F, bold: F, symbol
   return atoms;
 }
 
-export interface Line<F extends Metrics = Face> {
+interface Line<F extends Metrics = Face> {
   atoms: Atom<F>[];
   w: number;
 }
@@ -925,7 +915,7 @@ const baseline = (lineH: number, size: number) => (lineH - size) / 2 + size * 0.
 const UNDER_OFFSET = 0.2;
 const UNDER_WIDTH = 0.05;
 
-export interface SetBlock<F extends Metrics = Face> {
+interface SetBlock<F extends Metrics = Face> {
   size: number;
   lines: Line<F>[];
   /** The line height, in page units. */
@@ -1054,7 +1044,11 @@ export function lineSpacing<F extends Metrics>(lines: readonly Line<F>[], max: n
 const inks = new Map<string, ReturnType<typeof rgb>>();
 const inkOf = (hex: string) => {
   let c = inks.get(hex);
-  if (!c) inks.set(hex, (c = rgb(parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255)));
+  if (!c) {
+    const v = parseHex(hex);
+    if (!v) return ink;
+    inks.set(hex, (c = rgb(v[0] / 255, v[1] / 255, v[2] / 255)));
+  }
   return c;
 };
 

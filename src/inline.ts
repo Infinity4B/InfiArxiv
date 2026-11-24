@@ -3,7 +3,7 @@
 // <c=#rrggbb>…</c> (see internal/engine/inline.go). The tags are the only
 // markup in it: everything else is text.
 
-export interface InlineRun {
+interface InlineRun {
   text: string;
   bold: boolean;
   italic: boolean;
@@ -15,7 +15,7 @@ export interface InlineRun {
 }
 
 /** Inline math, as the translation view renders it. */
-const MATH = /\$[^$\n]{1,400}?\$/g;
+export const INLINE_MATH = /\$[^$\n]{1,400}?\$/g;
 const TAG = /<(\/?)(b|i|u|code)>|<c=(#[0-9a-fA-F]{6})>|<\/c>/g;
 
 type Style = "b" | "i" | "u" | "code" | "c";
@@ -40,7 +40,7 @@ export function inlineRuns(text: string): InlineRun[] {
     if (!m[1] && open < 0) open = m.index;
     else if (m[1] && open >= 0) (codes.push([open, m.index + m[0].length]), (open = -1));
   }
-  const maths = [...text.matchAll(MATH)]
+  const maths = [...text.matchAll(INLINE_MATH)]
     .map((m) => [m.index, m.index + m[0].length] as const)
     .filter(([a, b]) => !codes.some(([c, d]) => a < d && b > c));
   const inMath = (i: number) => maths.some(([a, b]) => i > a && i < b);

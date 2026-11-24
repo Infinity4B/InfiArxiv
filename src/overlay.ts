@@ -4,7 +4,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { translationFont } from "./appearance";
-import { backdropFor, colorAt, nightInk, type Backdrop, type RGB } from "./backdrop";
+import { backdropFor, colorAt, nightInk, parseHex, type Backdrop, type RGB } from "./backdrop";
 import { coversPage, readPagePixels } from "./pagepixels";
 import { Slicer, fitAll, needsMagnifier, sideSlack, type LeadFit, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
@@ -1657,10 +1657,9 @@ export function renderInline(text: string, links?: readonly PageLink[]): string 
 /** colorSpan puts HTML in the colour the original draws its text in: as
  * it is by day, and at night as the page's canvas is drawn, inverted with
  * its hue kept, and light enough to read (nightInk; .tr-c in style.css). */
-export function colorSpan(hex: string, inner: string): string {
-  const v = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
-  if (!v) return inner;
-  const rgb: RGB = [parseInt(v[1]!, 16), parseInt(v[2]!, 16), parseInt(v[3]!, 16)];
+function colorSpan(hex: string, inner: string): string {
+  const rgb = parseHex(hex);
+  if (!rgb) return inner;
   const night = nightInk(rgb);
   return `<span class="tr-c" style="--c: rgb(${rgb.join(" ")}); --c-night: rgb(${night.join(" ")})">${inner}</span>`;
 }
@@ -1675,7 +1674,7 @@ function linkSpan(i: number, inner: string, links?: readonly PageLink[]): string
 
 /** boxStyle gives a link box's colour, width and dashes, in CSS pixels as
  * pdf.js draws the original's at any zoom. */
-export function boxStyle(b: LinkBox): string {
+function boxStyle(b: LinkBox): string {
   const px = (n: number) => `${Math.round(n * 100) / 100}px`;
   return `--link-color: rgb(${b.color.join(" ")}); --link-width: ${px(b.width)}` + (b.dash?.[0] ? `; --link-dash: ${px(b.dash[0])}` : "");
 }

@@ -75,16 +75,6 @@ func estimateTokensFloat(text string) float64 {
 	return tokens
 }
 
-// EstimateTokens estimates how many tokens text takes in a typical BPE
-// tokenizer, using different chars-per-token heuristics for CJK, Latin,
-// other scripts and symbols.
-func EstimateTokens(text string) int {
-	if text == "" {
-		return 0
-	}
-	return max(int(math.Round(estimateTokensFloat(text))), 1)
-}
-
 // EstimateLayout predicts the token usage and cost of translating l under s
 // with price. When res is non-nil, paragraphs already complete in res are
 // skipped, matching Translator.Run.

@@ -2,14 +2,14 @@
 // its popover goes.
 
 /** A box in client coordinates. */
-export interface Box {
+interface Box {
   left: number;
   top: number;
   right: number;
   bottom: number;
 }
 
-export interface Placement {
+interface Placement {
   left: number;
   top: number;
   /** The most the popover may be tall, in the room on the side it is put. */

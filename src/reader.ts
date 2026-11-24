@@ -8,7 +8,7 @@ import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pdfview";
 import { isActive, languageNames, markOpened, markRead, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
-import { clear, errorMessage, estimateText, h, icon, iconButton, isIME, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
+import { clear, confirmDialog, errorMessage, estimateText, h, icon, iconButton, isIME, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
 import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
 import { pageTurn, withShortcut, type Command } from "./shortcuts";
@@ -1853,26 +1853,4 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
   setTimeout(() => document.addEventListener("mousedown", onDown, true));
   if (byKeyboard()) buttons.find((b) => !b.hasAttribute("aria-disabled"))?.focus();
-}
-
-export function confirmDialog(title: string, message: string, okLabel = "确定"): Promise<boolean> {
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (v: boolean) => {
-      if (done) return;
-      done = true;
-      close();
-      resolve(v);
-    };
-    const text = h("p", message);
-    const close = modal(
-      title,
-      h(
-        "div.confirm",
-        text,
-        h("div.actions", h("button", { onclick: () => finish(false) }, "取消"), h("button.primary", { onclick: () => finish(true) }, okLabel)),
-      ),
-      { width: 460, onClose: () => finish(false), describedBy: text },
-    );
-  });
 }

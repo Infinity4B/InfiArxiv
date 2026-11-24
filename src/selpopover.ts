@@ -3,12 +3,12 @@
 // whether the selection is still in sight to show it again after a scroll.
 
 /** Something that holds nodes, as a view's element does. */
-export interface Holder {
+interface Holder {
   contains(node: Node | null): boolean;
 }
 
 /** A box in client coordinates, as getBoundingClientRect gives. */
-export interface Rect {
+interface Rect {
   left: number;
   top: number;
   right: number;

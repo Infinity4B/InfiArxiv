@@ -3,11 +3,12 @@
 // matter, the matches in a translation, and stepping between them. find.ts
 // puts them on the pages.
 
-import { inlineRuns } from "./inline";
+import { INLINE_MATH, inlineRuns } from "./inline";
+import { stripLinks } from "./links";
 
 /** A text folded for matching, and for each of its code units the source
  * character it came from: where that starts and ends in the source. */
-export interface Folded {
+interface Folded {
   text: string;
   from: number[];
   to: number[];
@@ -87,9 +88,6 @@ export function findIn(hay: Folded, query: string): Span[] {
 
 /** The character a formula is searched as: one, matching nothing typed. */
 export const FORMULA = "\uFFFC";
-const MATH = /\$[^$\n]{1,400}?\$/g;
-/** The marks of links in a translation (markLinks in links.ts). */
-const MARKS = /[\uE000-\uEFFF]/g;
 
 /**
  * shownText is the text of a translation as the find bar searches it, as
@@ -100,7 +98,7 @@ const MARKS = /[\uE000-\uEFFF]/g;
 export function shownText(translation: string): string {
   let s = "";
   for (const r of inlineRuns(translation)) s += r.text;
-  return s.replace(MATH, FORMULA).replace(MARKS, "");
+  return stripLinks(s.replace(INLINE_MATH, FORMULA));
 }
 
 /** A match in a translation: the k-th in block id. */
@@ -159,7 +157,7 @@ export function readingOrder<T extends { id: number; page: number }>(blocks: rea
 }
 
 /** A place in a document: a page, and a height on it in its units. */
-export interface Place {
+interface Place {
   page: number;
   y: number;
 }

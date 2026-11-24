@@ -1,7 +1,7 @@
 // What the user is told after importing PDFs, and the drags that bring them.
 import type { ImportResult, Opened } from "./mygo";
 
-export interface ImportReport {
+interface ImportReport {
   message: string;
   kind: "success" | "info" | "error";
   /** How long the toast stays, in milliseconds. */
@@ -51,7 +51,7 @@ export function isOutside(x: number, y: number, width: number, height: number): 
 }
 
 /** What the page does with what the system asked the app to open. */
-export interface OpenPlan {
+interface OpenPlan {
   /** Files to import, of which the first imported paper opens. */
   files: string[];
   /** The paper to open otherwise, null for none. */

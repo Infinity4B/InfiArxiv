@@ -4,9 +4,9 @@ import type { SyncInfo } from "./mygo";
 
 /** SyncState is how the indicator looks: syncing, failed, or at rest with
  * a sync done ("idle") or none yet ("never"). */
-export type SyncState = "idle" | "never" | "running" | "error";
+type SyncState = "idle" | "never" | "running" | "error";
 
-export interface SyncIndicator {
+interface SyncIndicator {
   /** visible is false when syncing is off: nothing shows then. */
   visible: boolean;
   state: SyncState;

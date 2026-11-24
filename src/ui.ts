@@ -59,10 +59,6 @@ export function setText(el: { textContent: string | null; title: string }, key: 
   if (el[key] !== value) el[key] = value;
 }
 
-export function $(selector: string, root: ParentNode = document): HTMLElement {
-  return root.querySelector(selector) as HTMLElement;
-}
-
 /** Inline SVG icons (Lucide-style strokes). */
 const paths: Record<string, string> = {
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -128,7 +124,7 @@ export function iconButton(name: string, title: string, onclick: (e: MouseEvent)
 }
 
 /** ToastAction is a button on a toast; it runs, then the toast goes. */
-export interface ToastAction {
+interface ToastAction {
   label: string;
   run: () => void;
 }
@@ -457,7 +453,7 @@ export function confirmDialog(title: string, message: Node | string, okLabel: st
   });
 }
 
-export type Choice<T extends string> = { label: string; value: T; kind?: "primary" | "danger" };
+type Choice<T extends string> = { label: string; value: T; kind?: "primary" | "danger" };
 
 /**
  * choose asks a question with a few answers and resolves with the one
@@ -516,7 +512,7 @@ function compactCount(n: number): string {
 
 /** costText writes an amount with its currency sign; small amounts keep
  * two significant digits. */
-export function costText(v: number, currency = "CNY"): string {
+function costText(v: number, currency = "CNY"): string {
   const sign = currency === "USD" ? "$" : "¥";
   const digits = v >= 1 ? 2 : Math.min(Math.max(2, 1 - Math.floor(Math.log10(v))), 6);
   return `${sign}${v.toFixed(digits)}`;

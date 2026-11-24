@@ -102,9 +102,4 @@ export class ViewStatus {
     this.text = this.fill = this.bar = null;
     clear(this.el);
   }
-
-  /** failing tells whether the status shows a failure. */
-  get failing(): boolean {
-    return !!this.el.querySelector(".failed");
-  }
 }

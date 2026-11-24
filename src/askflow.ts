@@ -136,7 +136,7 @@ export function upsertThread(threads: Thread[], t: Thread): Thread[] {
 }
 
 /** The seconds after which the wait shows that the answer can be stopped. */
-export const longWait = 60;
+const longWait = 60;
 
 /** waitingText is what the answer shows before its first token, after
  * seconds seconds of waiting; past a minute it adds that the answer can be

@@ -156,12 +156,12 @@ export function shiftMoveTarget(e: ShiftKeyEvent, current: number, n: number): n
   }
 }
 
-export interface BatchTranslateItem {
+interface BatchTranslateItem {
   paper: LibraryPaper;
   mode: "start" | "resume";
 }
 
-export interface BatchTranslatePlan {
+interface BatchTranslatePlan {
   /** Papers to queue now, in display order. */
   todo: BatchTranslateItem[];
   /** Papers already completely translated into the target language. */
@@ -201,7 +201,7 @@ export function planBatchTranslate(
   return { todo, done, active };
 }
 
-export interface BatchTranslateCounts {
+interface BatchTranslateCounts {
   queued: number;
   skippedDone: number;
   skippedActive: number;

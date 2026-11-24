@@ -53,7 +53,7 @@ export class Countdown {
   }
 }
 
-export interface Entry {
+interface Entry {
   id: number;
   kind: ToastKind;
   message: string;

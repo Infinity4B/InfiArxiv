@@ -7,7 +7,7 @@ import type { ToastKind } from "./toastflow";
 
 /** TaskNotice is the toast of a task that has just ended, with what its
  * button does: open the paper, or show the translation's log. */
-export interface TaskNotice {
+interface TaskNotice {
   kind: ToastKind;
   message: string;
   action: "open" | "log" | null;
@@ -32,7 +32,7 @@ export function taskNotice(prev: Pick<Task, "status"> | undefined, t: Pick<Task,
 
 /** TasksBadge is what the tasks button shows: how many tasks are under
  * way, and whether any were interrupted and wait to go on. */
-export interface TasksBadge {
+interface TasksBadge {
   active: number;
   interrupted: number;
   /** shown is whether there is a badge at all. */

@@ -25,8 +25,8 @@ import {
   type PDFObject,
   type PDFPage,
 } from "pdf-lib";
+import { apply, boxOf, inRect, intersectClip, type Rect } from "./geom";
 import { matchesUnderline, type Rule } from "./layout";
-import type { Rect } from "./links";
 
 // ------------------------------------------------------------- the lexer
 
@@ -34,11 +34,11 @@ class Name {
   constructor(readonly name: string) {}
 }
 /** An operand of an operator: a string is its bytes. */
-export type Operand = number | boolean | null | Name | Uint8Array | Operand[] | Map<string, Operand>;
+type Operand = number | boolean | null | Name | Uint8Array | Operand[] | Map<string, Operand>;
 
 /** An operator with its operands, and where it is in the stream: from its
  * first operand to its end. */
-export interface Op {
+interface Op {
   op: string;
   args: Operand[];
   start: number;
@@ -226,22 +226,7 @@ function times(m: M, n: M): M {
     m[4] * n[1] + m[5] * n[3] + n[5],
   ];
 }
-const apply = (m: readonly number[], x: number, y: number): [number, number] => [m[0]! * x + m[2]! * y + m[4]!, m[1]! * x + m[3]! * y + m[5]!];
 const shift = (tx: number, ty: number, m: M): M => times([1, 0, 0, 1, tx, ty], m);
-function boxOf(m: readonly number[], x0: number, y0: number, x1: number, y1: number): Rule {
-  const [ax, ay] = apply(m, x0, y0);
-  const [bx, by] = apply(m, x1, y0);
-  const [cx, cy] = apply(m, x0, y1);
-  const [dx, dy] = apply(m, x1, y1);
-  return {
-    x0: Math.min(ax, bx, cx, dx),
-    x1: Math.max(ax, bx, cx, dx),
-    y0: Math.min(ay, by, cy, dy),
-    y1: Math.max(ay, by, cy, dy),
-  };
-}
-const intersectClip = (c: Rule | null, b: Rule): Rule =>
-  c ? { x0: Math.max(c.x0, b.x0), x1: Math.min(c.x1, b.x1), y0: Math.max(c.y0, b.y0), y1: Math.min(c.y1, b.y1) } : b;
 
 // --------------------------------------------------------------- the fonts
 
@@ -453,7 +438,7 @@ const GUESS_W = 0.5;
 /** How deep forms are followed into forms. */
 const MAX_DEPTH = 12;
 
-const inside = (r: Rect, x: number, y: number) => x >= r.x - SLACK && x <= r.x + r.w + SLACK && y >= r.y - SLACK && y <= r.y + r.h + SLACK;
+const inside = (r: Rect, x: number, y: number) => inRect(r, x, y, SLACK);
 
 /** fmt writes a number for a content stream: no exponent, no more digits
  * than show. */

@@ -2,7 +2,7 @@
 // while on a long paper, and the reader stays smooth meanwhile. The PDFs
 // come back base64-encoded, ready for the Go bridge.
 import type { RGB } from "./backdrop";
-import type { Rect } from "./links";
+import type { Rect } from "./geom";
 import { exportPDF, toBase64, type ExportInput } from "./pdfexport";
 
 export type WorkerInput = Omit<ExportInput, "onProgress" | "backdrop">;

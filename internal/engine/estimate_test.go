@@ -8,31 +8,38 @@ import (
 	"infiarxiv/internal/llm"
 )
 
+func estimateTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	return max(int(math.Round(estimateTokensFloat(text))), 1)
+}
+
 func TestEstimateTokensByScript(t *testing.T) {
-	if got := EstimateTokens(""); got != 0 {
+	if got := estimateTokens(""); got != 0 {
 		t.Fatalf("empty = %d, want 0", got)
 	}
 	// Pure Latin prose: ~4 chars per token.
 	latin := strings.Repeat("attention ", 40) // 400 ASCII letters + spaces
-	if got := EstimateTokens(latin); got != 100 {
+	if got := estimateTokens(latin); got != 100 {
 		t.Errorf("latin 400 chars = %d tokens, want 100", got)
 	}
 	// Pure CJK text: ~1.5 chars per token, much denser per char than Latin.
 	cjk := strings.Repeat("注意力", 100) // 300 Han chars
-	if got := EstimateTokens(cjk); got != 200 {
+	if got := estimateTokens(cjk); got != 200 {
 		t.Errorf("cjk 300 chars = %d tokens, want 200", got)
 	}
-	if EstimateTokens(cjk) <= EstimateTokens(latin[:300]) {
-		t.Errorf("expected CJK (%d) to take more tokens than equal-length Latin (%d)", EstimateTokens(cjk), EstimateTokens(latin[:300]))
+	if estimateTokens(cjk) <= estimateTokens(latin[:300]) {
+		t.Errorf("expected CJK (%d) to take more tokens than equal-length Latin (%d)", estimateTokens(cjk), estimateTokens(latin[:300]))
 	}
 	// Cyrillic / non-Latin alphabetic text: ~2 chars per token.
 	cyr := strings.Repeat("внимание", 10) // 80 Cyrillic chars
-	if got := EstimateTokens(cyr); got != 40 {
+	if got := estimateTokens(cyr); got != 40 {
 		t.Errorf("cyrillic 80 chars = %d tokens, want 40", got)
 	}
 	// Symbols, XML tags and math: ~2 chars per token for non-letters.
 	tag := `<seg id="12">$</seg>`
-	if got := EstimateTokens(tag); got < 6 || got > 12 {
+	if got := estimateTokens(tag); got < 6 || got > 12 {
 		t.Errorf("tag %q = %d tokens, out of expected range", tag, got)
 	}
 }
@@ -70,7 +77,7 @@ func TestEstimateLayoutBatchesAndPromptOverhead(t *testing.T) {
 		t.Errorf("output tokens changed across batch sizes: %d != %d", manyBatches.OutputTokens, oneBatch.OutputTokens)
 	}
 	// Extra input tokens should roughly equal (Batches-1) * (sysTokens + overhead).
-	sysTok := EstimateTokens(systemPrompt(base))
+	sysTok := estimateTokens(systemPrompt(base))
 	wantDelta := (manyBatches.Batches - 1) * (sysTok + int(requestOverheadTokens))
 	gotDelta := manyBatches.InputTokens - oneBatch.InputTokens
 	if math.Abs(float64(gotDelta-wantDelta)) > float64(manyBatches.Batches) {

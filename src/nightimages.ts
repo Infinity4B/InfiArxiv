@@ -9,15 +9,8 @@
 // a plot or a formula set on white paper is mostly white, and is inverted
 // with the page; a scanned page covers most of it, and is too.
 import type { Pixels } from "./backdrop";
+import { clamp, type Rect } from "./geom";
 import { yieldGpu } from "./pagepixels";
-
-/** An image's box, in fractions of the page as shown (0 to 1). */
-export interface ImageBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
 
 /** An image covering more of the page than this is the page, scanned. */
 const MAX_AREA = 0.6;
@@ -42,8 +35,8 @@ const SETTLE_MS = 50;
 /** imageBoxes reads pdf.js's image coordinates (three corners of each
  * image's parallelogram, x and y as fractions of the page canvas) as the
  * boxes around them, cut to the page; those left empty are left out. */
-export function imageBoxes(coords: ArrayLike<number>): ImageBox[] {
-  const out: ImageBox[] = [];
+export function imageBoxes(coords: ArrayLike<number>): Rect[] {
+  const out: Rect[] = [];
   for (let i = 0; i + 5 < coords.length; i += 6) {
     const at = (k: number) => coords[i + k]!;
     const [x1, y1, x2, y2, x3, y3] = [at(0), at(1), at(2), at(3), at(4), at(5)];
@@ -62,7 +55,7 @@ export function imageBoxes(coords: ArrayLike<number>): ImageBox[] {
 
 /** worthKeeping tells whether an image's box may hold a photo: neither a
  * mark too small to matter nor most of the page (a scan). */
-export function worthKeeping(b: ImageBox): boolean {
+export function worthKeeping(b: Rect): boolean {
   return b.w >= MIN_SIDE && b.h >= MIN_SIDE && b.w * b.h <= MAX_AREA;
 }
 
@@ -94,11 +87,11 @@ export function photoLike(img: Pixels): boolean {
 
 /** pixelRect is a box's rectangle in whole pixels of a canvas w × h, at
  * least one pixel each way, inside the canvas. */
-export function pixelRect(b: ImageBox, w: number, h: number): { x: number; y: number; w: number; h: number } {
-  const x = Math.min(w - 1, Math.max(0, Math.round(b.x * w)));
-  const y = Math.min(h - 1, Math.max(0, Math.round(b.y * h)));
-  const x2 = Math.min(w, Math.max(x + 1, Math.round((b.x + b.w) * w)));
-  const y2 = Math.min(h, Math.max(y + 1, Math.round((b.y + b.h) * h)));
+export function pixelRect(b: Rect, w: number, h: number): Rect {
+  const x = clamp(Math.round(b.x * w), 0, w - 1);
+  const y = clamp(Math.round(b.y * h), 0, h - 1);
+  const x2 = clamp(Math.round((b.x + b.w) * w), x + 1, w);
+  const y2 = clamp(Math.round((b.y + b.h) * h), y + 1, h);
   return { x, y, w: x2 - x, h: y2 - y };
 }
 
@@ -144,7 +137,7 @@ function scrollStateOf(div: HTMLElement): ScrollState | null {
  * finishes off the main thread, and reads back that tiny strip once. */
 async function probePhotos(
   src: HTMLCanvasElement,
-  rects: readonly { x: number; y: number; w: number; h: number }[],
+  rects: readonly Rect[],
   signal: AbortSignal,
 ): Promise<boolean[] | null> {
   if (!rects.length) return [];

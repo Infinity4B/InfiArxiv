@@ -5,7 +5,7 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 
-export type TexSegment = { text: string } | { math: string };
+type TexSegment = { text: string } | { math: string };
 
 /** texSegments splits metadata into text and $…$ (or $$…$$) math. A \$ is a
  * dollar sign. As in Pandoc, an opening $ must have a non-space after it and
@@ -133,7 +133,7 @@ export function texPlain(s: string): string {
 }
 
 /** foldSearch folds text for matching: H₂O and ｈ２ｏ become h2o. */
-export function foldSearch(s: string): string {
+function foldSearch(s: string): string {
   return s.normalize("NFKC").toLowerCase();
 }
 

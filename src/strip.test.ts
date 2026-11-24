@@ -1,7 +1,8 @@
 import fontkit from "@pdf-lib/fontkit";
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFRef, decodePDFRawStream, type PDFPage } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { toRect, type PageLink, type Rect } from "./links";
+import type { Rect } from "./geom";
+import { toRect, type PageLink } from "./links";
 import { rulesOf } from "./pagetext";
 import { exportPDF } from "./pdfexport";
 import { parseOps, stripText, type Zone } from "./strip";

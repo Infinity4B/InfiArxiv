@@ -35,7 +35,7 @@ export function testModelFor(s: Config, p: Provider, presets: readonly Preset[])
 }
 
 /** What a tested model is to be used for: what has no usable model yet. */
-export interface Fill {
+interface Fill {
   translation: boolean;
   ask: boolean;
 }

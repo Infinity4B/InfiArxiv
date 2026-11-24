@@ -1,6 +1,7 @@
 // Zooming a PDF view: the scale limits, the pinch and ⌘-wheel input, the
 // point that stays under the pointer, and the bursts of resizes the view
 // fits its width over. Without the DOM, for the tests.
+import { clamp } from "./geom";
 
 export const MIN_SCALE = 0.3;
 export const MAX_SCALE = 5;
@@ -9,7 +10,7 @@ export const MAX_SCALE = 5;
 export const ZOOM_STEP = 1.15;
 
 export function clampScale(s: number): number {
-  return Math.max(MIN_SCALE, Math.min(s, MAX_SCALE));
+  return clamp(s, MIN_SCALE, MAX_SCALE);
 }
 
 /** wheelZoomFactor turns a wheel event with ⌘ or ctrl held into a zoom
@@ -20,7 +21,7 @@ export function wheelZoomFactor(deltaY: number, deltaMode = 0): number {
   // Lines and pages, which some mice report, in pixels.
   const px = deltaMode === 1 ? deltaY * 20 : deltaMode === 2 ? deltaY * 400 : deltaY;
   const f = Math.exp(-px / 100);
-  return Math.max(1 / ZOOM_STEP, Math.min(f, ZOOM_STEP));
+  return clamp(f, 1 / ZOOM_STEP, ZOOM_STEP);
 }
 
 export interface Point {
@@ -52,10 +53,9 @@ export function pagePoint(page: Box, at: Point): Point {
  * the view, so the content does not scale as one; the page does. Clamped
  * to what the view can scroll to. */
 export function anchoredScroll(f: Point, page: Box, offset: Point, max: Point): Point {
-  const clamp = (v: number, m: number) => Math.max(0, Math.min(v, Math.max(0, m)));
   return {
-    x: clamp(page.left + f.x * page.width - offset.x, max.x),
-    y: clamp(page.top + f.y * page.height - offset.y, max.y),
+    x: clamp(page.left + f.x * page.width - offset.x, 0, max.x),
+    y: clamp(page.top + f.y * page.height - offset.y, 0, max.y),
   };
 }
 

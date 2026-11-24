@@ -5,7 +5,7 @@
 
 /** Blocks is a Markdown text split at block boundaries: done.join("") +
  * tail is the text. */
-export interface Blocks {
+interface Blocks {
   /** done are the blocks no text after them changes. */
   done: string[];
   /** tail is the rest: the block being written, or "". */

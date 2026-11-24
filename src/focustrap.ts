@@ -17,7 +17,7 @@ export function trapTab(current: number, n: number, back: boolean): number | und
 }
 
 /** Where focus went while a dialog is the topmost. */
-export interface FocusPlace {
+interface FocusPlace {
   /** In the topmost dialog. */
   inDialog: boolean;
   /** In a toast: toasts sit outside every dialog and may keep focus. */
@@ -34,7 +34,7 @@ export function strayFocus(p: FocusPlace): boolean {
 }
 
 /** Radio buttons, kept loose for tests. */
-export interface Radio {
+interface Radio {
   name: string;
   checked: boolean;
   /** The form it is in, which scopes its group with name. */
