@@ -6,7 +6,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { translationFont } from "./appearance";
 import { backdropFor, colorAt, nightInk, type Backdrop, type RGB } from "./backdrop";
 import { coversPage, pagePixels } from "./pagepixels";
-import { Slicer, fitAll, needsMagnifier, sideSlack, type Measure } from "./fit";
+import { Slicer, fitAll, needsMagnifier, sideSlack, type LeadFit, type Measure } from "./fit";
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { asLaidOut, isLineList, lineBoxes, loose, splitBreakable, supFormula, type LineRect } from "./linebreak";
@@ -917,13 +917,21 @@ export class Overlay {
    * before any is measured, and then finds the loose lines of those that
    * are prose, set flush left (.flush) all at once to read their lines. */
   private fitGroup(doc: TranslationDoc, group: [HTMLElement, Block][]) {
-    for (const [el] of group) (el.classList.remove("overflow"), setBreaks(el, []));
-    const fits = fitAll(
-      group.length,
-      (i, t) => this.setFont(group[i]![0], group[i]![1], t.scale, t.tight),
-      (i) => measure(group[i]![0]),
-      MIN_FIT,
-    );
+    // Read each block's max-height before .fitting removes it so measure()
+    // compares the natural line-box height against max-height (#152).
+    const maxH = group.map(([el]) => parseFloat(getComputedStyle(el).maxHeight));
+    for (const [el] of group) (el.classList.remove("overflow"), el.classList.add("fitting"), setBreaks(el, []));
+    let fits: LeadFit[];
+    try {
+      fits = fitAll(
+        group.length,
+        (i, t) => this.setFont(group[i]![0], group[i]![1], t.scale, t.tight),
+        (i) => measure(group[i]![0], maxH[i]),
+        MIN_FIT,
+      );
+    } finally {
+      for (const [el] of group) el.classList.remove("fitting");
+    }
     const prose = fits.map(({ scale, tight }, i) => {
       const [el, b] = group[i]!;
       this.setFont(el, b, scale, tight);
@@ -1109,12 +1117,18 @@ function paintBackdrop(el: HTMLElement, bd?: Backdrop | null) {
 }
 
 /** measure tells how a block's translation lays out at the size it is set
- * in. Read after the sizes of a round are set, it lays out once for them
- * all. */
-function measure(el: HTMLElement): Measure {
+ * in. When maxHeight is given (read before .fitting removes max-height), it
+ * compares the block's natural line-box height against maxHeight rather than
+ * scrollHeight: KaTeX's .vlist subscripts protrude below the last line box
+ * by a few px at every font scale and are counted in scrollHeight even when
+ * the block fits (#152). Read after the sizes of a round are set, it lays
+ * out once for them all. */
+export function measure(el: HTMLElement, maxHeight?: number): Measure {
+  const style = getComputedStyle(el);
+  const finite = maxHeight !== undefined && Number.isFinite(maxHeight);
   return {
-    tall: el.scrollHeight > el.clientHeight + 1,
-    wide: el.scrollWidth > el.clientWidth + sideSlack(parseFloat(getComputedStyle(el).fontSize)),
+    tall: finite ? parseFloat(style.height) > maxHeight + 1 : el.scrollHeight > el.clientHeight + 1,
+    wide: el.scrollWidth > el.clientWidth + sideSlack(parseFloat(style.fontSize)),
   };
 }
 
