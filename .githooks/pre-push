@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs `npm run check` before a push. Commits whose subject starts with
+# "wip" skip it, so an interrupted agent can still push work in progress.
+subject=$(git log -1 --format=%s)
+case "$subject" in
+  wip*|WIP*) echo "pre-push: HEAD is a WIP commit, skipping npm run check"; exit 0 ;;
+esac
+if [ ! -d node_modules ]; then
+  echo "pre-push: no node_modules here; run npm ci first, or push with --no-verify" >&2
+  exit 1
+fi
+exec npm run --silent check

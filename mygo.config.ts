@@ -7,8 +7,10 @@ export default defineConfig({
   version: "0.1.0",
   copyright: "© 2026 Infinity4B",
   // `mygo dev` runs devCommand and loads devUrl; `mygo build` runs
-  // buildCommand and embeds frontendDist into the app.
-  devUrl: "http://localhost:5173",
+  // buildCommand and embeds frontendDist into the app. INFIARXIV_DEV_PORT
+  // moves the dev server off 5173 (vite.config.ts reads it too), so several
+  // dev apps can run side by side.
+  devUrl: `http://localhost:${process.env.INFIARXIV_DEV_PORT || 5173}`,
   devCommand: "npm run dev:web",
   buildCommand: "npm run build:web",
   frontendDist: "dist",
