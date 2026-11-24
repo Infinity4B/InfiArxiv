@@ -1,6 +1,12 @@
 #!/bin/sh
-# Runs `npm run check` before a push. Commits whose subject starts with
-# "wip" skip it, so an interrupted agent can still push work in progress.
+# Runs `npm run check` before a push. Pushes that only delete remote
+# branches, and commits whose subject starts with "wip", skip it, so an
+# interrupted agent can still push work in progress.
+only_deletes=yes
+while read -r _ local_sha _ _; do
+  case "$local_sha" in *[!0]*) only_deletes=no ;; esac
+done
+[ "$only_deletes" = yes ] && exit 0
 subject=$(git log -1 --format=%s)
 case "$subject" in
   wip*|WIP*) echo "pre-push: HEAD is a WIP commit, skipping npm run check"; exit 0 ;;
