@@ -35,6 +35,16 @@ interface FrameStats {
   longFrames50: number;
 }
 
+interface CanvasStats {
+  count: number;
+  baseCount: number;
+  basePixels: number;
+  detailCount: number;
+  detailPixels: number;
+  totalPixels: number;
+  sampleSize: string;
+}
+
 interface ScrollHarnessResult {
   mode: ScrollMode;
   input: ScrollInput;
@@ -50,6 +60,7 @@ interface ScrollHarnessResult {
   wheelPreventedFrames: number;
   scrollLeftEnd: number;
   scrollRightEnd: number | null;
+  canvases: CanvasStats;
   frameStats: FrameStats;
   methods: MethodStat[];
   errors: string[];
@@ -182,6 +193,37 @@ function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
   return sorted[idx]!;
+}
+
+function measureCanvases(): CanvasStats {
+  const canvases = [...document.querySelectorAll<HTMLCanvasElement>(".pdfViewer canvas")];
+  let baseCount = 0;
+  let basePixels = 0;
+  let detailCount = 0;
+  let detailPixels = 0;
+  let sampleSize = "";
+  for (const c of canvases) {
+    const px = c.width * c.height;
+    if (!px) continue;
+    const isDet = c.classList.contains("detailView") || c.getAttribute("aria-hidden") === "true";
+    if (isDet) {
+      detailCount++;
+      detailPixels += px;
+    } else {
+      baseCount++;
+      basePixels += px;
+      if (!sampleSize) sampleSize = `${c.width}x${c.height}`;
+    }
+  }
+  return {
+    count: baseCount + detailCount,
+    baseCount,
+    basePixels,
+    detailCount,
+    detailPixels,
+    totalPixels: basePixels + detailPixels,
+    sampleSize,
+  };
 }
 
 const raf = () => new Promise<number>((r) => requestAnimationFrame(r));
@@ -392,6 +434,7 @@ async function run() {
     wheelPreventedFrames,
     scrollLeftEnd: round2(left.el.scrollTop),
     scrollRightEnd: right ? round2(right.el.scrollTop) : null,
+    canvases: measureCanvases(),
     frameStats: {
       frames: deltas.length,
       totalMs: round2(totalMs),

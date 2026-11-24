@@ -478,6 +478,10 @@ button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(
   margin: 0 auto 14px !important; border: 0 !important; box-shadow: 0 1px 5px light-dark(rgba(0,0,0,0.18), rgba(0,0,0,0.6));
   background-clip: padding-box !important;
 }
+/* Promote each rendered page canvas to its own compositing layer so WebKit's
+   512px scrolling tile backing does not repaint large canvases on every tile
+   boundary during scroll (#166). */
+.pdfViewer .canvasWrapper > canvas { will-change: transform; }
 .textLayer ::selection { background: rgba(198, 40, 40, 0.28); }
 /* The find bar's matches, and the one shown: pdf.js marks the original's in
    its text layer, find.ts the translation's with ::highlight, in one pair

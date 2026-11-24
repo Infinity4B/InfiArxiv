@@ -35,6 +35,30 @@ const ZOOM_REDRAW_MS = 250;
 /** How long a run of resizes waits after its last before it fits the
  * width exactly and draws the pages; meanwhile they are stretched. */
 const RESIZE_SETTLE_MS = 150;
+/** Maximum pixel area of a full-page base canvas before pdf.js switches to a
+ * lighter base canvas plus a full-DPR detail canvas over the visible crop.
+ * 6 MP keeps 100% zoom (~3.5 MP) and split panes (~2.5 MP) at full native DPR
+ * directly while preventing 10–16 MP single-column / 200%+ pages from stalling
+ * main-thread rasterization and inflating memory (#166). */
+const MAX_CANVAS_PIXELS = 6_000_000;
+/** How long after the last scroll event before deferred detail canvases, text
+ * and annotation layers, and streaming redraws resume (#166). */
+const SCROLL_SETTLE_MS = 120;
+/** Rendered pages to keep cached on each side of the visible page range; pages
+ * further away are reset to free their canvas backing stores (#166). */
+const CACHE_PAGE_MARGIN = 1;
+
+/** Coordinates main-canvas draws across simultaneous PdfViews (split mode) so
+ * two synced views do not rasterize new pages in the exact same frame (#166). */
+let activeCanvasDraws = 0;
+const staggeredViews = new Set<() => void>();
+function scheduleStaggeredDraw() {
+  if (activeCanvasDraws > 0 || staggeredViews.size === 0) return;
+  const next = staggeredViews.values().next().value;
+  if (!next) return;
+  staggeredViews.delete(next);
+  requestAnimationFrame(() => next());
+}
 
 /** WebKit's gesture events, which a trackpad's pinch sends while the web
  * view does not magnify itself (mygo leaves allowsMagnification off). */
@@ -161,12 +185,30 @@ export class PdfView {
   private redrawTasks = new Map<number, { task: { cancel(): void }; key: string }>();
   /** Coalesces and throttles page redraws as translations stream in. */
   private redrawQueue = new RedrawQueue((pages) => {
+    if (this.scrollActive) {
+      for (const p of pages) this.deferredStripPages.add(p);
+      return;
+    }
     for (const p of pages) this.redrawVisiblePage(p);
   });
   /** ⌥ peek-original state: renders and displays unstripped canvases on demand. */
   private peeking = false;
   private peekCanvases = new Map<number, PeekEntry>();
   private peekTasks = new Map<number, { cancel(): void }[]>();
+  /** True during continuous scrolling; defers detail canvases, text/annotation
+   * layer DOM construction, and non-immediate strip redraws until settled (#166). */
+  private scrollActive = false;
+  private scrollTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastScrollEventAt = -Infinity;
+  /** Pages that have started or finished rendering, for O(cached) eviction (#166). */
+  private renderedPages = new Set<number>();
+  /** Deferred text/annotation layer builds waiting for scrolling to settle. */
+  private deferredLayers = new Map<number, DeferredPageLayers>();
+  /** Dirty visible pages whose strip redraw was deferred during scrolling. */
+  private deferredStripPages = new Set<number>();
+  private readonly wakeStaggered = () => {
+    if (this.doc) this.viewer.update?.();
+  };
 
   constructor() {
     // pdf.js sizes its invisible text layer by measuring text on a canvas,
@@ -196,7 +238,10 @@ export class PdfView {
       // pdf.js would also lay a placeholder for right-clicking over each
       // image this big or bigger: none is.
       imagesRightClickMinSize: Number.MAX_SAFE_INTEGER,
+      maxCanvasPixels: MAX_CANVAS_PIXELS,
+      enableDetailCanvas: true,
     });
+    this.hookRenderingQueue();
     this.linkService.setViewer(this.viewer);
     // pdf.js tells its history the place a jump leaves, once it knows the
     // destination is good and just before it scrolls there: the reader
@@ -218,13 +263,18 @@ export class PdfView {
       this.settlePages();
     });
     this.eventBus.on("pagesloaded", () => this.invalidateLayout());
-    // Pages scrolled into view while ⌥ is held show the original too.
-    this.eventBus.on("updateviewarea", () => this.peekVisible());
+    // Pages scrolled into view while ⌥ is held show the original too, and pages
+    // far outside the viewport release their canvases (#166).
+    this.eventBus.on("updateviewarea", () => {
+      this.evictOffscreenPages();
+      this.peekVisible();
+    });
     this.eventBus.on("pagechanging", (e: { pageNumber: number }) => {
       this.onPage?.(e.pageNumber, this.viewer.pagesCount);
     });
     this.eventBus.on("scalechanging", (e: { scale: number }) => {
       this.invalidateLayout();
+      this.deferredLayers.clear();
       this.clearPeek();
       this.onScale?.(e.scale);
     });
@@ -265,6 +315,7 @@ export class PdfView {
         e.preventDefault();
         return;
       }
+      this.markScrollActivity(true);
       if (!e.defaultPrevented && this.onWheelScroll) {
         const { dx, dy } = e.deltaMode === 2
           ? wheelScrollDelta(e, this.el.clientWidth, this.el.clientHeight)
@@ -272,6 +323,9 @@ export class PdfView {
         if (this.onWheelScroll(dx, dy, e)) e.preventDefault();
       }
     }, { passive: false });
+    this.el.addEventListener("scroll", () => {
+      if (this.doc) this.markScrollActivity(false);
+    }, { passive: true });
     this.el.addEventListener("gesturestart", (e) => {
       e.preventDefault();
       pinch.gestureStart();
@@ -698,6 +752,7 @@ export class PdfView {
     const again = query === this.findQuery && this.findDoc === this.doc && !!this.doc;
     this.findQuery = query;
     this.findDoc = this.doc;
+    if (this.deferredLayers.size > 0) this.flushDeferredLayers();
     this.eventBus.dispatch("find", {
       source: this,
       type: again ? "again" : "",
@@ -926,15 +981,24 @@ export class PdfView {
       } else {
         this.cancelRedraw(p);
         this.redrawQueue.clear([p]);
+        this.renderedPages.delete(p);
         this.renderedKey.delete(p);
         this.inFlightKey.delete(p);
+        this.deferredLayers.delete(p);
+        this.deferredStripPages.delete(p);
         this.clearPeek(p);
         pv.reset?.();
       }
     }
     if (!visibleDirty.length) return;
-    if (immediate) this.redrawQueue.flushNow(visibleDirty);
-    else this.redrawQueue.mark(visibleDirty);
+    if (immediate) {
+      for (const p of visibleDirty) this.deferredStripPages.delete(p);
+      this.redrawQueue.flushNow(visibleDirty);
+    } else if (this.scrollActive) {
+      for (const p of visibleDirty) this.deferredStripPages.add(p);
+    } else {
+      this.redrawQueue.mark(visibleDirty);
+    }
   }
 
   /** setPeeking toggles temporary unstripped canvases for visible stripped
@@ -1002,15 +1066,139 @@ export class PdfView {
     }
   }
 
+  private hookRenderingQueue() {
+    const rq = (this.viewer as unknown as { renderingQueue?: RenderingQueueLike }).renderingQueue;
+    if (!rq || typeof rq.renderView !== "function") return;
+    const origRenderView = rq.renderView.bind(rq);
+    rq.renderView = (view: { renderingState?: number }) => {
+      if (this.scrollActive && view.renderingState === 0 && activeCanvasDraws > 0) {
+        staggeredViews.add(this.wakeStaggered);
+        return true;
+      }
+      return origRenderView(view);
+    };
+  }
+
+  /** markScrollActivity tracks continuous scrolling. Wheel events enter active
+   * scroll immediately; plain scroll events require two events within
+   * SCROLL_SETTLE_MS so a single programmatic jump (goToPage) renders sharp
+   * detail canvases and text/annotation layers without delay (#166). */
+  private markScrollActivity(immediate: boolean) {
+    const now = performance.now();
+    if (immediate || this.scrollActive || now - this.lastScrollEventAt <= SCROLL_SETTLE_MS) {
+      this.scrollActive = true;
+      if (this.scrollTimer !== undefined) clearTimeout(this.scrollTimer);
+      this.scrollTimer = setTimeout(() => this.onScrollSettled(), SCROLL_SETTLE_MS);
+    }
+    this.lastScrollEventAt = now;
+  }
+
+  private onScrollSettled() {
+    this.scrollTimer = undefined;
+    if (!this.scrollActive) return;
+    this.scrollActive = false;
+    if (!this.doc) return;
+    this.flushDeferredLayers();
+    this.viewer.update?.();
+    if (this.deferredStripPages.size > 0) {
+      const pages = [...this.deferredStripPages];
+      this.deferredStripPages.clear();
+      this.syncStripped(pages, false);
+    }
+  }
+
+  private flushDeferredLayers() {
+    if (this.deferredLayers.size === 0 || !this.doc) return;
+    const entries = [...this.deferredLayers.entries()];
+    this.deferredLayers.clear();
+    const layout = this.scrollLayout();
+    const viewTop = this.el.scrollTop;
+    const viewBottom = viewTop + (layout?.clientHeight ?? this.el.clientHeight ?? 0);
+    const firstVis = layout ? findPageMetric(layout.pages, viewTop)?.page ?? 0 : 0;
+    const lastVis = layout ? findPageMetric(layout.pages, Math.max(viewTop, viewBottom - 1))?.page ?? firstVis : firstVis;
+    // Build visible pages first, then cached neighbours on the next animation frame.
+    const visible: [number, DeferredPageLayers][] = [];
+    const rest: [number, DeferredPageLayers][] = [];
+    for (const pair of entries) {
+      if (pair[0] >= firstVis && pair[0] <= lastVis) visible.push(pair);
+      else rest.push(pair);
+    }
+    for (const [page, entry] of visible) void this.runDeferredLayers(page, entry);
+    if (rest.length > 0) {
+      requestAnimationFrame(() => {
+        if (!this.doc || this.scrollActive) {
+          for (const [page, entry] of rest) {
+            if (!this.deferredLayers.has(page)) this.deferredLayers.set(page, entry);
+          }
+          return;
+        }
+        for (const [page, entry] of rest) void this.runDeferredLayers(page, entry);
+      });
+    }
+  }
+
+  private async runDeferredLayers(page: number, entry: DeferredPageLayers) {
+    const pv = this.pageView(page);
+    if (!this.doc || !pv || pv.renderingState !== 3) return;
+    if (entry.tl && pv.textLayer === entry.tl && entry.origTLRender) {
+      const opts = entry.tlOpts && pv.viewport ? { ...entry.tlOpts, viewport: pv.viewport } : entry.tlOpts;
+      await entry.origTLRender.call(entry.tl, opts).catch(() => {});
+      if (this.doc && pv.renderingState === 3 && pv.textLayer === entry.tl) {
+        this.eventBus.dispatch("textlayerrendered", { source: pv, pageNumber: page, error: null });
+      }
+    }
+    if (!this.doc || pv.renderingState !== 3) return;
+    if (entry.al && pv.annotationLayer === entry.al && entry.origALRender) {
+      const opts = entry.alOpts && pv.viewport ? { ...entry.alOpts, viewport: pv.viewport } : entry.alOpts;
+      await entry.origALRender.call(entry.al, opts).catch(() => {});
+      if (this.doc && pv.renderingState === 3 && pv.annotationLayer === entry.al) {
+        this.eventBus.dispatch("annotationlayerrendered", { source: pv, pageNumber: page, error: null });
+      }
+    }
+  }
+
+  /** evictOffscreenPages resets rendered pages further than CACHE_PAGE_MARGIN
+   * from the visible range so pdf.js's 10-page default cache does not accumulate
+   * huge off-screen canvas backing stores (#166). */
+  private evictOffscreenPages() {
+    if (!this.doc || this.renderedPages.size === 0) return;
+    const layout = this.scrollLayout();
+    if (!layout || layout.clientHeight <= 0) return;
+    const viewTop = this.el.scrollTop;
+    const viewBottom = viewTop + layout.clientHeight;
+    const first = findPageMetric(layout.pages, viewTop)?.page;
+    const last = findPageMetric(layout.pages, Math.max(viewTop, viewBottom - 1))?.page;
+    if (!first || !last) return;
+    const lo = first - CACHE_PAGE_MARGIN;
+    const hi = last + CACHE_PAGE_MARGIN;
+    const current = this.viewer.currentPageNumber;
+    for (const p of [...this.renderedPages]) {
+      if ((p >= lo && p <= hi) || p === current) continue;
+      this.renderedPages.delete(p);
+      this.cancelRedraw(p);
+      this.redrawQueue.clear([p]);
+      this.renderedKey.delete(p);
+      this.inFlightKey.delete(p);
+      this.deferredLayers.delete(p);
+      this.deferredStripPages.delete(p);
+      this.clearPeek(p);
+      const pv = this.pageView(p);
+      if (pv && pv.renderingState !== 0) pv.reset?.();
+    }
+  }
+
   private hookPageView(pv: PageViewLike) {
     if (typeof pv._drawCanvas !== "function" || this.hookedViews.has(pv)) return;
     this.hookedViews.add(pv);
     const self = this;
-    const origDraw = pv._drawCanvas;
+    const origDrawCanvas = pv._drawCanvas;
     pv._drawCanvas = function (options: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) {
       const page = this.id;
+      self.renderedPages.add(page);
       self.cancelRedraw(page);
       self.redrawQueue.clear([page]);
+      self.deferredLayers.delete(page);
+      self.deferredStripPages.delete(page);
       self.clearPeek(page);
       const plan = self.stripper?.(page) ?? null;
       const key = plan?.key ?? "";
@@ -1028,19 +1216,93 @@ export class PdfView {
         if (self.inFlightKey.get(page) === key) self.inFlightKey.delete(page);
         onCancel();
       };
-      const p = origDraw.call(this, options, wrappedCancel, wrappedFinish);
+      activeCanvasDraws++;
+      let done = false;
+      const releaseDraw = () => {
+        if (done) return;
+        done = true;
+        activeCanvasDraws = Math.max(0, activeCanvasDraws - 1);
+        scheduleStaggeredDraw();
+      };
+      let p: Promise<void>;
+      try {
+        p = origDrawCanvas.call(this, options, wrappedCancel, wrappedFinish);
+      } catch (err) {
+        releaseDraw();
+        throw err;
+      }
       if (plan && plan.zones.length > 0 && this.renderTask && this.pdfPage) {
         const hook = attachGlyphStripper(this.renderTask, self.pageTransform(page, this.pdfPage), plan);
         if (hook.ok) getStripped = hook.stripped;
+      }
+      if (p && typeof p.finally === "function") {
+        void p.finally(releaseDraw);
+      } else {
+        releaseDraw();
       }
       return p;
     };
     if (typeof pv.updateVisibleArea === "function") {
       const origUpdate = pv.updateVisibleArea;
-      pv.updateVisibleArea = function (...args: unknown[]) {
-        const r = origUpdate.apply(this, args);
+      pv.updateVisibleArea = function (visibleArea: unknown, ...rest: unknown[]) {
+        // Defer detailView creation/updates during active scrolling so detail
+        // canvases do not thrash; still pass null to drop off-screen detail views.
+        if (self.scrollActive && visibleArea != null) return;
+        const r = origUpdate.call(this, visibleArea, ...rest);
         if (this.detailView) self.hookDetailView(this.detailView);
         return r;
+      };
+    }
+    if (typeof pv.draw === "function") {
+      const origDraw = pv.draw;
+      pv.draw = function (...args: unknown[]) {
+        const pr = origDraw.apply(this, args);
+        self.hookPageLayers(this);
+        return pr;
+      };
+    }
+    if (typeof pv.reset === "function") {
+      const origReset = pv.reset;
+      pv.reset = function (opts) {
+        self.deferredLayers.delete(this.id);
+        return origReset.call(this, opts);
+      };
+    }
+  }
+
+  private hookPageLayers(pv: PageViewLike) {
+    const self = this;
+    const page = pv.id;
+    const tl = pv.textLayer;
+    if (tl && typeof tl.render === "function" && !this.hookedViews.has(tl)) {
+      this.hookedViews.add(tl);
+      const origTLRender = tl.render;
+      tl.render = function (opts?: Record<string, unknown>) {
+        if (!self.scrollActive || self.findQuery) {
+          return origTLRender.call(this, opts);
+        }
+        const cur = self.deferredLayers.get(page) ?? {};
+        cur.tl = tl;
+        cur.origTLRender = origTLRender;
+        cur.tlOpts = opts;
+        self.deferredLayers.set(page, cur);
+        return Promise.resolve();
+      };
+    }
+    const al = pv.annotationLayer;
+    if (al && typeof al.render === "function" && !this.hookedViews.has(al)) {
+      this.hookedViews.add(al);
+      const origALRender = al.render;
+      al.render = function (opts?: Record<string, unknown>) {
+        if (!self.scrollActive || self.findQuery) {
+          return origALRender.call(this, opts);
+        }
+        const cur = self.deferredLayers.get(page) ?? {};
+        cur.al = al;
+        cur.origALRender = origALRender;
+        cur.alOpts = opts;
+        self.deferredLayers.set(page, cur);
+        return Promise.resolve();
       };
     }
   }
@@ -1053,6 +1315,36 @@ export class PdfView {
     dv._drawCanvas = function (options: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) {
       const page = this.id;
       const plan = self.stripper?.(page) ?? null;
+      // Snap pdf.js's detail canvas origin and dimensions to integer CSS pixels
+      // relative to the rendered page box so WebKit composites it 1:1 onto
+      // device pixels without subpixel resampling softness (#166).
+      const opts = options as { canvas?: HTMLCanvasElement; transform?: number[]; viewport?: { width: number; height: number } } | null;
+      const pv = self.pageView(page);
+      if (opts?.canvas && opts.transform && opts.viewport && opts.transform[0]! > 0 && opts.transform[3]! > 0) {
+        const sx = opts.transform[0]!;
+        const sy = opts.transform[3]!;
+        const vw = opts.viewport.width;
+        const vh = opts.viewport.height;
+        const baseW = pv?.div?.offsetWidth || vw;
+        const baseH = pv?.div?.offsetHeight || vh;
+        const minX = -opts.transform[4]! / sx;
+        const minY = -opts.transform[5]! / sy;
+        const w = opts.canvas.width / sx;
+        const h = opts.canvas.height / sy;
+        const snapX = Math.max(0, Math.floor(minX));
+        const snapY = Math.max(0, Math.floor(minY));
+        const snapW = Math.min(Math.max(1, Math.round(baseW) - snapX), Math.max(1, Math.ceil(minX + w) - snapX));
+        const snapH = Math.min(Math.max(1, Math.round(baseH) - snapY), Math.max(1, Math.ceil(minY + h) - snapY));
+        opts.canvas.width = Math.round(snapW * sx);
+        opts.canvas.height = Math.round(snapH * sy);
+        opts.transform[4] = -snapX * sx;
+        opts.transform[5] = -snapY * sy;
+        const st = opts.canvas.style;
+        st.left = `${(snapX * 100) / baseW}%`;
+        st.top = `${(snapY * 100) / baseH}%`;
+        st.width = `${(snapW * 100) / baseW}%`;
+        st.height = `${(snapH * 100) / baseH}%`;
+      }
       const p = origDraw.call(this, options, onCancel, onFinish);
       if (plan && plan.zones.length > 0 && this.renderTask && this.pdfPage) {
         attachGlyphStripper(this.renderTask, self.pageTransform(page, this.pdfPage), plan);
@@ -1238,9 +1530,11 @@ export class PdfView {
         Object.assign(pd.style, { left: d.style.left, top: d.style.top, width: d.style.width, height: d.style.height });
         insert(pd);
         cached.detail = pd;
-        const sx = d.width / (wf * viewport.width);
-        const sy = d.height / (hf * viewport.height);
-        const transform = [sx, 0, 0, sy, -lf * viewport.width * sx, -tf * viewport.height * sy];
+        const bw = pv.div.offsetWidth || viewport.width;
+        const bh = pv.div.offsetHeight || viewport.height;
+        const sx = d.width / (wf * bw);
+        const sy = d.height / (hf * bh);
+        const transform = [sx, 0, 0, sy, -lf * bw * sx, -tf * bh * sy];
         const dTask = pv.pdfPage.render(pv._getRenderingContext(pd, transform, false, false) as Parameters<pdfjs.PDFPageProxy["render"]>[0]);
         track(dTask, () => {
           if (pd.isConnected) pd.hidden = false;
@@ -1283,6 +1577,16 @@ export class PdfView {
   }
 
   private resetStripState() {
+    if (this.scrollTimer !== undefined) {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = undefined;
+    }
+    this.scrollActive = false;
+    this.lastScrollEventAt = -Infinity;
+    staggeredViews.delete(this.wakeStaggered);
+    this.renderedPages.clear();
+    this.deferredLayers.clear();
+    this.deferredStripPages.clear();
     for (const r of this.redrawTasks.values()) r.task.cancel();
     this.redrawTasks.clear();
     this.redrawQueue.clear();
@@ -1370,7 +1674,7 @@ export class PdfView {
 
 /** Maximum number of recently peeked pages whose unstripped canvas is kept
  * hidden for instant repeat ⌥ presses. */
-const PEEK_CACHE_MAX = 2;
+const PEEK_CACHE_MAX = 1;
 
 /** A page's unstripped canvas for ⌥ peek-original, and the size it was drawn
  * at; ready once pdf.js finished drawing it, so a draw cut short by letting
@@ -1395,6 +1699,24 @@ interface DetailViewLike {
   reset?: (opts?: { keepCanvas?: boolean }) => void;
 }
 
+/** Internal shape of pdf.js's PDFRenderingQueue used to stagger split draws. */
+interface RenderingQueueLike {
+  renderView?: (view: { renderingState?: number }) => boolean;
+}
+
+interface LayerBuilderLike {
+  render?: (opts?: Record<string, unknown>) => Promise<void>;
+}
+
+interface DeferredPageLayers {
+  tl?: LayerBuilderLike;
+  origTLRender?: (opts?: Record<string, unknown>) => Promise<void>;
+  tlOpts?: Record<string, unknown>;
+  al?: LayerBuilderLike;
+  origALRender?: (opts?: Record<string, unknown>) => Promise<void>;
+  alOpts?: Record<string, unknown>;
+}
+
 /** Internal shape of pdf.js's PDFPageView used for glyph stripping and in-place redraw. */
 interface PageViewLike {
   id: number;
@@ -1406,6 +1728,9 @@ interface PageViewLike {
   renderingState: number;
   renderTask: unknown;
   detailView?: DetailViewLike | null;
+  textLayer?: LayerBuilderLike | null;
+  annotationLayer?: LayerBuilderLike | null;
+  draw?: (...args: unknown[]) => Promise<void>;
   _drawCanvas?: (options: unknown, onCancel: () => void, onFinish: (rt: unknown) => void) => Promise<void>;
   _getRenderingContext?: (canvas: HTMLCanvasElement, transform: number[] | null, recordOps: boolean, recordImages: boolean) => unknown;
   updateVisibleArea?: (...args: unknown[]) => unknown;
