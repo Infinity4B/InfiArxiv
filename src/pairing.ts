@@ -2,6 +2,7 @@
 // side frames the same paragraph on the other. Both sides show the same
 // pages, so one TranslationDoc's blocks, in page units, are where the
 // paragraph is on either side.
+import { inRect } from "./geom";
 import type { Block } from "./mygo";
 import type { TranslationDoc } from "./overlay";
 import { pagePoint } from "./zoom";
@@ -12,7 +13,7 @@ export function blockAtPoint(blocks: Iterable<Block>, x: number, y: number, acce
   let best: number | null = null;
   let area = Infinity;
   for (const b of blocks) {
-    if (x < b.x || x > b.x + b.w || y < b.y || y > b.y + b.h || b.w * b.h >= area || !accept(b)) continue;
+    if (!inRect(b, x, y) || b.w * b.h >= area || !accept(b)) continue;
     best = b.id;
     area = b.w * b.h;
   }

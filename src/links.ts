@@ -3,16 +3,10 @@
 // appendix, a URL) points to in the translated text, so that the reader
 // and the exported PDF can link the same words again. Pure functions, so
 // they run in Node for tests.
+import { apply, clamp, type Rect } from "./geom.ts";
+import { INLINE_MATH } from "./inline.ts";
 import type { TextItem } from "./layout";
 import type { Box } from "./room";
-
-/** A box in top-left page units. */
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
 
 /** A link annotation as pdf.js reads it. */
 export interface LinkSource {
@@ -51,7 +45,7 @@ export function linkBox(src: LinkSource): LinkBox | undefined {
   const c = src.borderColor ?? src.color;
   const width = src.borderStyle?.width ?? 0;
   if (!c || c.length !== 3 || !(width > 0)) return undefined;
-  const color = [c[0]!, c[1]!, c[2]!].map((v) => Math.max(0, Math.min(255, Math.round(v)))) as [number, number, number];
+  const color = [c[0]!, c[1]!, c[2]!].map((v) => clamp(Math.round(v), 0, 255)) as [number, number, number];
   const style = src.borderStyle?.style === 2 ? "dashed" : src.borderStyle?.style === 5 ? "underline" : "solid";
   const dash = style === "dashed" && src.borderStyle?.dashArray?.length ? Array.from(src.borderStyle.dashArray) : undefined;
   return { color, width, style, ...(dash ? { dash } : {}) };
@@ -87,8 +81,6 @@ interface LinkPage {
 
 /** A label: a number, a letter, or both, with dots in it (2, 38, D, C.9, 2.1). */
 const LABEL = /[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*/g;
-
-const apply = (m: number[], x: number, y: number): [number, number] => [m[0]! * x + m[2]! * y + m[4]!, m[1]! * x + m[3]! * y + m[5]!];
 
 /** toRect turns a rect in PDF space into top-left page units. */
 export function toRect(t: number[], r: number[]): Rect {
@@ -463,7 +455,6 @@ interface LinkSpan {
   link: number;
 }
 
-const MATH = /\$[^$\n]{1,400}?\$/g;
 const TAG = /<\/?(?:[biu]|code)>|<c=#[0-9a-fA-F]{6}>|<\/c>/g;
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Nothing of a label may go on after it: 2 is not 21, nor 2.1. */
@@ -481,7 +472,7 @@ const SUP = "⁰¹²³⁴⁵⁶⁷⁸⁹";
 function footnoteMarks(text: string, plain: string, n: string): { start: number; end: number }[] {
   const out: { start: number; end: number }[] = [];
   const only = new RegExp(String.raw`^\s*(?:\{\s*\})?\^\s*(?:\{\s*${n}\s*\}|${n})\s*$`);
-  for (const m of text.matchAll(MATH)) if (only.test(m[0].slice(1, -1))) out.push({ start: m.index, end: m.index + m[0].length });
+  for (const m of text.matchAll(INLINE_MATH)) if (only.test(m[0].slice(1, -1))) out.push({ start: m.index, end: m.index + m[0].length });
   const sup = [...n].map((d) => SUP[Number(d)]).join("");
   for (const m of plain.matchAll(new RegExp(`(?<![${SUP}])${sup}(?![${SUP}])`, "g"))) out.push({ start: m.index, end: m.index + m[0].length });
   return out;
@@ -575,7 +566,7 @@ const targetOf = (l: PageLink) => (l.url ? `url:${l.url}` : `dest:${JSON.stringi
 const WHOLE = 0.6;
 
 /** The letters and digits of a text, without its markup and formulas. */
-const letters = (s: string) => s.replace(MATH, "").replace(TAG, "").replace(/[^\p{L}\p{N}]/gu, "");
+const letters = (s: string) => s.replace(INLINE_MATH, "").replace(TAG, "").replace(/[^\p{L}\p{N}]/gu, "");
 
 /** matchLinks finds the words of a translation that a block's links go on.
  * Links are told apart by what their words are: a citation by its number,
@@ -591,7 +582,7 @@ export function matchLinks(text: string, links: PageLink[], source?: string): Li
   // Formulas and tags are never linked, nor linked across: they become
   // blanks of their length, so that places stay those of the text.
   const blank = (m: string) => "\u0001".repeat(m.length);
-  const plain = text.replace(MATH, blank).replace(TAG, blank);
+  const plain = text.replace(INLINE_MATH, blank).replace(TAG, blank);
   const anchors = links.map(anchorOf);
   // The links of a citation by authors and year are one: its names' and
   // its year's, to one target. Where the year's names run on before the
@@ -605,7 +596,7 @@ export function matchLinks(text: string, links: PageLink[], source?: string): Li
     }
   });
   const groups = new Map<string, { anchor: Anchor; links: number[] }>();
-  links.forEach((l, i) => {
+  links.forEach((_l, i) => {
     const a = anchors[i];
     if (!a) return;
     const key = `${a.kind}\n${a.label}\n${a.listed ? 1 : 0}`;

@@ -11,8 +11,9 @@
 import * as pdfjs from "pdfjs-dist";
 import { otherFont, translationFont } from "./appearance";
 import { colorAt, type RGB } from "./backdrop";
-import type { Rect } from "./links";
+import type { Rect } from "./geom";
 import { TranslatorService, type LibraryPaper, type Translation } from "./mygo";
+import { pixelSize } from "./pagepixels";
 import { pageLinks } from "./pagetext";
 // pdf-lib and fontkit are the worker's; the page loads them only when no
 // worker starts (see inPage).
@@ -223,9 +224,6 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
   return TranslatorService.saveExport(p.id, language, tr.createdAt, font, out.translated, out.bilingual);
 }
 
-/** The most pixels a page is drawn in for its colours, as the reader reads them (pagepixels.ts). */
-const MAX_PIXELS = 1_500_000;
-
 /** backdrops reads the colours of a page (numbered from 1) under boxes of
  * it, in top-left page units, from the page as pdf.js draws it, as the
  * reader does (backdrop.ts): a shaded box, not white paper, under a block
@@ -234,15 +232,17 @@ async function backdrops(pdf: pdfjs.PDFDocumentProxy, n: number, boxes: Rect[]):
   const page = await pdf.getPage(n);
   try {
     const unit = page.getViewport({ scale: 1 });
-    const vp = page.getViewport({ scale: Math.min(1, Math.sqrt(MAX_PIXELS / (unit.width * unit.height))) });
+    const size = pixelSize(unit.width, unit.height);
+    if (!size) return boxes.map(() => null);
+    const vp = page.getViewport({ scale: size.k });
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(vp.width));
-    canvas.height = Math.max(1, Math.round(vp.height));
+    canvas.width = size.width;
+    canvas.height = size.height;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return boxes.map(() => null);
     await page.render({ canvas, canvasContext: ctx, viewport: vp }).promise;
     const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const k = canvas.width / unit.width;
+    const k = size.k;
     return boxes.map((b) => colorAt(img, { x: b.x * k, y: b.y * k, w: b.w * k, h: b.h * k }));
   } finally {
     page.cleanup();

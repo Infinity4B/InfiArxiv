@@ -1,7 +1,8 @@
 // Pure logic for Zotero-style hover previews of internal PDF links (#156):
 // target classification, column detection, crop-box calculation, preview
 // sizing & placement, and the show/hide hover timing state machine.
-import { anchorOf, type PageLink, type Rect } from "./links";
+import type { Rect } from "./geom";
+import { anchorOf, type PageLink } from "./links";
 
 /** Semantic kind of an internal link target, used to choose its crop box. */
 type TargetKind = "reference" | "figure" | "table" | "section" | "equation" | "footnote" | "other";

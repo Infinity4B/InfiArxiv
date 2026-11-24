@@ -2,6 +2,7 @@
 // panes locked on the same frame during wheel/trackpad scrolling, and syncs
 // non-wheel scrolling (scrollbar, keyboard, find, jump) synchronously without
 // extra rAF/await hops when both panes are ready at the same scale.
+import { clamp } from "./geom";
 import type { ViewState } from "./pdfview";
 
 /** Pixel height of one line for DOM_DELTA_LINE wheel events (matches zoom.ts). */
@@ -79,10 +80,6 @@ export function findPageMetric(pages: readonly PageMetric[], y: number): PageMet
   return lo < pages.length ? pages[lo]! : null;
 }
 
-function clamp(v: number, max: number): number {
-  return Math.max(0, Math.min(v, Math.max(0, max)));
-}
-
 /** sameScrollScale reports whether `to` already matches `from`'s zoom mode
  * so scrolling can sync positions directly without rescaling `to`. */
 export function sameScrollScale(
@@ -128,8 +125,8 @@ export function mapScrollPosition(
   const xFrac = targetPage.width > 0 ? (fromLeft + fromLayout.clientWidth / 2 - targetPage.left) / targetPage.width : 0.5;
   const left = otherPage.left + xFrac * otherPage.width - toLayout.clientWidth / 2;
   return {
-    top: clamp(top, toLayout.maxScrollTop),
-    left: clamp(left, toLayout.maxScrollLeft),
+    top: clamp(top, 0, toLayout.maxScrollTop),
+    left: clamp(left, 0, toLayout.maxScrollLeft),
   };
 }
 
@@ -225,8 +222,8 @@ export class SplitScrollSync<T extends SyncableView = SyncableView> {
         ? this.lastWheel.left
         : beforeLeft;
 
-    const wantTop = clamp(baseTop + dy, fromLayout.maxScrollTop);
-    const wantLeft = clamp(baseLeft + dx, fromLayout.maxScrollLeft);
+    const wantTop = clamp(baseTop + dy, 0, fromLayout.maxScrollTop);
+    const wantLeft = clamp(baseLeft + dx, 0, fromLayout.maxScrollLeft);
     const target = canMapSync ? mapScrollPosition(fromLayout, wantTop, wantLeft, toLayout) : null;
 
     this.syncing = true;

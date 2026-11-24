@@ -2,6 +2,7 @@
 // Mac (not synced): each paper's reading mode, zoom and place, the paper
 // open at quit, and the side panels. Reading and writing it, without the
 // DOM, for the tests; the page passes its storage in.
+import { clamp } from "./geom";
 import { MAX_SCALE, MIN_SCALE } from "./zoom";
 
 /** "hover" shows the original, and a paragraph's translation while the
@@ -40,7 +41,6 @@ const LAST_PAPER_KEY = "lastPaper";
 export const CHROME_KEY = "panels";
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi));
 
 /** paperView reads one paper's view, or undefined if it is not one; what
  * is out of range is brought into it. */

@@ -1,7 +1,9 @@
 // Reading a page's text for paragraph detection, in the app and in
 // scripts/layout-dump.ts alike.
 import type { PDFPageProxy } from "pdfjs-dist";
-import { mul, type Frame, type PageText, type Rule, type TextItem } from "./layout.ts";
+import { parseHex } from "./backdrop.ts";
+import { boxOf, intersectClip, mul, pathBounds } from "./geom.ts";
+import type { Frame, PageText, Rule, TextItem } from "./layout.ts";
 import { anchorLinks, type LinkSource, type PageLink } from "./links.ts";
 
 /** pageText reads a page's text items, their fonts' metrics, and the real
@@ -90,7 +92,6 @@ const filled = new Set<number>([OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFill
 const stroked = new Set<number>([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
 const strokedOnly = new Set<number>([OPS.stroke, OPS.closeStroke]);
 const painted = new Set<number>([...filled, ...stroked]);
-const shows = new Set<number>([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
 
 /** Rules thicker than this, in points, underline no text. layout.ts takes
  * those thin for the size of the text they are under. */
@@ -150,7 +151,10 @@ export function hexOf(a: unknown): string {
 }
 
 /** A colour paper is: white, or so near it that it does not show. */
-const paper = (c: string) => /^#(?:f[a-f\d]){3}$/i.test(c) && [1, 3, 5].every((i) => parseInt(c.slice(i, i + 2), 16) >= 0xf6);
+const paper = (c: string) => {
+  const rgb = parseHex(c);
+  return !!rgb && rgb.every((v) => v >= 0xf6);
+};
 
 /** rulesOf finds the thin horizontal rules a page's operator list draws
  * (paintOf). t is the viewport's transform at scale 1. */
@@ -203,8 +207,7 @@ export function paintOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
   let annotation = 0;
   let clipNext = false;
   const clipTo = (b: Rule) => {
-    const c = g.clip;
-    g.clip = c ? { x0: Math.max(c.x0, b.x0), x1: Math.min(c.x1, b.x1), y0: Math.max(c.y0, b.y0), y1: Math.min(c.y1, b.y1) } : b;
+    g.clip = intersectClip(g.clip, b);
   };
   /** frame adds what is painted in box b, as much as the clip shows. */
   const frame = (b: Rule, fill: boolean, show: boolean, image = false) => {
@@ -302,7 +305,7 @@ export function paintOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
         const op = a?.[0] as number;
         const data = (a?.[1] as ArrayLike<number>[] | undefined)?.[0];
         if (clipNext && data) {
-          const b = bounds(data);
+          const b = pathBounds(data);
           if (b) clipTo(boxOf(g.ctm, b[0], b[1], b[2], b[3]));
         }
         clipNext = false;
@@ -315,7 +318,7 @@ export function paintOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
         const fills = filled.has(op);
         // A line width of 0 is the thinnest line the device draws: it shows.
         const strokes = stroked.has(op);
-        const b = bounds(data);
+        const b = pathBounds(data);
         if (b) {
           const box = boxOf(m, b[0], b[1], b[2], b[3]);
           const half = strokes ? (g.lw * Math.max(sx, sy)) / 2 : 0;
@@ -407,35 +410,6 @@ export function inkItems(items: TextItem[], glyphs: readonly Glyph[]) {
     it.color = colors.every((x) => x === colors[0]) ? colors[0]! : colors;
     it.heavy = heavy.every((x) => x === heavy[0]) ? heavy[0]! : heavy;
   }
-}
-
-/** boxOf gives the bounds, in the units t maps to, of the box from x0, y0
- * to x1, y1 in the units it maps from. */
-function boxOf(t: number[], x0: number, y0: number, x1: number, y1: number): Rule {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (const [x, y] of [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] as const) {
-    xs.push(t[0]! * x + t[2]! * y + t[4]!);
-    ys.push(t[1]! * x + t[3]! * y + t[5]!);
-  }
-  return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
-}
-
-/** bounds gives the bounds of a path's data, curves by their control
- * points, or null if it has no point. */
-function bounds(d: ArrayLike<number>): [number, number, number, number] | null {
-  let b: [number, number, number, number] | null = null;
-  const pt = (x: number, y: number) => {
-    if (!b) b = [x, y, x, y];
-    else ((b[0] = Math.min(b[0], x)), (b[1] = Math.min(b[1], y)), (b[2] = Math.max(b[2], x)), (b[3] = Math.max(b[3], y)));
-  };
-  const n = { [MOVE]: 1, [LINE]: 1, [CURVE]: 3, [QUAD]: 2, [CLOSE]: 0 } as Record<number, number>;
-  for (let k = 0; k < d.length; ) {
-    const pts = n[d[k++]!];
-    if (pts === undefined) break;
-    for (let j = 0; j < pts; j++, k += 2) pt(d[k]!, d[k + 1]!);
-  }
-  return b;
 }
 
 /** pieces calls box with the bounds of each straight subpath of a path's

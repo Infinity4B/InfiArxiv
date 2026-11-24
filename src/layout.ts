@@ -2,7 +2,8 @@
 // items pdf.js finds on each page (strings with a position and a font), the
 // paragraphs, headings and captions of the paper, with their boxes, in
 // reading order. Pure functions, so they run in Node for tests.
-import { guess, type Rect } from "./links.ts";
+import { mul, type Rect } from "./geom.ts";
+import { guess } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
 export const LAYOUT_VERSION = 15;
@@ -191,17 +192,6 @@ interface RawBlock {
   breaks?: Set<Line>;
   /** Whether the block belongs to an appendix. */
   appendix?: boolean;
-}
-
-export function mul(m: number[], n: number[]): number[] {
-  return [
-    m[0]! * n[0]! + m[2]! * n[1]!,
-    m[1]! * n[0]! + m[3]! * n[1]!,
-    m[0]! * n[2]! + m[2]! * n[3]!,
-    m[1]! * n[2]! + m[3]! * n[3]!,
-    m[0]! * n[4]! + m[2]! * n[5]! + m[4]!,
-    m[1]! * n[4]! + m[3]! * n[5]! + m[5]!,
-  ];
 }
 
 /** runsOf turns a page's items into upright runs in page space. */
@@ -2288,7 +2278,7 @@ const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
 function boldMask(styled: Styled, f: Faces): boolean[] {
   const on = styled.fonts.map((x, i) => f.bold.has(x) || !!styled.heavy[i]);
   spaced(styled.text, on);
-  bridge(styled, on, (c, font) => font === f.body);
+  bridge(styled, on, (_c, font) => font === f.body);
   keepSpans(styled.text, on, (s) => letters(s) >= BOLD_LETTERS);
   return on;
 }

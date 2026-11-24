@@ -3,14 +3,15 @@
 // shaded table row is shaded in the original; a white block over it would
 // be a patch. Pure logic: the pixels come in, a colour goes out.
 
+import { clamp, type Rect } from "./geom.ts";
+
 export type RGB = readonly [number, number, number];
 
-/** A box in the units of the pixels sampled (see sampleBox). */
-interface Box {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
+/** parseHex reads a "#rrggbb" CSS colour as RGB (0 to 255), or null. */
+export function parseHex(hex: string): RGB | null {
+  const v = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!v) return null;
+  return [parseInt(v[1]!, 16), parseInt(v[2]!, 16), parseInt(v[3]!, 16)];
 }
 
 /** Pixels as ImageData has them: RGBA bytes, row by row. */
@@ -145,7 +146,7 @@ const HUE_180: readonly RGB[] = [
  * dark blue, not orange. */
 export function nightColor([r, g, b]: RGB): RGB {
   const inv = [255 - r, 255 - g, 255 - b] as const;
-  const row = (m: RGB) => Math.round(Math.min(255, Math.max(0, m[0] * inv[0] + m[1] * inv[1] + m[2] * inv[2])));
+  const row = (m: RGB) => Math.round(clamp(m[0] * inv[0] + m[1] * inv[1] + m[2] * inv[2], 0, 255));
   return [row(HUE_180[0]!), row(HUE_180[1]!), row(HUE_180[2]!)];
 }
 
@@ -195,7 +196,7 @@ export function backdropOf(inside: readonly RGB[], outside: readonly RGB[] = [],
 
 /** edgePoints lists points along the rectangle that is box grown by d on
  * each side (inward if d < 0), at most EDGE_STEP apart, corners included. */
-function edgePoints(box: Box, d: number): [number, number][] {
+function edgePoints(box: Rect, d: number): [number, number][] {
   const x0 = box.x - d;
   const y0 = box.y - d;
   const w = box.w + 2 * d;
@@ -218,7 +219,7 @@ function edgePoints(box: Box, d: number): [number, number][] {
 
 /** sampleBox reads the pixels just inside and just outside the edge of a
  * box, in the pixels' own units; points off the image are left out. */
-export function sampleBox(img: Pixels, box: Box): { inside: RGB[]; outside: RGB[] } {
+export function sampleBox(img: Pixels, box: Rect): { inside: RGB[]; outside: RGB[] } {
   const read = (pts: [number, number][]) => {
     const out: RGB[] = [];
     for (const [px, py] of pts) {
@@ -241,13 +242,13 @@ export function sampleBox(img: Pixels, box: Box): { inside: RGB[]; outside: RGB[
 /** colorAt is the colour of the page under a box, from its pixels as
  * pdf.js drew them (before any filter), or null for white paper or none to
  * be sure of. */
-export function colorAt(img: Pixels, box: Box): RGB | null {
+export function colorAt(img: Pixels, box: Rect): RGB | null {
   const { inside, outside } = sampleBox(img, box);
   const c = pickColor(inside, outside);
   return c && !isWhite(c) ? c : null;
 }
 
 /** backdropAt is the backdrop of a box over a page's pixels, or null. */
-export function backdropAt(img: Pixels, box: Box, night = false): Backdrop | null {
+export function backdropAt(img: Pixels, box: Rect, night = false): Backdrop | null {
   return backdropFor(colorAt(img, box), night);
 }

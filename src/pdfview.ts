@@ -5,6 +5,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import "pdfjs-dist/web/pdf_viewer.css";
 import { unwrapLines } from "./copytext";
+import { clamp } from "./geom";
 import type { PageLink } from "./links";
 import { LibraryService } from "./mygo";
 import type { Links } from "./overlay";
@@ -737,12 +738,6 @@ export class PdfView {
     return layout ? findPageMetric(layout.pages, y) : null;
   }
 
-  /** pageAt returns the page at a height of the content: the first one
-   * not wholly above it. */
-  private pageAt(y: number): HTMLElement | null {
-    return this.pageMetricAt(y)?.div ?? null;
-  }
-
   /** find searches the document's text for a query, as pdf.js's own find
    * bar does: all matches marked on the pages, the one shown scrolled to.
    * A new query, or the same in another document, starts from the page
@@ -899,12 +894,11 @@ export class PdfView {
 
   private applyStateScroll(s: ViewState) {
     const c = this.el;
-    const clamp = (v: number, max: number) => Math.max(0, Math.min(v, Math.max(0, max)));
     const layout = this.scrollLayout();
     const m = layout?.page(s.page);
     if (m && layout) {
-      const top = clamp(m.top + s.top * m.height, layout.maxScrollTop);
-      const left = clamp(m.left + s.x * m.width - layout.clientWidth / 2, layout.maxScrollLeft);
+      const top = clamp(m.top + s.top * m.height, 0, layout.maxScrollTop);
+      const left = clamp(m.left + s.x * m.width - layout.clientWidth / 2, 0, layout.maxScrollLeft);
       const curTop = c.scrollTop;
       const curLeft = c.scrollLeft;
       if (Math.abs(curTop - top) >= 0.5) c.scrollTop = top;
@@ -913,8 +907,8 @@ export class PdfView {
     }
     const p = this.pageDiv(s.page);
     if (!p) return;
-    const top = clamp(p.offsetTop + s.top * p.offsetHeight, (c.scrollHeight || 0) - c.clientHeight);
-    const left = clamp(p.offsetLeft + s.x * p.offsetWidth - c.clientWidth / 2, (c.scrollWidth || 0) - c.clientWidth);
+    const top = clamp(p.offsetTop + s.top * p.offsetHeight, 0, (c.scrollHeight || 0) - c.clientHeight);
+    const left = clamp(p.offsetLeft + s.x * p.offsetWidth - c.clientWidth / 2, 0, (c.scrollWidth || 0) - c.clientWidth);
     const curTop = c.scrollTop;
     const curLeft = c.scrollLeft;
     if (Math.abs(curTop - top) >= 0.5) c.scrollTop = top;
@@ -1647,7 +1641,7 @@ export class PdfView {
     if (!this.el.contains(range.commonAncestorContainer)) return null;
     const text = sel.toString().replace(/\s+\n/g, "\n").trim();
     if (!text) return null;
-    const startEl = (range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement)!;
+    const startEl = elementOf(range.startContainer)!;
     const pageEl = startEl.closest<HTMLElement>(".page");
     // A selection in the translation layer reads its context from there.
     const trLayer = startEl.closest<HTMLElement>(".tr-layer");
@@ -1839,7 +1833,7 @@ async function destPlace(doc: pdfjs.PDFDocumentProxy, dest: string | unknown[]):
   if (y === null) return { page: n, y: 0 };
   const vp = (await doc.getPage(n)).getViewport({ scale: 1 });
   const [, top] = vp.convertToViewportPoint(x ?? 0, y);
-  return { page: n, y: vp.height ? Math.max(0, Math.min(1, top / vp.height)) : 0 };
+  return { page: n, y: vp.height ? clamp(top / vp.height, 0, 1) : 0 };
 }
 
 /** A panel's edge is being dragged (see main.ts). */

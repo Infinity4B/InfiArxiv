@@ -13,8 +13,8 @@
 // outlined, pattern-filled and Type3 fonts per glyph, keeps exact text advance
 // for neighbours on the same line, and reports per-block stripped counts so
 // unreadable/scanned blocks fall back cleanly to sampled-colour covers.
-import { matchesUnderline, mul, type Rule } from "./layout";
-import type { Rect } from "./links";
+import { apply, boxOf, inRect, intersectClip, mul, pathBounds, type Rect } from "./geom";
+import { matchesUnderline, type Rule } from "./layout";
 import type { Block } from "./mygo";
 
 /** pdf.js OPS numeric IDs that CanvasGraphics dispatches by index. */
@@ -98,9 +98,6 @@ export function buildStripPlan(blocks: readonly Block[], hasTranslation: (id: nu
   ids.sort((a, b) => a - b);
   return { zones, others, underlines, key: ids.join(",") };
 }
-
-const inRect = (r: Rect, x: number, y: number, pad: number) =>
-  x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad;
 
 /** zoneForPoint returns the index in zones whose block owns a glyph centred at
  * (x, y) in top-left page units, or -1 if the glyph stays. Exact boxes win over
@@ -191,11 +188,6 @@ interface FilterGlyphsResult {
   /** Sum of glyph.width for isInvalidFont when allStripped is true. */
   totalWidth: number;
 }
-
-const apply = (m: readonly number[], x: number, y: number): [number, number] => [
-  m[0]! * x + m[2]! * y + m[4]!,
-  m[1]! * x + m[3]! * y + m[5]!,
-];
 
 const NO_CHANGE: FilterGlyphsResult = { glyphs: null, changed: false, allStripped: false, totalWidth: 0 };
 
@@ -306,42 +298,6 @@ export function filterGlyphs(
   }
   if (!out) return NO_CHANGE;
   return { glyphs: out, changed: true, allStripped: false, totalWidth: 0 };
-}
-
-function boxOf(m: readonly number[], x0: number, y0: number, x1: number, y1: number): Rule {
-  const [ax, ay] = apply(m, x0, y0);
-  const [bx, by] = apply(m, x1, y0);
-  const [cx, cy] = apply(m, x0, y1);
-  const [dx, dy] = apply(m, x1, y1);
-  return {
-    x0: Math.min(ax, bx, cx, dx),
-    x1: Math.max(ax, bx, cx, dx),
-    y0: Math.min(ay, by, cy, dy),
-    y1: Math.max(ay, by, cy, dy),
-  };
-}
-
-const intersectClip = (c: Rule | null, b: Rule): Rule =>
-  c ? { x0: Math.max(c.x0, b.x0), x1: Math.min(c.x1, b.x1), y0: Math.max(c.y0, b.y0), y1: Math.min(c.y1, b.y1) } : b;
-
-function drawDataBounds(d: ArrayLike<number>): [number, number, number, number] | null {
-  let b: [number, number, number, number] | null = null;
-  const pt = (x: number, y: number) => {
-    if (!b) b = [x, y, x, y];
-    else {
-      b[0] = Math.min(b[0], x);
-      b[1] = Math.min(b[1], y);
-      b[2] = Math.max(b[2], x);
-      b[3] = Math.max(b[3], y);
-    }
-  };
-  for (let k = 0; k < d.length; ) {
-    const tag = d[k++]!;
-    const pts = tag === DRAW_MOVE || tag === DRAW_LINE ? 1 : tag === DRAW_CURVE ? 3 : tag === DRAW_QUAD ? 2 : tag === DRAW_CLOSE ? 0 : -1;
-    if (pts < 0) break;
-    for (let j = 0; j < pts; j++, k += 2) pt(d[k]!, d[k + 1]!);
-  }
-  return b;
 }
 
 type FilterPathResult =
@@ -690,7 +646,7 @@ export function installGlyphStripper(
       ) {
         const buf = data?.[0];
         if (clipNext) {
-          const b = minMax && minMax.length === 4 ? [minMax[0]!, minMax[1]!, minMax[2]!, minMax[3]!] : buf ? drawDataBounds(buf) : null;
+          const b = minMax && minMax.length === 4 ? [minMax[0]!, minMax[1]!, minMax[2]!, minMax[3]!] : buf ? pathBounds(buf) : null;
           if (b) clip = intersectClip(clip, boxOf(ctm, b[0]!, b[1]!, b[2]!, b[3]!));
           clipNext = false;
         }
