@@ -107,6 +107,14 @@ type Library struct {
 	noteMu sync.Mutex
 	// annMu serializes annotation saves and deletes.
 	annMu sync.Mutex
+
+	// annCounts caches each paper's count of annotations by the size and
+	// time of the annotations.json it was read from, so listing the library
+	// reads only the files that changed, here or from outside (sync, the
+	// CLI, another editor). annDecodes counts the files read, for tests.
+	annCacheMu sync.Mutex
+	annCounts  map[string]annCount
+	annDecodes atomic.Int64
 }
 
 // Open loads the library in the folder root, creating it when absent.

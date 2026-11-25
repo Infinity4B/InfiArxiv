@@ -248,7 +248,34 @@ func readAnnotationsInDir(dir string) (AnnotationsFileData, error) {
 	return DecodeAnnotations(data)
 }
 
+// annCount is a paper's count of annotations, and the size and time of the
+// annotations.json it was counted from.
+type annCount struct {
+	size  int64
+	mtime time.Time
+	n     int
+}
+
+// annotationCount is how many annotations of the paper are not deleted. The
+// file is read again only when its size or time changed since it was last
+// counted: every write replaces it (WriteAnnotationsAtomic), which gives it
+// a new time, so a count is never kept past a change.
 func (l *Library) annotationCount(id string) int {
+	path := filepath.Join(l.Dir(id), AnnotationsFile)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		l.annCacheMu.Lock()
+		delete(l.annCounts, id)
+		l.annCacheMu.Unlock()
+		return 0
+	}
+	l.annCacheMu.Lock()
+	c, ok := l.annCounts[id]
+	l.annCacheMu.Unlock()
+	if ok && c.size == info.Size() && c.mtime.Equal(info.ModTime()) {
+		return c.n
+	}
+	l.annDecodes.Add(1)
 	f, err := readAnnotationsInDir(l.Dir(id))
 	if err != nil {
 		return 0
@@ -259,6 +286,12 @@ func (l *Library) annotationCount(id string) int {
 			n++
 		}
 	}
+	l.annCacheMu.Lock()
+	if l.annCounts == nil {
+		l.annCounts = map[string]annCount{}
+	}
+	l.annCounts[id] = annCount{size: info.Size(), mtime: info.ModTime(), n: n}
+	l.annCacheMu.Unlock()
 	return n
 }
 
