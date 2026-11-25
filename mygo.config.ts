@@ -12,7 +12,7 @@ export default defineConfig({
   // dev apps can run side by side.
   devUrl: `http://localhost:${process.env.INFIARXIV_DEV_PORT || 5173}`,
   devCommand: "npm run dev:web",
-  buildCommand: "npm run build:web",
+  buildCommand: "npm run build:web && npm run build:cli",
   frontendDist: "dist",
   bindings: "src/mygo.ts",
   out: "build",

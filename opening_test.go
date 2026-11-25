@@ -70,7 +70,22 @@ func TestInboxKeepsLastNotedPaper(t *testing.T) {
 	if got := b.take(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("take = %+v, want %+v", got, want)
 	}
-	if got := b.take(); got.Paper != "" {
+	if got := b.take(); got.Paper != "" || got.Page != 0 {
 		t.Errorf("paper taken twice: %+v", got)
+	}
+}
+
+func TestInboxOpenPaperAtPage(t *testing.T) {
+	b, nudges := testInbox(time.Hour)
+	b.openPaperAt("2306.14048", 7)
+	if len(nudges) != 1 {
+		t.Fatalf("nudges = %d, want 1", len(nudges))
+	}
+	want := Opened{Files: []string{}, Paper: "2306.14048", Page: 7}
+	if got := b.take(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("take = %+v, want %+v", got, want)
+	}
+	if got := b.take(); got.Paper != "" || got.Page != 0 {
+		t.Fatalf("second take = %+v, want empty", got)
 	}
 }

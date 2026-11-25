@@ -3,16 +3,19 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 
 	"infiarxiv/internal/assistant"
+	"infiarxiv/internal/control"
 	"infiarxiv/internal/engine"
 	"infiarxiv/internal/library"
 	"infiarxiv/internal/storage"
@@ -27,6 +30,8 @@ type core struct {
 	ready chan struct{}
 	err   error
 
+	lock      *control.Lock
+	ctl       *control.Server
 	settings  *store.Store
 	lib       *library.Library
 	queue     *translate.Queue
@@ -40,6 +45,17 @@ type core struct {
 	sync *syncer
 }
 
+func (c *core) close() {
+	if c.ctl != nil {
+		_ = c.ctl.Close()
+		c.ctl = nil
+	}
+	if c.lock != nil {
+		_ = c.lock.Release()
+		c.lock = nil
+	}
+}
+
 // errQuit ends the start when the user chose to quit.
 var errQuit = errors.New("quit")
 
@@ -50,11 +66,25 @@ func (c *core) get() (*core, error) {
 	return c, c.err
 }
 
-func (c *core) init() error {
+func (c *core) init() (err error) {
 	data, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
 		return err
 	}
+	// Coordinate with the CLI: if the CLI is writing to the library in direct
+	// mode, wait until it releases the flock rather than failing startup.
+	lockCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	lock, err := control.AcquireLock(lockCtx, data, nil)
+	cancel()
+	if err != nil {
+		return err
+	}
+	c.lock = lock
+	defer func() {
+		if err != nil {
+			c.close()
+		}
+	}()
 	if c.settings, err = store.Open(filepath.Join(data, "settings.json"), newKeyStore(data)); err != nil {
 		return err
 	}
@@ -113,7 +143,15 @@ func (c *core) init() error {
 	if err := mygo.Protocol.Handle("paper", papers); err != nil {
 		return err
 	}
-	return mygo.Protocol.Handle("font", mygo.FileServer(os.DirFS(c.fontsDir)))
+	if err := mygo.Protocol.Handle("font", mygo.FileServer(os.DirFS(c.fontsDir))); err != nil {
+		return err
+	}
+	if srv, err := startControlServer(c); err != nil {
+		log.Printf("control: %v", err)
+	} else {
+		c.ctl = srv
+	}
+	return nil
 }
 
 func main() {
@@ -166,7 +204,9 @@ func main() {
 		keepOnApp(win)
 		startDebugServer(win)
 	})
-	if err := mygo.App.Run(); err != nil {
+	err := mygo.App.Run()
+	app.close()
+	if err != nil {
 		log.Fatal(err)
 	}
 }

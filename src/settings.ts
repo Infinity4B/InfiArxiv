@@ -11,6 +11,7 @@ import {
   SyncService,
   events,
   type AskSettings,
+  type CLIStatus,
   type Language,
   type LocationChange,
   type Preset,
@@ -781,7 +782,10 @@ function appearancePane(pane: HTMLElement): PaneForm {
 const size = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : `${(n / (1 << 20)).toFixed(1)} MB`);
 
 async function libraryPane(pane: HTMLElement) {
-  const loc = await run(() => LibraryService.location());
+  const [loc, cliInitial] = await Promise.all([
+    run(() => LibraryService.location()),
+    SettingsService.cliStatus().catch(() => null),
+  ]);
   if (!loc || pane.dataset.tab !== "library") return;
   const status = h("span.field-hint");
   const buttons: HTMLButtonElement[] = [];
@@ -815,6 +819,57 @@ async function libraryPane(pane: HTMLElement) {
       if (pane.dataset.tab === "library") void libraryPane(pane);
     }
   };
+  const cliBox = h("div.field");
+  const renderCLI = (cli: CLIStatus | null) => {
+    if (!cli) {
+      clear(cliBox);
+      return;
+    }
+    const installBtn: HTMLButtonElement = h(
+      "button",
+      {
+        disabled: !cli.available,
+        onclick: async () => {
+          installBtn.disabled = true;
+          const next = await run(() => SettingsService.installCLI());
+          if (next) {
+            renderCLI(next);
+            toast(
+              next.inPath
+                ? `已安装命令行工具到 ${next.linkPath}`
+                : `已创建软链接 ${next.linkPath}，请将 ~/.local/bin 加入 PATH`,
+              next.inPath ? "success" : "info",
+              next.inPath ? 3500 : 7000,
+            );
+          } else {
+            installBtn.disabled = !cli.available;
+          }
+        },
+      },
+      cli.installed ? "重新安装命令行工具" : "安装命令行工具",
+    );
+    const stateText = !cli.available
+      ? "当前构建未包含命令行工具（开发模式可先运行 npm run build:cli）。"
+      : cli.installed
+        ? `已安装：${cli.linkPath}`
+        : `将创建软链接 ${cli.linkPath}，在终端中直接使用 infiarxiv 命令管理文献库。`;
+    const pathNotice =
+      cli.available && !cli.inPath
+        ? h(
+            "span.field-hint",
+            "提示：~/.local/bin 不在当前 PATH 中，可在 ~/.zshrc 中添加：",
+            h("code", cli.pathHint),
+          )
+        : null;
+    clear(
+      cliBox,
+      h("span.field-label", "命令行工具"),
+      h("div.row-tight", installBtn),
+      h("span.field-hint", stateText),
+      pathNotice,
+    );
+  };
+  renderCLI(cliInitial);
   clear(
     pane,
     h(
@@ -833,6 +888,7 @@ async function libraryPane(pane: HTMLElement) {
       "p.field-hint",
       "更改位置时，会把现有内容全部复制到新位置并逐一校验，无误后才切换过去并删除原位置的文件；中途出错则保持原位置不变。选择的文件夹里已有文库时，会直接切换到那个文库，当前文库保留在原处。",
     ),
+    cliBox,
   );
 }
 

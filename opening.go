@@ -24,6 +24,9 @@ type Opened struct {
 	// Paper is the ID of the paper whose notification was clicked last,
 	// "" for none.
 	Paper string `json:"paper"`
+	// Page is the 1-based page to jump to when opening Paper (e.g. from the CLI),
+	// 0 to restore the last viewed position.
+	Page int `json:"page,omitempty"`
 }
 
 // openBatch is how long the inbox waits after a file before it tells the
@@ -36,6 +39,7 @@ type inbox struct {
 	mu      sync.Mutex
 	files   []string
 	paper   string
+	page    int
 	waiting bool // a nudge is on its way
 	// delay is how long nudges of files wait, nudge what tells the page.
 	delay time.Duration
@@ -68,8 +72,18 @@ func (b *inbox) addFile(path string) {
 // openPaper notes the paper of a clicked notification, which replaces an
 // earlier one not yet taken, and tells the page at once.
 func (b *inbox) openPaper(id string) {
+	b.openPaperAt(id, 0)
+}
+
+// openPaperAt notes a paper to open at page (1-based, 0 for default),
+// replacing any earlier pending paper, and tells the page at once.
+func (b *inbox) openPaperAt(id string, page int) {
+	if page < 0 {
+		page = 0
+	}
 	b.mu.Lock()
 	b.paper = id
+	b.page = page
 	b.mu.Unlock()
 	b.nudge()
 }
@@ -78,11 +92,11 @@ func (b *inbox) openPaper(id string) {
 func (b *inbox) take() Opened {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	o := Opened{Files: b.files, Paper: b.paper}
+	o := Opened{Files: b.files, Paper: b.paper, Page: b.page}
 	if o.Files == nil {
 		o.Files = []string{}
 	}
-	b.files, b.paper = nil, ""
+	b.files, b.paper, b.page = nil, "", 0
 	return o
 }
 

@@ -37,6 +37,19 @@ export interface Block {
   appendix?: boolean;
 }
 
+/**
+ * CLIStatus describes whether the bundled infiarxiv CLI binary is available
+ * and linked into ~/.local/bin/infiarxiv.
+ */
+export interface CLIStatus {
+  available: boolean;
+  binaryPath: string;
+  linkPath: string;
+  installed: boolean;
+  inPath: boolean;
+  pathHint: string;
+}
+
 /** Category is an arXiv subject to browse. */
 export interface Category {
   id: string;
@@ -191,6 +204,11 @@ export interface Opened {
    * "" for none.
    */
   paper: string;
+  /**
+   * Page is the 1-based page to jump to when opening Paper (e.g. from the CLI),
+   * 0 to restore the last viewed position.
+   */
+  page?: number;
 }
 
 export interface Page {
@@ -435,6 +453,10 @@ export interface Turn {
 
 /** SettingsService configures model services, translation and questions. */
 export const SettingsService = {
+  /** CLIStatus reports the installation state of the bundled CLI tool. */
+  cliStatus(): Promise<CLIStatus> {
+    return call("SettingsService.CLIStatus");
+  },
   /** DeleteProvider removes a provider and its key. */
   deleteProvider(id: string): Promise<void> {
     return call("SettingsService.DeleteProvider", id);
@@ -442,6 +464,13 @@ export const SettingsService = {
   /** Get returns the settings. API keys are not included. */
   get(): Promise<Settings> {
     return call("SettingsService.Get");
+  },
+  /**
+   * InstallCLI creates (or updates) a symlink at ~/.local/bin/infiarxiv pointing
+   * to the bundled CLI binary inside the app bundle.
+   */
+  installCLI(): Promise<CLIStatus> {
+    return call("SettingsService.InstallCLI");
   },
   /** Languages lists the translation targets. */
   languages(): Promise<Language[]> {
