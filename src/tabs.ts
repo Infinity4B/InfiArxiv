@@ -70,16 +70,16 @@ function isSideTab(v: unknown): v is SideTab {
 export function parseTabs(raw: string | null, fallbackLastPaper: string | null = null): PersistedTabs {
   if (raw === null) {
     const id = typeof fallbackLastPaper === "string" && fallbackLastPaper.trim() ? fallbackLastPaper : null;
-    return id ? { tabs: [id], active: id, homeView: "discover" } : { tabs: [], active: null, homeView: "discover" };
+    return id ? { tabs: [id], active: id, homeView: "library" } : { tabs: [], active: null, homeView: "library" };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return { tabs: [], active: null, homeView: "discover" };
+    return { tabs: [], active: null, homeView: "library" };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { tabs: [], active: null, homeView: "discover" };
+    return { tabs: [], active: null, homeView: "library" };
   }
   const o = parsed as Record<string, unknown>;
   const seen = new Set<string>();
@@ -93,7 +93,7 @@ export function parseTabs(raw: string | null, fallbackLastPaper: string | null =
     }
   }
   const active = typeof o.active === "string" && seen.has(o.active) ? o.active : null;
-  const homeView: HomeView = isHomeView(o.homeView) ? o.homeView : "discover";
+  const homeView: HomeView = isHomeView(o.homeView) ? o.homeView : "library";
   let assistant: Record<string, boolean> | undefined;
   if (o.assistant && typeof o.assistant === "object" && !Array.isArray(o.assistant)) {
     const map: Record<string, boolean> = {};
@@ -163,7 +163,7 @@ export interface PruneResult {
 export class TabModel {
   private _tabs: PaperTab[] = [];
   private _activeId: string | null = null;
-  private _homeView: HomeView = "discover";
+  private _homeView: HomeView = "library";
   /** Loaded paper IDs in LRU order: index 0 is least recently used, last is most recent. */
   private _loaded: string[] = [];
   /** Recently closed tabs, most recently closed last. */
@@ -488,7 +488,7 @@ export class TabModel {
     this._tabs = [];
     this._loaded = [];
     this._closed = [];
-    this._homeView = isHomeView(persisted.homeView) ? persisted.homeView : "discover";
+    this._homeView = isHomeView(persisted.homeView) ? persisted.homeView : "library";
     for (const id of persisted.tabs) {
       if (!exists(id) || this.has(id)) continue;
       const tab: PaperTab = { paperId: id };
@@ -559,4 +559,20 @@ export class TabModel {
       this._closed.splice(0, this._closed.length - MAX_CLOSED_HISTORY);
     }
   }
+}
+
+// --------------------------------------------------------- titlebar layout
+
+/** isTabStripOverflowing reports whether the horizontal tab strip exceeds its
+ * visible width by more than tolerance (sub-pixel rounding). */
+export function isTabStripOverflowing(scrollWidth: number, clientWidth: number, tolerance = 1): boolean {
+  return clientWidth > 0 && scrollWidth > clientWidth + tolerance;
+}
+
+/** tabDropTargetIndex calculates the destination array index when dragging a
+ * tab from fromIdx and dropping it before or after targetIdx. */
+export function tabDropTargetIndex(fromIdx: number, targetIdx: number, before: boolean): number {
+  let dest = before ? targetIdx : targetIdx + 1;
+  if (fromIdx < dest) dest--;
+  return dest;
 }

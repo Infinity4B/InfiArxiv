@@ -28,11 +28,11 @@ type menuCommand struct {
 // menuCommands are the menu bar's commands. Their names are those of
 // Command in src/shortcuts.ts, and their shortcuts those of SHORTCUTS there.
 var menuCommands = []menuCommand{
+	{ID: "quickOpen", Accelerator: "CmdOrCtrl+P"},
 	{ID: "closeTab", Accelerator: "CmdOrCtrl+W"},
 	{ID: "reopenTab", Accelerator: "Shift+CmdOrCtrl+T"},
 	{ID: "prevTab", Accelerator: "Shift+CmdOrCtrl+["},
 	{ID: "nextTab", Accelerator: "Shift+CmdOrCtrl+]"},
-	{ID: "sidebar", Accelerator: "Alt+CmdOrCtrl+S", Type: mygo.MenuItemCheckbox},
 	{ID: "assistant", Accelerator: "Alt+CmdOrCtrl+A", Type: mygo.MenuItemCheckbox},
 	{ID: "notes", Accelerator: "Alt+CmdOrCtrl+N", Type: mygo.MenuItemCheckbox},
 	{ID: "search", Accelerator: "CmdOrCtrl+K"},
@@ -57,11 +57,11 @@ var menuCommands = []menuCommand{
 // commandLabels are the menu items' labels, in the language the app shows.
 func commandLabels() map[string]string {
 	return map[string]string{
+		"quickOpen":      locales.MenuQuickOpen(),
 		"closeTab":       locales.MenuCloseTab(),
 		"reopenTab":      locales.MenuReopenTab(),
 		"prevTab":        locales.MenuPrevTab(),
 		"nextTab":        locales.MenuNextTab(),
-		"sidebar":        locales.MenuSidebar(),
 		"assistant":      locales.MenuAssistant(),
 		"notes":          locales.MenuNotes(),
 		"search":         locales.MenuSearch(),
@@ -138,6 +138,8 @@ func menu() *mygo.Menu {
 			{Role: mygo.RoleQuit},
 		}},
 		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
+			cmd("quickOpen"),
+			mygo.Separator(),
 			cmd("closeTab"),
 			cmd("reopenTab"),
 			mygo.Separator(),
@@ -145,7 +147,6 @@ func menu() *mygo.Menu {
 		}},
 		{Role: mygo.RoleEditMenu},
 		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
-			cmd("sidebar"),
 			cmd("assistant"),
 			cmd("notes"),
 			cmd("search"),

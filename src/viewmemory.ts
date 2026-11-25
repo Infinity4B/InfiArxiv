@@ -181,20 +181,18 @@ export class ViewMemory {
 /** The app's memory, in the page's localStorage. */
 export const memory = new ViewMemory(() => globalThis.localStorage ?? null);
 
-/** The side panels as the user left them. */
+/** The right side panel as the user left it. */
 interface Chrome {
-  sidebar: boolean;
-  sidebarWidth: number;
   assistant: boolean;
   assistantWidth: number;
 }
 
-export const SIDEBAR_WIDTH = { min: 200, max: 420, initial: 264 };
 export const ASSISTANT_WIDTH = { min: 300, max: 900, initial: 400 };
 
-/** parseChrome reads the panels as writeChrome wrote them; what it cannot
- * read is as the app first shows it: the sidebar open, the assistant
- * closed. The assistant's width was once kept alone, as askWidth. */
+/** parseChrome reads the panel state as saved; what it cannot read is as the
+ * app first shows it (the right panel closed). Legacy sidebar/sidebarWidth
+ * keys from earlier versions are ignored cleanly. The assistant's width was
+ * once kept alone, as askWidth. */
 export function parseChrome(raw: string | null, askWidth: string | null = null): Chrome {
   let o: Record<string, unknown> = {};
   try {
@@ -207,8 +205,6 @@ export function parseChrome(raw: string | null, askWidth: string | null = null):
     finite(v) && v >= w.min && v <= w.max ? Math.round(v) : w.initial;
   const legacy = askWidth === null ? NaN : Number(askWidth);
   return {
-    sidebar: o.sidebar !== false,
-    sidebarWidth: width(o.sidebarWidth, SIDEBAR_WIDTH),
     assistant: o.assistant === true,
     assistantWidth: width(o.assistantWidth ?? legacy, ASSISTANT_WIDTH),
   };

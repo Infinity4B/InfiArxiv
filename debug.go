@@ -46,6 +46,20 @@ func startDebugServer(win *mygo.Window) {
 		mygo.App.Focus()
 		_ = json.NewEncoder(w).Encode(map[string]bool{"visible": win.IsVisible(), "minimized": win.IsMinimized()})
 	})
+	mux.HandleFunc("POST /size", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Width <= 0 || req.Height <= 0 {
+			http.Error(w, "invalid width/height", http.StatusBadRequest)
+			return
+		}
+		win.SetSize(req.Width, req.Height)
+		rw, rh := win.Size()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]int{"width": rw, "height": rh})
+	})
 	mux.HandleFunc("GET /shot", func(w http.ResponseWriter, r *http.Request) {
 		png, err := win.CapturePage()
 		if err != nil {

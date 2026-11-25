@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   ASSISTANT_WIDTH,
-  SIDEBAR_WIDTH,
   SPLIT_KEY,
   SPLIT_RATIO,
   SplitMemory,
@@ -166,8 +165,6 @@ describe("ViewMemory", () => {
 describe("parseChrome", () => {
   it("is as first shown without anything saved", () => {
     expect(parseChrome(null)).toEqual({
-      sidebar: true,
-      sidebarWidth: SIDEBAR_WIDTH.initial,
       assistant: false,
       assistantWidth: ASSISTANT_WIDTH.initial,
     });
@@ -175,14 +172,14 @@ describe("parseChrome", () => {
     expect(parseChrome("[1]")).toEqual(parseChrome(null));
   });
 
-  it("reads back the panels", () => {
-    const c = { sidebar: false, sidebarWidth: 300, assistant: true, assistantWidth: 520 };
+  it("reads back the panel and ignores legacy sidebar fields", () => {
+    const c = { assistant: true, assistantWidth: 520 };
     expect(parseChrome(JSON.stringify(c))).toEqual(c);
+    expect(parseChrome(JSON.stringify({ sidebar: false, sidebarWidth: 300, ...c }))).toEqual(c);
   });
 
   it("drops widths out of bounds", () => {
     const c = parseChrome(JSON.stringify({ sidebarWidth: 40, assistantWidth: 5000 }));
-    expect(c.sidebarWidth).toBe(SIDEBAR_WIDTH.initial);
     expect(c.assistantWidth).toBe(ASSISTANT_WIDTH.initial);
   });
 
@@ -195,11 +192,11 @@ describe("parseChrome", () => {
 
 describe("clampWidth", () => {
   it("keeps the width within bounds and leaves the reader room", () => {
-    expect(clampWidth(100, SIDEBAR_WIDTH, 1600, 0)).toBe(200);
-    expect(clampWidth(500, SIDEBAR_WIDTH, 1600, 0)).toBe(420);
-    expect(clampWidth(400, SIDEBAR_WIDTH, 1200, 400)).toBe(240);
+    expect(clampWidth(100, ASSISTANT_WIDTH, 1600, 0)).toBe(300);
+    expect(clampWidth(1200, ASSISTANT_WIDTH, 1600, 0)).toBe(900);
+    expect(clampWidth(700, ASSISTANT_WIDTH, 1200, 200)).toBe(440);
     // A window too narrow for the room still gets the narrowest panel.
-    expect(clampWidth(400, SIDEBAR_WIDTH, 700, 400)).toBe(200);
+    expect(clampWidth(500, ASSISTANT_WIDTH, 700, 200)).toBe(300);
   });
 });
 

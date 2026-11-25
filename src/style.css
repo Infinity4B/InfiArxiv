@@ -23,7 +23,7 @@
   --progress: light-dark(#55565c, #b4b4bb);
   --focus-ring: var(--accent);
   --shadow: 0 10px 30px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.5));
-  --titlebar: var(--mygo-titlebar-height, 44px);
+  --titlebar: max(var(--mygo-titlebar-height, 44px), 44px);
   /* The font of translations, in the reader as in exported PDFs, which
      the settings choose (applyAppearance in appearance.ts). */
   --tr-font: "Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif;
@@ -104,14 +104,14 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 /* ------------------------------------------------------------ titlebar */
 .titlebar {
   --app-region: drag;
-  height: var(--titlebar); flex: none; display: flex; align-items: center;
+  height: var(--titlebar); flex: none; display: flex; align-items: stretch; gap: 6px;
   padding-left: calc(var(--mygo-titlebar-inset-left, 0px) + 8px);
   padding-right: calc(var(--mygo-titlebar-inset-right, 0px) + 8px);
   background: var(--sidebar); border-bottom: 1px solid var(--border);
+  user-select: none; -webkit-user-select: none;
 }
-.titlebar button, .titlebar input { --app-region: no-drag; }
-.tb-left, .tb-right { display: flex; align-items: center; gap: 2px; }
-.tb-center { flex: 1; }
+.titlebar .tab, .titlebar button, .titlebar input { --app-region: no-drag; }
+.tb-right { display: flex; align-items: center; gap: 2px; flex: none; }
 .badge-dot {
   position: absolute; top: 2px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px;
   border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; line-height: 15px; text-align: center;
@@ -120,42 +120,46 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 /* --------------------------------------------------------------- layout */
 .body { flex: 1; display: flex; min-height: 0; }
 /* The reader keeps room for its toolbar (see .reader-toolbar): with the
-   window at its narrowest and both side panels open, the assistant panel
+   window at its narrowest and the right panel open, the right panel
    gives up width instead, down to its own minimum. */
 .main { flex: 1; min-width: 340px; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
 .main-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 
 /* --------------------------------------------------------------- tabbar */
 .tabbar {
-  height: 34px; flex: none; display: flex; align-items: stretch; gap: 0;
-  padding: 0 4px; background: var(--sidebar); border-bottom: 1px solid var(--border);
-  user-select: none; -webkit-user-select: none; min-width: 0;
+  flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: stretch; gap: 0;
+  padding-top: 6px;
 }
 .tabbar-sep {
-  width: 1px; flex: none; margin: 7px 4px; background: var(--border-strong); opacity: 0.65;
+  width: 1px; flex: none; margin: 7px 4px 8px; background: var(--border-strong); opacity: 0.65;
 }
 .tabbar-strip {
-  flex: 1; min-width: 0; display: flex; align-items: stretch; gap: 2px;
-  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 3px 0 0;
+  flex: 0 1 auto; min-width: 0; display: flex; align-items: stretch; gap: 2px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  margin-bottom: -1px; padding-bottom: 1px;
+}
+.tabbar-strip.overflowing {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
 }
 .tabbar-strip::-webkit-scrollbar { display: none; }
 .tab {
   position: relative; display: inline-flex; align-items: center; gap: 6px;
   height: 100%; padding: 0 8px 0 10px; border: 1px solid transparent; border-bottom: 0;
-  border-radius: 6px 6px 0 0; background: transparent; color: var(--muted);
+  border-radius: 7px 7px 0 0; background: transparent; color: var(--muted);
   font-size: 12px; font-weight: 450; cursor: default; flex: 0 1 188px; min-width: 96px; max-width: 210px;
 }
 .tab:hover { background: light-dark(rgba(0,0,0,0.045), rgba(255,255,255,0.05)); color: var(--text); }
 .tab.active {
-  background: var(--panel); color: var(--text); font-weight: 500;
-  border-color: var(--border); margin-bottom: -1px; padding-bottom: 1px;
+  background: light-dark(var(--panel), #292b33); color: var(--text); font-weight: 500;
+  border-color: light-dark(var(--border), var(--border-strong)); margin-bottom: -1px; padding-bottom: 1px;
 }
 .tab.tab-home {
-  flex: none; min-width: 0; max-width: none; margin-top: 3px; height: calc(100% - 3px);
+  flex: none; min-width: 0; max-width: none; height: 100%;
   padding: 0 10px; gap: 5px;
 }
 .tab-home-icon { display: inline-flex; align-items: center; flex: none; }
-.tab.tab-home.active { background: var(--bg); }
+.tab.tab-home.active { background: light-dark(var(--panel), #292b33); }
 .tab.dragging { opacity: 0.45; }
 .tab.drop-before::before, .tab.drop-after::after {
   content: ""; position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 1px;
@@ -180,97 +184,51 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 }
 .tab-progress-fill { height: 100%; background: var(--accent); transition: width 0.3s; }
 .tab-progress.indeterminate .tab-progress-fill { width: 40% !important; animation: slide 1.2s ease-in-out infinite; }
-.tabbar-overflow { flex: none; align-self: center; width: 26px; height: 26px; margin-left: 2px; }
+.tabbar-add, .tabbar-overflow {
+  flex: none; align-self: center; width: 26px; height: 26px; margin-left: 3px; margin-bottom: 4px;
+}
+.tabbar-spacer { flex: 1 0 12px; min-width: 12px; }
 
-.sidebar {
-  width: 264px; flex: none; display: flex; flex-direction: column;
-  background: var(--sidebar); border-right: 1px solid var(--border); min-height: 0;
-}
-.no-sidebar .sidebar { display: none; }
-.sidebar-top { padding: 14px 16px 6px; }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; }
-.logo { width: 24px; height: 24px; flex: none; background: url("../assets/logo.svg") center / contain no-repeat; }
-/* The sync indicator: one row that gives its text up to an ellipsis, so it
-   holds at every sidebar width. */
-.sidebar-foot { flex: none; padding: 6px 8px; border-top: 1px solid var(--border); }
-.sync-btn {
-  width: 100%; height: 30px; padding: 0 8px; justify-content: flex-start; gap: 8px;
-  font-size: 12px; text-align: left;
-}
-.sync-icon { display: inline-flex; flex: none; }
-.sync-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Sync indicator in the title bar. */
+.sync-btn { position: relative; }
+.sync-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .sync-btn.error, .sync-btn.error:hover:not(:disabled) { color: var(--danger); }
-.sync-btn.running { cursor: progress; }
+.sync-btn.error::after {
+  content: ""; position: absolute; top: 5px; right: 5px; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--danger);
+}
+.sync-btn.running { cursor: progress; color: var(--progress); }
 .sync-btn.running .sync-icon svg { animation: spin 0.9s linear infinite; }
 .sync-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (prefers-reduced-motion: reduce) {
   .sync-btn.running .sync-icon svg { animation-duration: 2.4s; }
 }
-.nav { padding: 6px 8px; }
-.nav-item {
-  width: 100%; border: 0; background: transparent; height: 32px; justify-content: flex-start;
-  color: var(--text); gap: 8px; padding: 0 10px;
+
+/* Home tab container with top segmented switcher ("文献库 / 发现"). */
+.home-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.home-bar {
+  flex: none; display: flex; align-items: center; padding: 6px 16px;
+  background: var(--panel); border-bottom: 1px solid var(--border);
+  -webkit-user-select: none; user-select: none;
 }
-.nav-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
-.library-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  padding: 10px 12px 4px 18px; color: var(--muted); font-size: 12px; font-weight: 600;
-}
-.lib-heading { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lib-heading.lib-sel-count { color: var(--accent); }
-.lib-actions { display: flex; align-items: center; gap: 4px; flex: none; }
-.lib-sel-clear { font-size: 11.5px; font-weight: 500; }
-.filter-box { padding: 4px 12px 8px; display: flex; align-items: center; gap: 4px; }
-.filter { width: 100%; height: 28px; background: var(--panel); }
-.library-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
-.lib-item { padding: 8px 10px; border-radius: 6px; margin-bottom: 1px; }
-.lib-item:hover { background: light-dark(rgba(0,0,0,0.04), rgba(255,255,255,0.04)); }
-.lib-item.in-tab::before {
-  content: ""; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px;
-  border-radius: 2px; background: color-mix(in srgb, var(--accent) 42%, var(--faint));
-}
-.lib-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
-.lib-item.active.in-tab::before { background: var(--accent); }
-.lib-item.selected {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
-}
-.lib-item.selected:hover { background: color-mix(in srgb, var(--accent) 16%, var(--sidebar)); }
-.lib-item.active.selected {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 48%, transparent), 0 1px 2px rgba(0,0,0,0.06);
-}
-/* Drag ghost for dragging several selected papers onto a category. */
+.home-seg .seg { height: 26px; padding: 0 12px; font-size: 12.5px; font-weight: 500; }
+.home-seg .seg.active { background: light-dark(var(--panel), #333640); color: var(--text); }
+.home-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+
+/* Drag ghost for dragging several selected papers onto a tag. */
 .drag-badge {
   position: fixed; left: -9999px; top: 0; pointer-events: none;
   padding: 4px 10px; border-radius: 6px;
   background: var(--accent); color: var(--accent-text);
   font-size: 12px; font-weight: 600; white-space: nowrap;
 }
-/* The list takes the keyboard (main.ts); the ring shows only for it. */
-.lib-item:focus { outline: none; }
-.lib-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.lib-title {
-  font-weight: 500; line-height: 1.35;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-.lib-title .star { color: #e0a100; }
 /* Inline math in paper titles and abstracts (texmeta.ts) keeps the size,
    weight and line height of the text around it, so line clamps still hold. */
 .tex-meta .katex { font-size: 1em; font-weight: inherit; line-height: inherit; }
 .tex-nobr { white-space: nowrap; }
-.lib-meta { display: flex; justify-content: space-between; gap: 6px; margin-top: 3px; color: var(--muted); font-size: 11.5px; }
-.lib-meta > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; }
 .tag.done { background: light-dark(#e7f5ec, #173322); color: var(--ok); }
 .tag.busy { background: var(--accent-soft); color: var(--accent); }
-.lib-empty { padding: 20px 12px; color: var(--muted); font-size: 12px; text-align: center; }
-
-/* The empty library leads to its two ways in. */
-.lib-welcome { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 24px 16px; }
-.lib-welcome p { margin: 0 0 4px; }
-.lib-welcome p.small { margin: 4px 0 0; font-size: 11.5px; color: var(--faint); }
-.lib-welcome button { justify-content: center; }
 
 /* Files dragged over the window from Finder: where they go. */
 .drop-cue {
@@ -286,8 +244,13 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .drop-cue-box strong { font-size: 16px; font-weight: 600; }
 .drop-cue-box span { font-size: 12px; color: var(--muted); }
 
-/* Categories at the top of the library. */
-.cat-list { flex: none; max-height: 38%; overflow-y: auto; padding: 2px 8px 6px; display: flex; flex-direction: column; gap: 1px; }
+/* Tag list inside the library page's left pane. */
+.cat-list { flex: 1; min-height: 0; padding: 8px 6px; display: flex; flex-direction: column; gap: 2px; }
+.cat-fixed {
+  flex: none; display: flex; flex-direction: column; gap: 1px;
+  padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--border);
+}
+.cat-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 1px; }
 .cat-item {
   width: 100%; height: 28px; border: 1px solid transparent; background: transparent; justify-content: flex-start;
   gap: 8px; padding: 0 10px; color: var(--text); font-size: 12.5px; flex: none;
@@ -330,9 +293,10 @@ button.orphans-link:hover { color: var(--text); }
 .search-row .sort, .search-row button { height: 40px; }
 .search-row .search-box .hint-toggle {
   flex: none; width: 20px; height: 20px; padding: 0; justify-content: center; border-radius: 50%;
-  font-size: 12px; font-weight: 600; color: var(--muted); background: transparent;
+  font-size: 12px; font-weight: 600; color: var(--text); opacity: 0.72; background: transparent;
 }
-.search-row .search-box .hint-toggle.active { color: var(--accent); border-color: var(--accent); }
+.search-row .search-box .hint-toggle:hover,
+.search-row .search-box .hint-toggle.active { opacity: 1; color: var(--accent); border-color: var(--accent); }
 .search-hint { margin-top: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 .search-hint dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 8px 0 0; align-items: baseline; }
 .search-hint dt button.link { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
@@ -429,6 +393,7 @@ button.review-note:hover:not(:disabled) { background: var(--panel-2); color: var
 .title-sub { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .segmented { display: flex; background: var(--panel-2); border-radius: 7px; padding: 2px; flex: none; }
 .seg { height: 26px; border: 0; background: transparent; padding: 0 10px; gap: 5px; color: var(--muted); }
+.seg:focus { outline: none; }
 .seg.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
 .seg:hover:not(:disabled):not(.active) { background: transparent; color: var(--text); }
 .zoom, .reader-nav { display: flex; align-items: center; gap: 0; flex: none; }
@@ -1008,7 +973,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 /* -------------------------------------------------------------- resizer */
 .resizer { width: 5px; margin: 0 -3px 0 -2px; flex: none; cursor: col-resize; position: relative; z-index: 5; }
 .resizer:hover, .resizer.dragging { background: var(--accent); opacity: 0.35; }
-.no-assistant .ask-resizer, .no-sidebar .sidebar-resizer { display: none; }
+.no-assistant .ask-resizer { display: none; }
 .resizing, .resizing * { cursor: col-resize !important; user-select: none; }
 
 /* Translations, over the original paragraphs. */
@@ -1340,7 +1305,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   outline: 2px solid var(--focus-ring); outline-offset: 2px;
 }
 /* Rows and items in lists that scroll or clip: the ring goes inside. */
-.menu button:focus-visible, .model-opt:focus-visible, .cat-item:focus-visible, .nav-item:focus-visible,
+.menu button:focus-visible, .model-opt:focus-visible, .cat-item:focus-visible,
 .settings-nav button:focus-visible, .provider-item:focus-visible, .seg:focus-visible, .sel-popover button:focus-visible,
 .task-pill .icon-btn:focus-visible, .outline-item:focus-visible {
   outline: 2px solid var(--focus-ring); outline-offset: -2px;
@@ -1362,11 +1327,12 @@ button.link:active:not(:disabled) { background: none; opacity: 0.7; }
 /* ----------------------------------------------------------- selection */
 /* The app's own chrome is not text to select: a drag or a double click
    there selects nothing. */
-.titlebar, .sidebar, .reader-toolbar, .outline-panel, .ask-head, .ask-meta, .msg-foot, .modal-head, .settings-nav,
-.menu, .model-menu, .sel-popover, .tasks-head, .library-head, .resizer, .segmented, .zoom, .reader-nav,
+.titlebar, .reader-toolbar, .outline-panel, .ask-head, .ask-meta, .msg-foot, .modal-head, .settings-nav,
+.menu, .model-menu, .sel-popover, .tasks-head, .resizer, .segmented, .zoom, .reader-nav,
 button, .chip, .tag, .badge, .field-label, .discover-head {
   -webkit-user-select: none; user-select: none;
 }
+.menu { --app-region: no-drag; }
 /* What is read stays selectable, wherever it sits: the paper and its
    translation, the answers, what is typed, error text, and the settings'
    values. */
@@ -1383,13 +1349,11 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
    snap: the PDF view refits to its width (pdfview.ts), which a width
    transition would make it redo on every frame. Closing, a panel keeps its
    place until it has faded (allow-discrete). */
-.sidebar, .ask-panel {
+.ask-panel {
   transition: opacity 0.16s ease, translate 0.16s ease, display 0.16s allow-discrete;
 }
-.no-sidebar .sidebar { opacity: 0; translate: -8px 0; }
 .no-assistant .ask-panel { opacity: 0; translate: 8px 0; }
 @starting-style {
-  .sidebar { opacity: 0; translate: -8px 0; }
   .ask-panel { opacity: 0; translate: 8px 0; }
 }
 /* Menus, popovers and dialogs come in; gone, they go at once. */
@@ -1397,18 +1361,18 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
   transform-origin: top; transition: opacity 0.12s ease-out, scale 0.12s ease-out;
 }
 .overlay { transition: opacity 0.15s ease-out; }
-.modal { transition: opacity 0.15s ease-out, scale 0.15s ease-out, translate 0.15s ease-out; }
+.modal, .qo-dialog { transition: opacity 0.15s ease-out, scale 0.15s ease-out, translate 0.15s ease-out; }
 @starting-style {
   .menu, .model-menu, .tasks-popover, .sel-popover { opacity: 0; scale: 0.97; }
   .overlay { opacity: 0; }
-  .modal { opacity: 0; scale: 0.98; translate: 0 6px; }
+  .modal, .qo-dialog { opacity: 0; scale: 0.98; translate: 0 6px; }
 }
 /* Without motion, things fade in place, and nothing blinks. */
 @media (prefers-reduced-motion: reduce) {
-  .no-sidebar .sidebar, .no-assistant .ask-panel { translate: none; }
+  .no-assistant .ask-panel { translate: none; }
   @starting-style {
-    .sidebar, .ask-panel, .modal { translate: none; }
-    .menu, .model-menu, .tasks-popover, .sel-popover, .modal { scale: none; }
+    .ask-panel, .modal, .qo-dialog { translate: none; }
+    .menu, .model-menu, .tasks-popover, .sel-popover, .modal, .qo-dialog { scale: none; }
   }
   .cursor { animation: none; }
   .bar .fill, .task-pill-bar { transition: none; }
@@ -1444,19 +1408,6 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
   .view-status { transition: none; }
   .view-status-box.loading .spinner { animation-duration: 2.4s; }
 }
-
-/* ------------------------------------------------------- library sorting */
-/* The sort button sits beside the filter box. */
-.filter-box .filter { flex: 1; min-width: 0; }
-.sort-btn { flex: none; width: 28px; height: 28px; }
-.sort-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-/* How far a paper was read: a thin line at the bottom of its row. */
-.lib-item { position: relative; }
-.lib-progress {
-  position: absolute; left: 10px; right: 10px; bottom: 2px; height: 2px; border-radius: 1px;
-  background: light-dark(rgba(0,0,0,0.07), rgba(255,255,255,0.09)); overflow: hidden; pointer-events: none;
-}
-.lib-progress-bar { height: 100%; background: var(--accent); opacity: 0.55; border-radius: inherit; }
 
 /* ----------------------------------------------------- tags & tag colors */
 .tag-dot {
@@ -1500,8 +1451,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
   --tc-border: color-mix(in srgb, var(--tag-hex) 32%, transparent);
 }
 
-.lib-tags { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; overflow: hidden; }
-.lib-tag-more, .lp-more-pill {
+.lp-more-pill {
   flex: none; font-size: 10.5px; color: var(--muted); padding: 0 5px; height: 18px; line-height: 18px;
   border-radius: 9px; background: light-dark(rgba(0,0,0,0.05), rgba(255,255,255,0.08));
   font-variant-numeric: tabular-nums;
@@ -1579,6 +1529,12 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .lp-batch-bar button { height: 26px; padding: 0 10px; font-size: 12px; }
 
 .lp-body { flex: 1; display: flex; min-width: 0; min-height: 0; }
+.lp-tags-pane {
+  width: 196px; flex: none; display: flex; flex-direction: column; min-height: 0;
+  background: var(--sidebar); border-right: 1px solid var(--border);
+  -webkit-user-select: none; user-select: none;
+}
+.lp-tags-toggle { width: 28px; height: 28px; flex: none; }
 .lp-table-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .lp-table-scroll { flex: 1; overflow: auto; min-width: 0; min-height: 0; outline: none; }
 .lp-table-inner { width: 100%; position: relative; }
@@ -1609,7 +1565,10 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
   -webkit-user-select: none; user-select: none;
 }
 .lp-row:hover { background: light-dark(rgba(0,0,0,0.03), rgba(255,255,255,0.04)); }
-.lp-row.active { background: light-dark(#ffffff, #282a32); box-shadow: inset 3px 0 0 var(--accent); }
+.lp-row.active {
+  background: light-dark(color-mix(in srgb, var(--accent) 7%, var(--panel)), color-mix(in srgb, var(--accent) 14%, var(--panel)));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
 .lp-row.selected { background: var(--accent-soft); }
 .lp-row.active.selected { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 
@@ -1624,13 +1583,20 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .lp-star-btn:hover { background: var(--panel-2); color: #e0a100; }
 .lp-star-btn.starred { color: #e0a100; }
 .lp-cell-title {
-  font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto;
+}
+.lp-tab-pill {
+  flex: none; margin-left: auto; padding: 1px 6px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 500; line-height: 1.4;
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+  border: 1px solid color-mix(in srgb, var(--ok) 28%, transparent);
 }
 .lp-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; color: var(--muted); }
 .lp-num { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .lp-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--muted); }
 .lp-chip-line { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
-.lp-chip-line .tag-chip.compact { max-width: 72px; }
+.lp-chip-line .tag-chip.compact { max-width: 62px; }
 .lp-chip-line.wrap { flex-wrap: wrap; overflow: visible; }
 .lp-cat-pill {
   font-size: 11px; padding: 1px 6px; border-radius: 4px; flex: none;
@@ -1643,6 +1609,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 
 .lp-empty { padding: 64px 24px; text-align: center; color: var(--muted); }
 .lp-empty-box { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.lp-empty-actions { display: flex; align-items: center; gap: 8px; }
 
 /* Popovers for tag filter & column picker */
 .lp-popover {
@@ -1664,7 +1631,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 
 /* Detail panel */
 .lp-detail {
-  width: 348px; flex: none; overflow-y: auto; padding: 14px 16px 24px;
+  width: clamp(280px, 28vw, 348px); flex: none; overflow-y: auto; padding: 14px 16px 24px;
   background: var(--panel); border-left: 1px solid var(--border);
   display: flex; flex-direction: column; gap: 11px;
 }
@@ -1951,8 +1918,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
   font-variant-numeric: tabular-nums;
 }
 
-/* Library note badges */
-.lib-badges { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+/* Library note & annotation badges */
 .tag.note-badge {
   display: inline-flex; align-items: center; justify-content: center;
   padding: 1px 5px; border: none; border-radius: 4px; cursor: default;
@@ -1967,3 +1933,65 @@ button.tag.note-badge:hover { background: color-mix(in srgb, var(--accent) 22%, 
 }
 button.tag.ann-badge-pill { cursor: pointer; }
 button.tag.ann-badge-pill:hover { background: color-mix(in srgb, #eab308 26%, transparent); }
+
+/* ----------------------------------------------------------- quick open */
+.qo-overlay {
+  align-items: flex-start; padding-top: min(14vh, 110px);
+}
+.qo-dialog {
+  width: min(620px, calc(100vw - 32px)); max-height: min(520px, 72vh);
+  background: var(--panel); border: 1px solid var(--border-strong); border-radius: 12px;
+  box-shadow: var(--shadow); display: flex; flex-direction: column; overflow: hidden;
+  -webkit-user-select: none; user-select: none;
+}
+.qo-head {
+  flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  border-bottom: 1px solid var(--border); color: var(--muted);
+}
+.qo-input {
+  flex: 1; min-width: 0; height: 28px; padding: 0; border: 0 !important;
+  box-shadow: none !important; background: transparent; color: var(--text); font-size: 14px;
+}
+.qo-list {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 6px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.qo-group {
+  padding: 6px 10px 3px; font-size: 11px; font-weight: 600; color: var(--muted);
+}
+.qo-item {
+  width: 100%; height: auto; min-height: 46px; padding: 7px 10px; border: 0; border-radius: 8px;
+  background: transparent; justify-content: flex-start; align-items: center; gap: 10px;
+  text-align: left; white-space: normal; flex: none;
+}
+.qo-item:hover { background: var(--panel-2); }
+.qo-item.active { background: var(--accent-soft); }
+.qo-item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.qo-item-title {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: 13px; font-weight: 500; color: var(--text);
+}
+.qo-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.qo-star { color: #e0a100; flex: none; }
+.qo-badge {
+  flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 500;
+}
+.qo-badge.open { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.qo-badge.current {
+  background: var(--accent-soft); color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.qo-item-sub {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  font-size: 11.5px; color: var(--muted);
+}
+.qo-sub-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.qo-sub-tags { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.qo-arxiv > svg { color: var(--accent); flex: none; }
+.qo-enter { flex: none; font-size: 12px; color: var(--muted); }
+.qo-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.qo-foot {
+  flex: none; display: flex; align-items: center; gap: 14px; padding: 7px 14px;
+  border-top: 1px solid var(--border); background: var(--bg);
+  font-size: 11.5px; color: var(--muted);
+}

@@ -1,4 +1,4 @@
-// The sync indicator at the foot of the sidebar: what it shows and what a
+// The sync indicator in the title bar: what it shows and what a
 // click does, from how syncing goes. The page (main.ts) only draws it.
 import type { SyncInfo } from "./mygo";
 

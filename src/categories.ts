@@ -1,5 +1,5 @@
 // Library tags (stored in Paper.Tags + categories.json + tagcolors.json):
-// the tag list at the top of the sidebar that filters the library, shared
+// the tag list on the left of the library page that filters the library, shared
 // multi-tag filter state, tag color swatches, quick-tag autocomplete input,
 // single/batch tag dialogs, and the Discover page's tag picker.
 import { LibraryService, events, type LibraryPaper } from "./mygo";
@@ -19,7 +19,7 @@ export const categories = new Signal<string[]>([]);
 export const tagColors = new Signal<Record<string, string>>({});
 
 /** What the library shows: selected tag filters (AND or OR) and star filter.
- * Shared between the sidebar and the library page. */
+ * Shared across the library page's tag pane, toolbar, and Discover's tag picker. */
 export interface LibraryView {
   tags: string[];
   tagMode: TagFilterMode;
@@ -83,8 +83,8 @@ export function inView(p: LibraryPaper): boolean {
   return (!v.starred || p.starred) && matchesTags(p.tags, v.tags, v.tagMode);
 }
 
-/** emptyText is what the sidebar library says when the view shows no paper, or
- * null to leave it to the keyword filter. */
+/** emptyText is what the library view says when the active tag filter shows no
+ * paper, or null to fall back to the generic filter message. */
 export function emptyText(): string | null {
   const ts = libraryView.value.tags;
   if (ts.length === 0) return null;
@@ -345,7 +345,7 @@ export function createQuickTagInput(opts: {
   return wrap;
 }
 
-// ------------------------------------------------------------ sidebar list
+// ----------------------------------------------------------- category list
 
 const paperType = "application/x-infiarxiv-paper";
 const categoryType = "application/x-infiarxiv-category";
@@ -368,7 +368,8 @@ export function dragPapers(e: DragEvent, ids: readonly string[]) {
   }
 }
 
-/** CategoryList is the list of tags at the top of the sidebar library. */
+/** CategoryList is the tag list on the left of the library page, with pinned
+ * "全部论文" and "星标" rows at the top and scrollable custom tags below. */
 export class CategoryList {
   readonly el = h("div.cat-list");
 
@@ -410,24 +411,31 @@ export class CategoryList {
             ),
           )
         : null;
-    clear(
-      this.el,
-      this.row("library", "全部", papers.value.length, v.tags.length === 0 && !v.starred, () => setLibraryView({ tags: [], starred: false })),
+    const fixed = h(
+      "div.cat-fixed",
+      this.row("library", "全部论文", papers.value.length, v.tags.length === 0 && !v.starred, () => setLibraryView({ tags: [], starred: false }), {
+        kind: "all",
+      }),
       this.row("star", "星标", starred, v.starred, () => setLibraryView({ starred: !v.starred }), {
+        kind: "starred",
         title: "只看星标论文，可以和标签一起筛选",
         drop: (ids) => void starByIds(ids),
       }),
-      multiMode,
+    );
+    const scroll = h(
+      "div.cat-scroll",
       categories.value.map((c, i) =>
         this.row("tag", c, count.get(c) ?? 0, v.tags.includes(c), (e) => toggleFilterTag(c, e.metaKey || e.ctrlKey), {
+          kind: "tag",
           title: `${c}（⌘点击可多选标签）`,
           menu: (at) => this.menu(at, c, i),
           drop: (ids) => void addManyToCategory(ids, c),
           name: c,
         }),
       ),
-      h("button.cat-item.cat-new", { onclick: () => void newCategory() }, icon("plus", 14), h("span.cat-name", "新建标签")),
+      h("button.cat-item.cat-new", { type: "button", onclick: () => void newCategory() }, icon("plus", 14), h("span.cat-name", "新建标签")),
     );
+    clear(this.el, fixed, multiMode, scroll);
   }
 
   private row(
@@ -436,14 +444,19 @@ export class CategoryList {
     n: number,
     active: boolean,
     onclick: (e: MouseEvent) => void,
-    opts: { title?: string; menu?: (at: HTMLElement | { x: number; y: number }) => void; drop?: (paperIds: string[]) => void; name?: string } = {},
+    opts: { kind?: string; title?: string; menu?: (at: HTMLElement | { x: number; y: number }) => void; drop?: (paperIds: string[]) => void; name?: string } = {},
   ) {
     const dot = opts.name !== undefined ? tagDot(opts.name) : null;
+    const dataset: Record<string, string> = {};
+    if (opts.kind) dataset.kind = opts.kind;
+    if (opts.name !== undefined) dataset.cat = opts.name;
     const el = h(
       "button.cat-item",
       {
+        type: "button",
         class: active ? "active" : "",
         title: opts.title ?? label,
+        dataset,
         onclick,
         oncontextmenu: (e: MouseEvent) => {
           if (!opts.menu) return;

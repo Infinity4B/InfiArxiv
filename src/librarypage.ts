@@ -5,12 +5,14 @@
 
 import * as pdfjs from "pdfjs-dist";
 import {
+  CategoryList,
   addTagToPaper,
   batchCategoryMenuItems,
   categories,
   createQuickTagInput,
   dragPapers,
   editTagsMany,
+  emptyText,
   libraryView,
   paperMenuItems,
   removeTagFromPaper,
@@ -25,14 +27,17 @@ import { openLayer } from "./keys";
 import {
   ALL_COLUMNS,
   DEFAULT_COLUMNS,
+  clampTagsPaneWidth,
   extractArxivId,
   filterLibraryPapers,
   formatBibTeX,
   isLocalPaper,
+  loadTagsPane,
   loadVisibleColumns,
   paperYear,
   readingStatus,
   readingStatusLabel,
+  saveTagsPane,
   saveVisibleColumns,
   sortLibraryPapers,
   virtualRange,
@@ -41,6 +46,7 @@ import {
   type DetectedArxiv,
   type ReadingFilter,
   type SortDir,
+  type TagsPaneState,
   type TranslationFilter,
 } from "./librarytable";
 import { listAction } from "./listnav";
@@ -74,6 +80,7 @@ export interface LibraryPageHost {
   openPaperInBackground?: (id: string) => void;
   openManyInBackground?: (ids: string[]) => void;
   isPaperInTab?: (id: string) => boolean;
+  openDiscover?: () => void;
   searchAuthor: (author: string) => void;
   searchCategory: (cat: string) => void;
   translateMany: (ps: readonly LibraryPaper[]) => void;
@@ -105,6 +112,8 @@ export class LibraryPage {
   private sortCol: ColumnKey = "addedAt";
   private sortDir: SortDir = "desc";
   private visibleCols: ColumnKey[] = loadVisibleColumns(globalThis.localStorage);
+  private tagsPaneState: TagsPaneState = loadTagsPane(globalThis.localStorage);
+  private categoryList = new CategoryList();
 
   // Derived list & selection state
   private filtered: LibraryPaper[] = [];
@@ -122,6 +131,10 @@ export class LibraryPage {
   private attached = false;
 
   // DOM references
+  private tagsPaneToggle: HTMLButtonElement;
+  private tagsPane: HTMLElement;
+  private tagsResizer: HTMLElement;
+  private bodyEl: HTMLElement;
   private searchInput: HTMLInputElement;
   private starBtn: HTMLButtonElement;
   private readingSel: HTMLSelectElement;
@@ -141,6 +154,16 @@ export class LibraryPage {
   private ro: ResizeObserver | null = null;
 
   constructor(private host: LibraryPageHost) {
+    this.tagsPaneToggle = h(
+      "button.icon-btn.lp-tags-toggle",
+      {
+        type: "button",
+        title: "隐藏标签栏",
+        "aria-label": "切换标签栏",
+        onclick: () => this.toggleTagsPane(),
+      },
+      icon("sidebar", 15),
+    );
     this.searchInput = h("input.lp-search-input", {
       type: "search",
       placeholder: "搜索标题、作者、摘要、arXiv 编号…",
@@ -148,6 +171,18 @@ export class LibraryPage {
       oninput: () => {
         this.query = this.searchInput.value;
         this.rebuild();
+      },
+      onkeydown: (e: KeyboardEvent) => {
+        if (e.key !== "ArrowDown" || isIME(e)) return;
+        const first = this.filtered[0];
+        if (!first) return;
+        e.preventDefault();
+        this.detailId = first.id;
+        this.setSelection(anchorAt(first.id));
+        this.scrollRowIntoView(0);
+        this.syncRowHighlights();
+        this.renderDetail();
+        this.tableScroll.focus({ preventScroll: true });
       },
     });
     this.starBtn = h(
@@ -219,10 +254,14 @@ export class LibraryPage {
     this.tableScroll = h("div.lp-table-scroll", { tabindex: 0, role: "grid", "aria-label": "文献库列表" }, this.tableInner);
     this.detailPane = h("aside.lp-detail", { hidden: true });
 
+    this.tagsPane = h("aside.lp-tags-pane", { "aria-label": "标签栏" }, this.categoryList.el);
+    this.tagsResizer = this.buildTagsResizer();
+
     const toolbar = h(
       "div.lp-toolbar",
       h(
         "div.lp-bar-main",
+        this.tagsPaneToggle,
         h("div.lp-search-box", icon("search", 14), this.searchInput),
         this.tagFilterBtn,
         this.starBtn,
@@ -238,10 +277,17 @@ export class LibraryPage {
     );
 
     const tablePane = h("div.lp-table-pane", this.tableScroll);
-    this.el = h("section.library-page", toolbar, h("div.lp-body", tablePane, this.detailPane));
+    this.bodyEl = h("div.lp-body", this.tagsPane, this.tagsResizer, tablePane, this.detailPane);
+    this.el = h("section.library-page", toolbar, this.bodyEl);
+    this.applyTagsPane();
 
     this.tableScroll.addEventListener("scroll", () => this.onScroll(), { passive: true });
     this.tableScroll.addEventListener("keydown", (e) => this.onTableKey(e));
+    this.tableScroll.addEventListener("click", (e) => {
+      if (this.selection.ids.size === 0) return;
+      if ((e.target as HTMLElement).closest(".lp-row, .lp-th, button, input")) return;
+      this.setSelection(clearSelection());
+    });
 
     // Subscriptions
     papers.on(() => {
@@ -325,6 +371,67 @@ export class LibraryPage {
     this.renderDetail();
   }
 
+  /** refreshOpenTabs updates the "open in tab" markers on visible rows. */
+  refreshOpenTabs() {
+    if (this.attached) this.syncRowHighlights();
+  }
+
+  /** toggleTagsPane collapses or expands the left tag pane and persists it. */
+  toggleTagsPane(open?: boolean) {
+    this.tagsPaneState = {
+      ...this.tagsPaneState,
+      open: open ?? !this.tagsPaneState.open,
+    };
+    this.applyTagsPane();
+    saveTagsPane(globalThis.localStorage, this.tagsPaneState);
+  }
+
+  private applyTagsPane() {
+    const { open, width } = this.tagsPaneState;
+    this.tagsPane.hidden = !open;
+    this.tagsResizer.hidden = !open;
+    this.tagsPane.style.width = `${width}px`;
+    this.tagsPaneToggle.classList.toggle("active", open);
+    this.tagsPaneToggle.setAttribute("aria-expanded", String(open));
+    this.tagsPaneToggle.title = open ? "隐藏标签栏" : "显示标签栏";
+  }
+
+  private buildTagsResizer(): HTMLElement {
+    const handle = h("div.resizer.lp-tags-resizer", {
+      title: "拖动调整标签栏宽度",
+      role: "separator",
+      "aria-orientation": "vertical",
+      "aria-label": "调整标签栏宽度",
+    });
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      const startX = e.clientX;
+      const startW = this.tagsPane.getBoundingClientRect().width;
+      document.body.classList.add("resizing");
+      handle.classList.add("dragging");
+      const move = (ev: PointerEvent) => {
+        const detailW = this.detailPane.hidden ? 0 : this.detailPane.offsetWidth;
+        const next = clampTagsPaneWidth(startW + (ev.clientX - startX), this.bodyEl.clientWidth, detailW);
+        this.tagsPaneState = { ...this.tagsPaneState, width: next };
+        this.tagsPane.style.width = `${next}px`;
+      };
+      const up = () => {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointercancel", up);
+        handle.removeEventListener("pointerup", up);
+        document.body.classList.remove("resizing");
+        handle.classList.remove("dragging");
+        saveTagsPane(globalThis.localStorage, this.tagsPaneState);
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up, { once: true });
+      handle.addEventListener("pointercancel", up, { once: true });
+    });
+    return handle;
+  }
+
   // --------------------------------------------------------------- filtering & sorting
 
   private activeColDefs(): ColumnDef[] {
@@ -371,15 +478,27 @@ export class LibraryPage {
     this.vbody.style.height = `${this.filtered.length * ROW_HEIGHT}px`;
     this.emptyEl.hidden = this.filtered.length > 0;
     if (this.filtered.length === 0) {
+      const tagHint = emptyText();
       clear(
         this.emptyEl,
         total === 0
           ? h(
               "div.lp-empty-box",
               h("p", "文献库还是空的。"),
-              h("button.primary", { type: "button", onclick: () => void this.host.importPDFs() }, icon("upload", 14), "导入 PDF…"),
+              h(
+                "div.lp-empty-actions",
+                h("button.primary", { type: "button", onclick: () => void this.host.importPDFs() }, icon("upload", 14), "导入 PDF…"),
+                this.host.openDiscover
+                  ? h("button", { type: "button", onclick: () => this.host.openDiscover?.() }, icon("compass", 14), "搜索 arXiv")
+                  : null,
+              ),
+              h("p.small.muted", "也可以把 PDF 拖进窗口。"),
             )
-          : h("div.lp-empty-box", h("p", "没有符合筛选条件的论文。"), h("button", { type: "button", onclick: () => this.clearAllFilters() }, "清除筛选")),
+          : h(
+              "div.lp-empty-box",
+              h("p", tagHint ?? "没有符合筛选条件的论文。"),
+              h("button", { type: "button", onclick: () => this.clearAllFilters() }, "清除筛选"),
+            ),
       );
     }
     this.renderViewport(true);
@@ -582,8 +701,12 @@ export class LibraryPage {
   private applyRowState(row: HTMLElement, id: string) {
     const sel = this.selection.ids.has(id);
     const cur = this.detailId === id;
+    const inTab = !!this.host.isPaperInTab?.(id);
     row.classList.toggle("selected", sel);
     row.classList.toggle("active", cur);
+    row.classList.toggle("in-tab", inTab);
+    const pill = row.querySelector<HTMLElement>(".lp-tab-pill");
+    if (pill) pill.hidden = !inTab;
     row.setAttribute("aria-selected", String(sel || cur));
   }
 
@@ -616,6 +739,7 @@ export class LibraryPage {
         },
         onclick: (e: MouseEvent) => {
           if (e.button !== 0) return;
+          this.tableScroll.focus({ preventScroll: true });
           const mod = e.metaKey || e.ctrlKey;
           const ids = this.filtered.map((x) => x.id);
           if (e.shiftKey && !e.altKey) {
@@ -675,7 +799,8 @@ export class LibraryPage {
           },
           p.starred ? "★" : "☆",
         );
-        return h("div", attrs, star, h("span.lp-cell-title", { title: texPlain(p.title) }, texNode(p.title)));
+        const openBadge = h("span.lp-tab-pill", { title: "已在标签页中打开", hidden: !this.host.isPaperInTab?.(p.id) }, "已打开");
+        return h("div", attrs, star, h("span.lp-cell-title", { title: texPlain(p.title) }, texNode(p.title)), openBadge);
       }
       case "authors": {
         const txt = shortAuthors(p.authors, 2) || (isLocalPaper(p) ? "本地 PDF" : "—");
@@ -828,6 +953,14 @@ export class LibraryPage {
       }
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "Enter" && !isIME(e)) {
+      const curPaper = this.detailId ? paperById(this.detailId) : undefined;
+      if (curPaper && this.host.openPaperInBackground) {
+        e.preventDefault();
+        this.host.openPaperInBackground(curPaper.id);
+      }
+      return;
+    }
     const act = listAction(e, curIdx, n);
     if (act === undefined) return;
     e.preventDefault();
@@ -845,6 +978,15 @@ export class LibraryPage {
     if (!curPaper) return;
     if (act === "open") {
       this.host.openPaper(curPaper.id);
+    } else if (act === "menu") {
+      const anchor = this.renderedRows.get(curPaper.id) ?? this.tableScroll;
+      const sel = this.selectedPapers();
+      if (sel.length > 1 && this.selection.ids.has(curPaper.id)) {
+        this.openBatchMenu(anchor, sel);
+      } else {
+        if (this.selection.ids.size > 0 && !this.selection.ids.has(curPaper.id)) this.setSelection(clearSelection());
+        this.openPaperMenu(anchor, curPaper);
+      }
     } else if (act === "delete") {
       const sel = this.selectedPapers();
       if (sel.length > 1 && this.selection.ids.has(curPaper.id)) void this.host.deleteMany(sel);

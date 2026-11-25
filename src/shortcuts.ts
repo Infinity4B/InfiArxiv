@@ -12,11 +12,11 @@ import { isEditable } from "./keys";
 import { isIME } from "./ui";
 
 export type Command =
+  | "quickOpen"
   | "closeTab"
   | "reopenTab"
   | "prevTab"
   | "nextTab"
-  | "sidebar"
   | "assistant"
   | "notes"
   | "search"
@@ -38,11 +38,11 @@ export type Command =
   | "newChat";
 
 export const COMMANDS: readonly Command[] = [
+  "quickOpen",
   "closeTab",
   "reopenTab",
   "prevTab",
   "nextTab",
-  "sidebar",
   "assistant",
   "notes",
   "search",
@@ -79,11 +79,11 @@ interface Shortcut {
 
 /** SHORTCUTS are the commands' keys, those of their menu items. */
 export const SHORTCUTS: Partial<Record<Command, Shortcut>> = {
+  quickOpen: { key: "p", mod: true, label: "⌘P", aria: "Meta+P" },
   closeTab: { key: "w", mod: true, label: "⌘W", aria: "Meta+W" },
   reopenTab: { key: "t", mod: true, shift: true, label: "⇧⌘T", aria: "Shift+Meta+T" },
   prevTab: { key: "[", mod: true, shift: true, label: "⇧⌘[", aria: "Shift+Meta+[" },
   nextTab: { key: "]", mod: true, shift: true, label: "⇧⌘]", aria: "Shift+Meta+]" },
-  sidebar: { key: "s", mod: true, alt: true, label: "⌥⌘S", aria: "Alt+Meta+S" },
   assistant: { key: "a", mod: true, alt: true, label: "⌥⌘A", aria: "Alt+Meta+A" },
   notes: { key: "n", mod: true, alt: true, label: "⌥⌘N", aria: "Alt+Meta+N" },
   search: { key: "k", mod: true, label: "⌘K", aria: "Meta+K" },

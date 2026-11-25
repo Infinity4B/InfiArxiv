@@ -1,12 +1,13 @@
-// Tab bar UI at the top of the main area: a pinned Home tab on the left,
-// horizontally scrollable & draggable paper tabs, translation indicators,
-// context menu, middle-click close, and an overflow menu when tabs don't fit.
+// Tab bar UI merged into the title bar: a pinned Home tab on the left,
+// horizontally scrollable & draggable paper tabs, "+" quick-open button,
+// translation indicators, context menu, middle-click close, and an overflow
+// menu when tabs don't fit.
 
 import type { LibraryPaper, Task } from "./mygo";
 import { popupMenu, type MenuItem } from "./reader";
 import { withShortcut } from "./shortcuts";
 import { isActive } from "./state";
-import type { HomeView, PaperTab } from "./tabs";
+import { isTabStripOverflowing, tabDropTargetIndex, type HomeView, type PaperTab } from "./tabs";
 import { texPlain } from "./texmeta";
 import { clear, h, icon, iconButton, setText } from "./ui";
 
@@ -19,6 +20,7 @@ export interface TabBarHost {
   closeRight(paperId: string): void;
   closeAll(): void;
   move(paperId: string, toIndex: number): void;
+  quickOpen(): void;
   reveal(paperId: string): void;
   copyArxivLink(paperId: string): void;
   paper(paperId: string): LibraryPaper | undefined;
@@ -39,25 +41,27 @@ export class TabBar {
   private homeBtn: HTMLButtonElement;
   private homeIcon: HTMLElement;
   private homeTitle: HTMLElement;
+  private sep: HTMLElement;
   private strip: HTMLElement;
+  private addBtn: HTMLButtonElement;
   private overflowBtn: HTMLButtonElement;
   private rows = new Map<string, TabRow>();
   private tabs: readonly PaperTab[] = [];
   private activeId: string | null = null;
-  private homeView: HomeView = "discover";
+  private homeView: HomeView = "library";
   private tasks: readonly Task[] = [];
   private draggedId: string | null = null;
   private lastScrolledActive: string | null | undefined = undefined;
 
   constructor(private host: TabBarHost) {
-    this.homeIcon = h("span.tab-home-icon", icon("compass", 14));
-    this.homeTitle = h("span.tab-title", "发现");
+    this.homeIcon = h("span.tab-home-icon", icon("library", 14));
+    this.homeTitle = h("span.tab-title", "文献库");
     this.homeBtn = h(
       "button.tab.tab-home",
       {
         type: "button",
         role: "tab",
-        title: "发现 (⌘1)",
+        title: "文献库 (⌘1)",
         onclick: () => this.host.activate(null),
         oncontextmenu: (e: MouseEvent) => {
           if (this.tabs.length === 0) return;
@@ -69,6 +73,7 @@ export class TabBar {
       this.homeTitle,
     );
 
+    this.sep = h("div.tabbar-sep", { "aria-hidden": "true" });
     this.strip = h("div.tabbar-strip", { role: "presentation" });
     // Translate vertical wheel scrolling into horizontal scrolling when tabs overflow.
     this.strip.addEventListener(
@@ -83,6 +88,8 @@ export class TabBar {
       { passive: false },
     );
 
+    this.addBtn = iconButton("plus", withShortcut("快速打开", "quickOpen"), () => this.host.quickOpen(), "tabbar-add");
+
     this.overflowBtn = iconButton("chevronDown", "所有标签页", (e) => this.showOverflowMenu(e.currentTarget as HTMLElement), "tabbar-overflow");
     this.overflowBtn.hidden = true;
     this.overflowBtn.setAttribute("aria-haspopup", "menu");
@@ -91,18 +98,22 @@ export class TabBar {
       "div.tabbar",
       { role: "tablist", "aria-label": "已打开的标签页" },
       this.homeBtn,
-      h("div.tabbar-sep", { "aria-hidden": "true" }),
+      this.sep,
       this.strip,
+      this.addBtn,
       this.overflowBtn,
+      h("div.tabbar-spacer", { "aria-hidden": "true" }),
     );
 
     if (typeof ResizeObserver !== "undefined") {
-      new ResizeObserver(() => this.syncOverflow()).observe(this.strip);
+      const ro = new ResizeObserver(() => this.syncOverflow());
+      ro.observe(this.el);
+      ro.observe(this.strip);
     }
   }
 
   /** render redraws the tab strip to match tabs, activeId, and homeView. */
-  render(tabs: readonly PaperTab[], activeId: string | null, tasks: readonly Task[], homeView: HomeView = "discover") {
+  render(tabs: readonly PaperTab[], activeId: string | null, tasks: readonly Task[], homeView: HomeView = "library") {
     this.tabs = tabs;
     this.activeId = activeId;
     this.tasks = tasks;
@@ -118,6 +129,7 @@ export class TabBar {
     const homeActive = activeId === null;
     this.homeBtn.classList.toggle("active", homeActive);
     this.homeBtn.setAttribute("aria-selected", String(homeActive));
+    this.sep.hidden = tabs.length === 0;
 
     const activeTasks = this.activeTaskMap(tasks);
     this.rows.clear();
@@ -246,9 +258,7 @@ export class TabBar {
           this.clearDropMarks();
           this.draggedId = null;
           if (fromIdx < 0) return;
-          let targetIdx = before ? index : index + 1;
-          if (fromIdx < targetIdx) targetIdx--;
-          this.host.move(fromId, targetIdx);
+          this.host.move(fromId, tabDropTargetIndex(fromIdx, index, before));
         },
       },
       spinner,
@@ -288,8 +298,9 @@ export class TabBar {
   }
 
   private syncOverflow() {
-    const overflows = this.strip.scrollWidth > this.strip.clientWidth + 1;
+    const overflows = isTabStripOverflowing(this.strip.scrollWidth, this.strip.clientWidth);
     this.overflowBtn.hidden = !overflows;
+    this.strip.classList.toggle("overflowing", overflows);
   }
 
   private showTabMenu(at: { x: number; y: number }, paperId: string, index: number) {
