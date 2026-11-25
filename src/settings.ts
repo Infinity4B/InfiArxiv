@@ -627,7 +627,11 @@ function translationPane(pane: HTMLElement): PaneForm {
       field("每个请求的最大字符数", batch, "多个段落合并成一个请求，模型能看到上下文，译文更连贯，请求也少得多。1000–30000，默认 6000。"),
       field("同时进行的请求数", concurrency, "1–16，默认 1，一次只发一个请求。服务允许时可调大以加快翻译；遇到限流（429）时调回 1。"),
     ),
-    h("div.check-row", h("label.check", refs, " 翻译参考文献"), h("label.check", appendix, " 翻译附录")),
+    h(
+      "div.field",
+      h("div.check-row", h("label.check", refs, " 翻译参考文献"), h("label.check", appendix, " 默认翻译附录")),
+      h("span.field-hint", "关闭时附录保留原文，可在阅读器中对单篇论文手动翻译附录"),
+    ),
     field("附加要求", custom, "会加入翻译提示词，适合放术语表或风格要求。"),
     h("div.actions", h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
   );

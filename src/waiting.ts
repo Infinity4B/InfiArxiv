@@ -14,6 +14,63 @@ export function waitable(b: Pick<Block, "kind" | "text" | "appendix">, reference
   return (letters?.length ?? 0) >= 2;
 }
 
+/** effectiveAppendix reports whether a paper's appendix is treated as "to be
+ * translated": either the global default setting is on, this paper's saved
+ * translation already includes the appendix, or an active task for it was
+ * started with appendix enabled. */
+export function effectiveAppendix(opts: { globalAppendix: boolean; docAppendix?: boolean; taskAppendix?: boolean }): boolean {
+  return Boolean(opts.globalAppendix || opts.docAppendix || opts.taskAppendix);
+}
+
+export interface AppendixDocLike {
+  appendix?: boolean;
+  blocks: readonly Pick<Block, "id" | "kind" | "text" | "appendix">[];
+  items: ReadonlyMap<number, unknown> | ReadonlySet<number>;
+}
+
+/** hasUntranslatedOptional reports whether the open translation left out
+ * references or appendix blocks that should be translated (either by global
+ * setting or because this paper's appendix was selected). */
+export function hasUntranslatedOptional(input: {
+  outdated: boolean;
+  references: boolean;
+  appendix: boolean;
+  doc: AppendixDocLike | null;
+}): boolean {
+  if (!input.doc || input.outdated) return false;
+  const { references, appendix } = input;
+  if (!references && !appendix) return false;
+  return input.doc.blocks.some(
+    (b) => !input.doc!.items.has(b.id) && ((b.appendix && appendix) || (b.kind === "reference" && references)) && waitable(b, references, appendix),
+  );
+}
+
+/** canTranslateAppendix reports whether the reader should offer the per-paper
+ * "翻译附录" action: the paper has a non-outdated translation, its appendix
+ * has not been selected (globally, in the saved translation, or in an active
+ * task), and at least one translatable appendix block is still untranslated. */
+export function canTranslateAppendix(input: {
+  hasTranslation: boolean;
+  outdated: boolean;
+  globalAppendix: boolean;
+  references: boolean;
+  doc: AppendixDocLike | null;
+  taskAppendix?: boolean;
+}): boolean {
+  if (!input.hasTranslation || input.outdated || !input.doc) return false;
+  if (effectiveAppendix({ globalAppendix: input.globalAppendix, docAppendix: input.doc.appendix, taskAppendix: input.taskAppendix })) {
+    return false;
+  }
+  return input.doc.blocks.some((b) => b.appendix && !input.doc!.items.has(b.id) && waitable(b, input.references, true));
+}
+
+/** canTranslateWithAppendix reports whether the "更多" menu should offer
+ * "翻译全文（含附录）": the paper has no translation yet, no task is active
+ * for it, and the global default appendix setting is off. */
+export function canTranslateWithAppendix(opts: { hasTranslation: boolean; globalAppendix: boolean; hasActiveTask?: boolean }): boolean {
+  return !opts.hasTranslation && !opts.globalAppendix && !opts.hasActiveTask;
+}
+
 /** translating reports whether a paper's translation shown in the reader
  * is being made, so that what it lacks may yet come: a task of the paper
  * into its language is queued or running, and the translation is partial,

@@ -69,6 +69,9 @@ type Task struct {
 	// it sent anything, the run under way or the last: on a resumed task,
 	// of what was left. Usage after the run is to be read against it.
 	Estimate *engine.Estimate `json:"estimate,omitempty"`
+	// Appendix forces translating the paper's appendix even when the global
+	// default setting is off; persisted so Retry keeps it.
+	Appendix bool `json:"appendix,omitempty"`
 
 	// resume keeps what an earlier run of the task translated.
 	resume bool
@@ -202,7 +205,7 @@ func newID() string {
 // Add queues a translation of a paper with the current settings, starting
 // at page startPage (see Task.StartPage).
 func (q *Queue) Add(paperID string, startPage int) (Task, error) {
-	return q.add(paperID, false, startPage)
+	return q.add(paperID, false, startPage, false)
 }
 
 // Resume translates only what the paper's translation into the current
@@ -212,6 +215,19 @@ func (q *Queue) Add(paperID string, startPage int) (Task, error) {
 // a new task keeps what was translated. What is left is translated from
 // page startPage on, or, given 0, from where the task started before.
 func (q *Queue) Resume(paperID string, startPage int) (Task, error) {
+	return q.resume(paperID, startPage, false)
+}
+
+// TranslateAppendix translates the paper's appendix into the current target
+// language, keeping any paragraphs already translated, and marks the task
+// and result as including the appendix regardless of the global default
+// setting. With no existing translation, it translates the whole paper
+// including the appendix.
+func (q *Queue) TranslateAppendix(paperID string, startPage int) (Task, error) {
+	return q.resume(paperID, startPage, true)
+}
+
+func (q *Queue) resume(paperID string, startPage int, appendix bool) (Task, error) {
 	target := q.settings.Get().Translation.TargetLanguage
 	q.mu.Lock()
 	var last *Task
@@ -225,6 +241,9 @@ func (q *Queue) Resume(paperID string, startPage int) (Task, error) {
 		return Task{}, errors.New("这篇论文的同语言翻译已在队列中")
 	}
 	if last != nil && last.Status.retryable() {
+		if appendix {
+			last.Appendix = true
+		}
 		q.requeueLocked(last, startPage)
 		cp := *last
 		q.mu.Unlock()
@@ -233,10 +252,10 @@ func (q *Queue) Resume(paperID string, startPage int) (Task, error) {
 		return cp, nil
 	}
 	q.mu.Unlock()
-	return q.add(paperID, true, startPage)
+	return q.add(paperID, true, startPage, appendix)
 }
 
-func (q *Queue) add(paperID string, resume bool, startPage int) (Task, error) {
+func (q *Queue) add(paperID string, resume bool, startPage int, appendix bool) (Task, error) {
 	p, err := q.lib.Get(paperID)
 	if err != nil {
 		return Task{}, err
@@ -252,7 +271,7 @@ func (q *Queue) add(paperID string, resume bool, startPage int) (Task, error) {
 	// it again with the settings it starts with. Read before the queue is
 	// locked, so that the check for the same translation and the adding
 	// stay one step.
-	est, estErr := q.Estimate(paperID, resume)
+	est, estErr := q.Estimate(paperID, resume, appendix)
 	q.mu.Lock()
 	for _, t := range q.tasks {
 		if t.PaperID == paperID && t.Target == s.TargetLanguage && t.Status.active() {
@@ -264,7 +283,8 @@ func (q *Queue) add(paperID string, resume bool, startPage int) (Task, error) {
 		ID: newID(), PaperID: paperID, Title: p.Title,
 		Source: s.SourceLanguage, Target: s.TargetLanguage,
 		Status: StatusQueued, Message: "等待翻译", Percent: -1,
-		CreatedAt: time.Now(), StartPage: max(startPage, 0), resume: resume,
+		CreatedAt: time.Now(), StartPage: max(startPage, 0),
+		Appendix: appendix, resume: resume,
 	}
 	if estErr == nil && est.Batches > 0 {
 		t.Estimate = &est
@@ -416,8 +436,10 @@ func (q *Queue) worker() {
 // Estimate predicts the tokens and cost of translating a paper with the
 // current settings and the price of the model: all of it, or with resume
 // only what its saved translation into the target language lacks, as Run
-// would. Without paragraphs of the current version it is zero.
-func (q *Queue) Estimate(paperID string, resume bool) (engine.Estimate, error) {
+// would; appendix forces including the appendix (also inherited from any
+// existing translation of the target language). Without paragraphs of the
+// current version it is zero.
+func (q *Queue) Estimate(paperID string, resume, appendix bool) (engine.Estimate, error) {
 	p, err := q.lib.Get(paperID)
 	if err != nil {
 		return engine.Estimate{}, err
@@ -429,6 +451,7 @@ func (q *Queue) Estimate(paperID string, resume bool) (engine.Estimate, error) {
 	}
 	all := q.settings.Get()
 	s := all.Translation
+	prev := engine.LoadResult(dir, s.TargetLanguage)
 	var res *engine.Result
 	if resume {
 		name := ""
@@ -437,9 +460,10 @@ func (q *Queue) Estimate(paperID string, resume bool) (engine.Estimate, error) {
 				name = prov.Name
 			}
 		}
-		res = resumable(engine.LoadResult(dir, s.TargetLanguage), layout.Hash(), name+" · "+s.Model)
+		res = resumable(prev, layout.Hash(), name+" · "+s.Model)
 	}
-	es := engineSettings(s, p, s.SourceLanguage, s.TargetLanguage, 0, nil)
+	effectiveAppendix := s.Appendix || appendix || (prev != nil && prev.Appendix)
+	es := engineSettings(s, p, s.SourceLanguage, s.TargetLanguage, 0, effectiveAppendix, nil)
 	return engine.EstimateLayout(layout, es, q.settings.Price(s.ProviderID, s.Model), res), nil
 }
 
@@ -454,10 +478,10 @@ func resumable(res *engine.Result, hash, model string) *engine.Result {
 
 // engineSettings are the engine's settings for translating paper p from
 // source into target with s, from page start on.
-func engineSettings(s store.TranslationSettings, p library.Paper, source, target string, start int, extra map[string]any) engine.Settings {
+func engineSettings(s store.TranslationSettings, p library.Paper, source, target string, start int, appendix bool, extra map[string]any) engine.Settings {
 	return engine.Settings{
 		Model: s.Model, SourceLanguage: source, TargetLanguage: target,
-		BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References, Appendix: s.Appendix,
+		BatchChars: s.BatchChars, Concurrency: s.Concurrency, References: s.References, Appendix: appendix,
 		Extra: extra, CustomPrompt: s.CustomPrompt, Title: p.Title, Abstract: p.Abstract,
 		StartPage: start,
 	}
@@ -529,16 +553,20 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	resume := t.resume
 	t.resume = false
 	start := t.StartPage
+	taskAppendix := t.Appendix
 	q.mu.Unlock()
 
 	hash := layout.Hash()
+	prev := engine.LoadResult(q.lib.Dir(t.PaperID), t.Target)
 	var res *engine.Result
 	if resume {
-		res = resumable(engine.LoadResult(q.lib.Dir(t.PaperID), t.Target), hash, model)
+		res = resumable(prev, hash, model)
 	}
 	if res == nil {
 		res = &engine.Result{Language: t.Target, Model: model, LayoutHash: hash, Items: map[int]string{}}
 	}
+	appendix := s.Appendix || taskAppendix || (prev != nil && prev.Appendix)
+	res.Appendix = appendix
 	res.Complete = false
 	// The price when the translation starts prices all of it.
 	price := q.settings.Price(s.ProviderID, s.Model)
@@ -553,12 +581,15 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	if ep.Format == llm.FormatOpenAI {
 		extra = llm.ThinkingExtra(llm.ResolveThinking(s.ThinkingMode, ep.BaseURL, s.Model))
 	}
-	settings := engineSettings(s, p, t.Source, t.Target, start, extra)
+	settings := engineSettings(s, p, t.Source, t.Target, start, appendix, extra)
 	// What this run is expected to take, before it sends anything: what is
 	// left of res, priced as its usage is.
 	est := engine.EstimateLayout(layout, settings, price, res)
 	before := res.Usage
 	q.mu.Lock()
+	if appendix {
+		t.Appendix = true
+	}
 	t.Usage = usage(res.Usage)
 	t.Estimate = nil
 	if est.Batches > 0 {

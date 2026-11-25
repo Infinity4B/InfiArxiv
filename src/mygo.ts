@@ -219,6 +219,7 @@ export interface Paragraphs {
   items: Segment[];
   failed: number[];
   complete: boolean;
+  appendix: boolean;
 }
 
 /** Preset is a well-known model service. */
@@ -366,6 +367,7 @@ export interface Task {
   usage?: Totals;
   startPage?: number;
   estimate?: Estimate;
+  appendix?: boolean;
 }
 
 export interface Thread {
@@ -682,11 +684,12 @@ export const TranslatorService = {
   /**
    * Estimate predicts the tokens and, with the translation model's price
    * set, the cost of translating a paper with the current settings: all of
-   * it, or with resume only what its translation lacks. It is zero until the
-   * reader has found the paper's paragraphs (SaveLayout).
+   * it, or with resume only what its translation lacks, optionally including
+   * the appendix. It is zero until the reader has found the paper's
+   * paragraphs (SaveLayout).
    */
-  estimate(paperID: string, resume: boolean): Promise<Estimate> {
-    return call("TranslatorService.Estimate", paperID, resume);
+  estimate(paperID: string, resume: boolean, appendix: boolean): Promise<Estimate> {
+    return call("TranslatorService.Estimate", paperID, resume, appendix);
   },
   /**
    * HasLayout reports whether a paper's paragraphs were found with the
@@ -761,6 +764,15 @@ export const TranslatorService = {
   /** Tasks lists translation tasks, newest first. */
   tasks(): Promise<Task[]> {
     return call("TranslatorService.Tasks");
+  },
+  /**
+   * TranslateAppendix translates the paper's appendix into the current target
+   * language, keeping any paragraphs already translated, from page startPage
+   * on (0: the first, or where a retried task started before). With no
+   * existing translation, it translates the whole paper including the appendix.
+   */
+  translateAppendix(paperID: string, startPage: number): Promise<Task> {
+    return call("TranslatorService.TranslateAppendix", paperID, startPage);
   },
 } as const;
 

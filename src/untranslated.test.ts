@@ -69,7 +69,7 @@ describe("untranslatedTitle", () => {
 
 describe("TranslationDoc.failed", () => {
   const load = async (data: Partial<Paragraphs>) => {
-    backend.data = { pages: [{ w: 612, h: 792 }], blocks, items: [], failed: [], complete: true, ...data };
+    backend.data = { pages: [{ w: 612, h: 792 }], blocks, items: [], failed: [], complete: true, appendix: false, ...data };
     return TranslationDoc.load("p", "zh-Hans");
   };
   const send = (ids: number[]) => {
@@ -126,5 +126,14 @@ describe("TranslationDoc.failed", () => {
     backend.data = { ...backend.data, failed: [] };
     await doc.sync();
     expect([...doc.failed]).toEqual([1]);
+  });
+
+  it("tracks appendix flag on load and updates it on sync", async () => {
+    const doc = await load({ appendix: false });
+    expect(doc.appendix).toBe(false);
+    backend.data = { ...backend.data, appendix: true };
+    await doc.sync();
+    expect(doc.appendix).toBe(true);
+    doc.dispose();
   });
 });

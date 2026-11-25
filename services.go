@@ -1090,6 +1090,7 @@ type Paragraphs struct {
 	Items    []engine.Segment `json:"items"`
 	Failed   []int            `json:"failed"`
 	Complete bool             `json:"complete"`
+	Appendix bool             `json:"appendix"`
 }
 
 // Paragraphs returns a paper's paragraphs and their translations into
@@ -1113,6 +1114,7 @@ func (TranslatorService) Paragraphs(paperID, language string) (Paragraphs, error
 			doc.Failed = r.Failed
 		}
 		doc.Complete = r.Complete
+		doc.Appendix = r.Appendix
 	}
 	return doc, nil
 }
@@ -1130,14 +1132,15 @@ func (TranslatorService) Start(paperID string, startPage int) (translate.Task, e
 
 // Estimate predicts the tokens and, with the translation model's price
 // set, the cost of translating a paper with the current settings: all of
-// it, or with resume only what its translation lacks. It is zero until the
-// reader has found the paper's paragraphs (SaveLayout).
-func (TranslatorService) Estimate(paperID string, resume bool) (engine.Estimate, error) {
+// it, or with resume only what its translation lacks, optionally including
+// the appendix. It is zero until the reader has found the paper's
+// paragraphs (SaveLayout).
+func (TranslatorService) Estimate(paperID string, resume, appendix bool) (engine.Estimate, error) {
 	q, err := queue()
 	if err != nil {
 		return engine.Estimate{}, err
 	}
-	return q.Estimate(paperID, resume)
+	return q.Estimate(paperID, resume, appendix)
 }
 
 // Tasks lists translation tasks, newest first.
@@ -1177,6 +1180,18 @@ func (TranslatorService) Resume(paperID string, startPage int) (translate.Task, 
 		return translate.Task{}, err
 	}
 	return q.Resume(paperID, startPage)
+}
+
+// TranslateAppendix translates the paper's appendix into the current target
+// language, keeping any paragraphs already translated, from page startPage
+// on (0: the first, or where a retried task started before). With no
+// existing translation, it translates the whole paper including the appendix.
+func (TranslatorService) TranslateAppendix(paperID string, startPage int) (translate.Task, error) {
+	q, err := queue()
+	if err != nil {
+		return translate.Task{}, err
+	}
+	return q.TranslateAppendix(paperID, startPage)
 }
 
 // Remove deletes a finished task's record.
