@@ -697,4 +697,60 @@ describe("code and colours", () => {
     expect(text).toContain("Appendix original text");
     expect(text).not.toContain("Body paragraph text");
   });
+
+  it("embeds original-side highlights and underlines as standard PDF markup annotations", async () => {
+    const doc = await PDFDocument.create();
+    doc.addPage([300, 400]);
+    const origBytes = await doc.save();
+    const out = await exportPDF({
+      original: origBytes,
+      pages: [{ transform: [1, 0, 0, -1, 0, 400], width: 300, height: 400 }],
+      blocks: [],
+      items: new Map(),
+      regular: liberation,
+      bold: liberation,
+      bilingual: true,
+      annotations: [
+        {
+          id: "ann-hl-1",
+          kind: "highlight",
+          color: "yellow",
+          side: "original",
+          page: 1,
+          rects: [[20, 40, 180, 56]],
+          text: "Important sentence",
+          comment: "核心结论",
+        },
+        {
+          id: "ann-ul-1",
+          kind: "underline",
+          color: "blue",
+          side: "original",
+          page: 1,
+          rects: [[20, 80, 140, 95]],
+          text: "Underlined text",
+        },
+        {
+          id: "ann-tr-ignored",
+          kind: "highlight",
+          color: "pink",
+          side: "translation",
+          page: 1,
+          text: "Translation only",
+        },
+      ],
+    });
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const pdfDoc = await pdfjs.getDocument({ data: out.bilingual!, verbosity: 0 }).promise;
+    // Bilingual puts original on page 1, translation on page 2.
+    const origPage = await pdfDoc.getPage(1);
+    const annots = (await origPage.getAnnotations()) as { subtype?: string; contentsObj?: { str?: string }; quadPoints?: number[] }[];
+    expect(annots.length).toBe(2);
+    expect(annots.map((a) => a.subtype)).toEqual(["Highlight", "Underline"]);
+    expect(annots[0]!.contentsObj?.str).toBe("核心结论");
+    expect(annots[0]!.quadPoints?.length).toBe(8);
+
+    const trPage = await pdfDoc.getPage(2);
+    expect((await trPage.getAnnotations()).length).toBe(0);
+  });
 });

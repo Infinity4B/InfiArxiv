@@ -3,8 +3,18 @@
 // clickable infiarxiv:// backlinks, WebDAV conflict copy diff & resolution,
 // and Markdown export.
 
+import {
+  ANNOTATION_COLORS,
+  ANNOTATION_COLOR_META,
+  normalizeColor,
+  normalizeKind,
+  removeAnnotationFromNote,
+  upsertAnnotationInNote,
+  type AnnotationColor,
+  type AnnotationNoteInput,
+} from "./annotationslogic";
 import { markdownReady, renderNotesMarkdown } from "./markdown";
-import { LibraryService, NotesService, type NoteConflict, type NoteData } from "./mygo";
+import { AnnotationsService, LibraryService, NotesService, type Annotation, type NoteConflict, type NoteData } from "./mygo";
 import {
   AutoSaver,
   appendMarkdownBlock,
@@ -30,7 +40,7 @@ const POLL_INTERVAL_MS = 2000;
 function loadViewMode(): NotesViewMode {
   try {
     const v = localStorage.getItem(VIEW_MODE_KEY);
-    if (v === "edit" || v === "preview" || v === "split") return v;
+    if (v === "edit" || v === "preview" || v === "split" || v === "annotations") return v;
   } catch {
     // Ignore storage failures.
   }
@@ -56,6 +66,9 @@ export class NotesPanel {
   private emptyState: HTMLElement;
   private editor: HTMLTextAreaElement;
   private preview: HTMLElement;
+  private annotationsView: HTMLElement;
+  private annFilterBar: HTMLElement;
+  private annListEl: HTMLElement;
   private statusEl: HTMLElement;
   private countEl: HTMLElement;
   private dropCue: HTMLElement;
@@ -73,6 +86,9 @@ export class NotesPanel {
   private saver: AutoSaver;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private checkingExternal = false;
+  private paperAnnotations: Annotation[] = [];
+  private staleAnnotationIds = new Set<string>();
+  private annColorFilter: AnnotationColor | "all" = "all";
 
   /** Called when user clicks an infiarxiv://paper/... backlink in preview. */
   onJumpPaper: ((target: PaperLinkTarget) => void) | null = null;
@@ -80,6 +96,8 @@ export class NotesPanel {
   onSnip: (() => void) | null = null;
   /** Called whenever a paper's note text changes (for search cache). */
   onNoteTextUpdated: ((paperId: string, text: string) => void) | null = null;
+  /** Called when user deletes an annotation from the annotations list view. */
+  onDeleteAnnotation: ((paperId: string, annotation: Annotation) => void) | null = null;
 
   constructor() {
     this.saver = new AutoSaver(() => this.persistCurrent(), 1000);
@@ -90,6 +108,7 @@ export class NotesPanel {
       edit: mkMode("edit", "编辑"),
       split: mkMode("split", "分栏"),
       preview: mkMode("preview", "预览"),
+      annotations: mkMode("annotations", "批注"),
     };
     this.snipBtn = iconButton("crop", "截取论文区域插入笔记", () => this.onSnip?.(), "notes-snip-btn");
     this.moreBtn = iconButton("more", "笔记菜单", (e) => this.openMenu(e.currentTarget as HTMLElement));
@@ -97,7 +116,7 @@ export class NotesPanel {
 
     this.toolbar = h(
       "div.notes-toolbar",
-      h("div.notes-mode-seg", this.modeBtns.edit, this.modeBtns.split, this.modeBtns.preview),
+      h("div.notes-mode-seg", this.modeBtns.edit, this.modeBtns.split, this.modeBtns.preview, this.modeBtns.annotations),
       h("div.notes-actions", this.snipBtn, this.moreBtn),
     );
 
@@ -114,6 +133,9 @@ export class NotesPanel {
     this.preview = h("div.notes-preview.md", {
       onclick: (e: MouseEvent) => this.onPreviewClick(e),
     });
+    this.annFilterBar = h("div.notes-ann-filters");
+    this.annListEl = h("div.notes-ann-list");
+    this.annotationsView = h("div.notes-ann-pane", this.annFilterBar, this.annListEl);
 
     this.emptyState = h(
       "div.notes-empty",
@@ -122,7 +144,7 @@ export class NotesPanel {
       h("p.muted.small", "笔记保存在论文文件夹的 notes.md 中，支持插图、论文截图与外部编辑器同步。"),
     );
 
-    this.workspace = h("div.notes-workspace", this.editor, this.preview);
+    this.workspace = h("div.notes-workspace", this.editor, this.preview, this.annotationsView);
     this.statusEl = h("span.notes-status");
     this.countEl = h("span.notes-count");
     this.dropCue = h("div.notes-drop-cue", { hidden: true }, icon("image", 24), h("span", "松开以插入图片到笔记"));
@@ -196,20 +218,31 @@ export class NotesPanel {
     this.noteExists = false;
     this.conflicts = [];
     this.externalConflict = null;
+    this.paperAnnotations = [];
+    this.staleAnnotationIds.clear();
     this.editor.value = "";
     this.renderBanners();
     this.renderVisibility();
     this.renderPreview();
+    this.renderAnnotationsList();
     this.saveStatus = "empty";
     this.renderStatus();
 
     if (!id) return;
 
-    const note = await NotesService.get(id).catch((err) => {
-      toast(`读取笔记失败：${errorMessage(err)}`, "error", 5000);
-      return null;
-    });
-    if (seq !== this.loadSeq || this.paperId !== id || !note) return;
+    const [note, anns] = await Promise.all([
+      NotesService.get(id).catch((err) => {
+        toast(`读取笔记失败：${errorMessage(err)}`, "error", 5000);
+        return null;
+      }),
+      AnnotationsService.list(id).catch(() => null),
+    ]);
+    if (seq !== this.loadSeq || this.paperId !== id) return;
+    if (anns) {
+      this.paperAnnotations = anns;
+      this.renderAnnotationsList();
+    }
+    if (!note) return;
 
     this.applyLoadedNote(note);
   }
@@ -287,6 +320,79 @@ export class NotesPanel {
     }
   }
 
+  /** setAnnotations updates the annotations shown in the "批注" tab for paperId. */
+  setAnnotations(paperId: string, list: readonly Annotation[], staleIds?: ReadonlySet<string>) {
+    if (paperId !== this.paperId) return;
+    this.paperAnnotations = list.slice();
+    if (staleIds) this.staleAnnotationIds = new Set(staleIds);
+    this.renderAnnotationsList();
+  }
+
+  /** refreshAnnotations reloads annotations from Go when changed externally/sync. */
+  async refreshAnnotations(targetPaperId?: string) {
+    const id = this.paperId;
+    if (!id || (targetPaperId && targetPaperId !== id)) return;
+    const list = await AnnotationsService.list(id).catch(() => null);
+    if (!list || this.paperId !== id) return;
+    this.paperAnnotations = list;
+    this.renderAnnotationsList();
+  }
+
+  /** upsertAnnotationBlock adds or updates an annotation block under "## 摘录"
+   * in paperId's notes.md, skipping overwrite if manually edited by the user. */
+  async upsertAnnotationBlock(paperId: string, next: AnnotationNoteInput, prev?: AnnotationNoteInput): Promise<boolean> {
+    if (paperId === this.paperId) {
+      if (this.externalConflict) return false;
+      const res = upsertAnnotationInNote(this.editor.value, paperId, next, prev);
+      if (res.status === "skipped-manual" || res.text === this.editor.value) return false;
+      this.editor.value = res.text;
+      this.saver.markDirty();
+      if (this.mode === "preview" || this.mode === "split") this.renderPreview();
+      this.renderStatus();
+      return this.saver.flush();
+    }
+    const cur = await NotesService.get(paperId).catch(() => null);
+    if (!cur) return false;
+    const res = upsertAnnotationInNote(cur.text, paperId, next, prev);
+    if (res.status === "skipped-manual" || res.text === cur.text) return false;
+    const saved = await NotesService.save(paperId, res.text, cur.hash || "");
+    if (!saved.conflict) {
+      this.onNoteTextUpdated?.(paperId, saved.note.text);
+      return true;
+    }
+    return false;
+  }
+
+  /** removeAnnotationBlock removes an annotation block from paperId's notes.md
+   * if it was not manually edited by the user. */
+  async removeAnnotationBlock(paperId: string, prev: AnnotationNoteInput): Promise<boolean> {
+    if (paperId === this.paperId) {
+      if (this.externalConflict) return false;
+      const res = removeAnnotationFromNote(this.editor.value, paperId, prev);
+      if (res.status !== "removed" || res.text === this.editor.value) return false;
+      this.editor.value = res.text;
+      this.saver.markDirty();
+      if (this.mode === "preview" || this.mode === "split") this.renderPreview();
+      this.renderStatus();
+      return this.saver.flush();
+    }
+    const cur = await NotesService.get(paperId).catch(() => null);
+    if (!cur || !cur.exists) return false;
+    const res = removeAnnotationFromNote(cur.text, paperId, prev);
+    if (res.status !== "removed" || res.text === cur.text) return false;
+    const saved = await NotesService.save(paperId, res.text, cur.hash || "");
+    if (!saved.conflict) {
+      this.onNoteTextUpdated?.(paperId, saved.note.text);
+      return true;
+    }
+    return false;
+  }
+
+  /** showAnnotationsTab switches the notes panel to the "批注" list view. */
+  showAnnotationsTab() {
+    this.setMode("annotations");
+  }
+
   /** appendMarkdown appends a Markdown block to paperId's note.
    * When paperId is the currently open note, merges cleanly with the editor buffer
    * and saves immediately; otherwise appends on the Go side. */
@@ -355,7 +461,8 @@ export class NotesPanel {
     this.mode = mode;
     saveViewMode(mode);
     this.applyMode();
-    if (mode !== "edit") this.renderPreview();
+    if (mode === "preview" || mode === "split") this.renderPreview();
+    if (mode === "annotations") this.renderAnnotationsList();
   }
 
   private applyMode() {
@@ -567,6 +674,104 @@ export class NotesPanel {
     }
     const id = this.paperId;
     this.preview.innerHTML = renderNotesMarkdown(text, (file) => paperURL(id, file));
+  }
+
+  private renderAnnotationsList() {
+    const activeCount = this.paperAnnotations.filter((a) => !a.deleted).length;
+    setText(this.modeBtns.annotations, "textContent", activeCount > 0 ? `批注 (${activeCount})` : "批注");
+    if (!this.paperId) {
+      clear(this.annFilterBar);
+      clear(this.annListEl);
+      return;
+    }
+
+    const allAnns = this.paperAnnotations
+      .filter((a) => !a.deleted)
+      .slice()
+      .sort((a, b) => a.page - b.page || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+
+    const filterBtns: HTMLElement[] = [
+      h(
+        "button.notes-ann-filter",
+        {
+          type: "button",
+          class: this.annColorFilter === "all" ? "active" : "",
+          onclick: () => {
+            this.annColorFilter = "all";
+            this.renderAnnotationsList();
+          },
+        },
+        `全部 (${allAnns.length})`,
+      ),
+      ...ANNOTATION_COLORS.map((c) => {
+        const count = allAnns.filter((a) => normalizeColor(a.color) === c).length;
+        return h(
+          "button.notes-ann-filter.swatch",
+          {
+            type: "button",
+            class: this.annColorFilter === c ? "active" : "",
+            title: `${ANNOTATION_COLOR_META[c].label}（${count}）`,
+            disabled: count === 0 && this.annColorFilter !== c,
+            onclick: () => {
+              this.annColorFilter = this.annColorFilter === c ? "all" : c;
+              this.renderAnnotationsList();
+            },
+          },
+          h("span.notes-ann-dot", { style: { background: ANNOTATION_COLOR_META[c].swatch } }),
+        );
+      }),
+    ];
+    clear(this.annFilterBar, filterBtns);
+
+    const shown =
+      this.annColorFilter === "all"
+        ? allAnns
+        : allAnns.filter((a) => normalizeColor(a.color) === this.annColorFilter);
+
+    if (shown.length === 0) {
+      clear(
+        this.annListEl,
+        h("div.notes-ann-empty", h("p.muted.small", allAnns.length === 0 ? "在原文或译文中划选文字即可添加划线或批注。" : "当前颜色筛选下没有批注。")),
+      );
+      return;
+    }
+
+    const id = this.paperId;
+    clear(
+      this.annListEl,
+      shown.map((ann) => {
+        const color = normalizeColor(ann.color);
+        const kind = normalizeKind(ann.kind);
+        const stale = this.staleAnnotationIds.has(ann.id);
+        const sideLabel = ann.side === "translation" ? "译文" : "原文";
+        const kindLabel = kind === "underline" ? "下划线" : ann.comment?.trim() ? "批注" : "高亮";
+        return h(
+          "div.notes-ann-card",
+          {
+            style: `--ann-accent: ${ANNOTATION_COLOR_META[color].swatch}`,
+            onclick: () => this.onJumpPaper?.({ paperId: id, page: ann.page, annotationId: ann.id }),
+          },
+          h(
+            "div.notes-ann-head",
+            h("span.notes-ann-page", `第 ${ann.page} 页`),
+            h("span.notes-ann-meta", `${sideLabel} · ${kindLabel}`),
+            stale ? h("span.notes-ann-stale", { title: "译文重新翻译后段落文字变动，无法精确定位" }, "失效") : null,
+            h("span.spacer"),
+            iconButton(
+              "trash",
+              "删除批注",
+              (e) => {
+                e.stopPropagation();
+                this.onDeleteAnnotation?.(id, ann);
+              },
+              "notes-ann-del",
+            ),
+          ),
+          ann.text?.trim() ? h("blockquote.notes-ann-quote", ann.text.trim()) : null,
+          ann.comment?.trim() ? h("div.notes-ann-comment", ann.comment.trim()) : null,
+        );
+      }),
+    );
   }
 
   private onPreviewClick(e: MouseEvent) {

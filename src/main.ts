@@ -1,5 +1,6 @@
 import { onFileDrop } from "mygo-runtime";
 import * as pdfjs from "pdfjs-dist";
+import { autoNoteHighlightEnabled } from "./appearance";
 import { AssistantPanel } from "./ask";
 import { ensureAll, forget } from "./autopdf";
 import { CategoryList, batchCategoryMenuItems, dragPapers, emptyText, inView, libraryView, paperMenuItems, starMany, tagChip, tagColors } from "./categories";
@@ -14,7 +15,7 @@ import { night, toggleNight } from "./night";
 import { withShortcut, type Command } from "./shortcuts";
 import { LAYOUT_VERSION } from "./layout";
 import { listAction, rovingRow } from "./listnav";
-import { LibraryService, MenuService, NotesService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
+import { AnnotationsService, LibraryService, MenuService, NotesService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
 import { NotesPanel } from "./notes";
 import type { PaperLinkTarget, SideTab } from "./noteslogic";
 import { extractLayout } from "./overlay";
@@ -62,6 +63,11 @@ const libraryPage = new LibraryPage({
   openPaperNotes: (id) => {
     openTab(id);
     openSidePanel("notes", { focus: true });
+  },
+  openPaperAnnotations: (id) => {
+    openTab(id);
+    openSidePanel("notes");
+    notes.showAnnotationsTab();
   },
   openPaperInBackground: (id) => openTab(id, { background: true }),
   openManyInBackground: (ids) => openManyTabs(ids),
@@ -266,18 +272,32 @@ assistant.onSaveToNote = (paperId, markdown) => {
 notes.onNoteTextUpdated = (paperId, text) => setNoteText(paperId, text);
 notes.onJumpPaper = (target) => jumpToPaperLink(target);
 notes.onSnip = () => void runRegionSnip();
+notes.onDeleteAnnotation = (paperId, ann) => {
+  void run(() => AnnotationsService.delete(paperId, ann.id)).then((ok) => {
+    if (ok === undefined) return;
+    readers.get(paperId)?.reloadAnnotations();
+    void notes.refreshAnnotations(paperId);
+    if (autoNoteHighlightEnabled.value) {
+      void notes.removeAnnotationBlock(paperId, ann);
+    }
+  });
+};
 
 function jumpToPaperLink(target: PaperLinkTarget) {
-  const { paperId, page } = target;
+  const { paperId, page, annotationId } = target;
   if (activeReader?.paperId === paperId) {
-    if (page && page > 0) activeReader.showPage(paperId, page);
+    if (annotationId) activeReader.showAnnotation(paperId, annotationId, page);
+    else if (page && page > 0) activeReader.showPage(paperId, page);
     return;
   }
   if (!paperById(paperId)) {
     toast(`文献库中找不到论文：${paperId}`, "error", 4000);
     return;
   }
-  pendingOpenPage = page && page > 0 ? { id: paperId, page } : null;
+  pendingOpenPage =
+    annotationId || (page && page > 0)
+      ? { id: paperId, ...(page && page > 0 ? { page } : {}), ...(annotationId ? { annotationId } : {}) }
+      : null;
   openTab(paperId);
 }
 
@@ -607,6 +627,9 @@ function renderLibrary() {
           h(
             "span.lib-badges",
             p.hasNotes ? h("span.tag.note-badge", { title: "有笔记" }, icon("note", 11)) : null,
+            (p.annotationCount ?? 0) > 0
+              ? h("span.tag.ann-badge-pill", { title: `${p.annotationCount} 条批注` }, icon("highlighter", 11), String(p.annotationCount))
+              : null,
             active.has(p.id)
               ? h("span.tag.busy", "翻译中")
               : p.translations.length
@@ -862,14 +885,21 @@ async function importPDFs(paths?: string[]): Promise<boolean> {
 // says more came. Takes go one after another, so what comes during the
 // start opens after it.
 let opening: Promise<void> = Promise.resolve();
-let pendingOpenPage: { id: string; page: number } | null = null;
+let pendingOpenPage: { id: string; page?: number; annotationId?: string } | null = null;
 function takeOpened(atStart: boolean): Promise<void> {
   opening = opening
     .then(async () => {
       const opened = await LibraryService.takeOpened().catch(() => null);
       if (opened?.files.length && (await importPDFs(opened.files))) return;
       if (opened?.paper && paperById(opened.paper)) {
-        pendingOpenPage = opened.page && opened.page > 0 ? { id: opened.paper, page: opened.page } : null;
+        pendingOpenPage =
+          opened.annotation || (opened.page && opened.page > 0)
+            ? {
+                id: opened.paper,
+                ...(opened.page && opened.page > 0 ? { page: opened.page } : {}),
+                ...(opened.annotation ? { annotationId: opened.annotation } : {}),
+              }
+            : null;
         openTab(opened.paper);
         return;
       }
@@ -1297,6 +1327,17 @@ async function syncActiveView() {
       r.onState = () => {
         if (activeReader === r) menuChanged();
       };
+      r.onAnnotationsChanged = (paperId, list, ev, staleIds) => {
+        notes.setAnnotations(paperId, list, staleIds);
+        if (!ev || !autoNoteHighlightEnabled.value) return;
+        if (ev.kind === "create") {
+          void notes.upsertAnnotationBlock(paperId, ev.item);
+        } else if (ev.kind === "update") {
+          void notes.upsertAnnotationBlock(paperId, ev.item, ev.prev);
+        } else if (ev.kind === "delete") {
+          void notes.removeAnnotationBlock(paperId, ev.prev ?? ev.item);
+        }
+      };
       readers.set(p.id, r);
       mainStage.appendChild(r.el);
     }
@@ -1306,9 +1347,10 @@ async function syncActiveView() {
     await r.open(p, fresh ? tab?.snapshot : undefined);
     if (seq !== viewSeq) return;
     if (pendingOpenPage && pendingOpenPage.id === p.id) {
-      const page = pendingOpenPage.page;
+      const target = pendingOpenPage;
       pendingOpenPage = null;
-      r.goToPage(page);
+      if (target.annotationId) r.showAnnotation(p.id, target.annotationId, target.page);
+      else if (target.page) r.goToPage(target.page);
     }
     menuChanged();
   }
@@ -1520,6 +1562,19 @@ events.noteChanged.on((info) => {
       () => {},
     );
   }
+});
+
+events.annotationChanged.on((info) => {
+  if (!info.paperId) {
+    void refreshLibrary();
+    for (const r of readers.values()) r.reloadAnnotations();
+    void notes.refreshAnnotations();
+    return;
+  }
+  if (info.source !== "app") {
+    readers.get(info.paperId)?.reloadAnnotations();
+  }
+  void notes.refreshAnnotations(info.paperId);
 });
 
 // Flush pending note edits right before the window unloads.

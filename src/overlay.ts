@@ -248,6 +248,20 @@ export class Overlay {
    * away, or put back in its page after pdf.js took the layer out: the
    * find bar marks its matches in them again (find.ts). */
   onBlocks: ((ids: number[]) => void) | null = null;
+  private blockListeners = new Set<(ids: number[]) => void>();
+
+  /** addBlocksListener subscribes to block render/re-attach notifications without
+   * displacing onBlocks (used by find.ts). */
+  addBlocksListener(fn: (ids: number[]) => void): () => void {
+    this.blockListeners.add(fn);
+    return () => this.blockListeners.delete(fn);
+  }
+
+  private emitBlocks(ids: number[]) {
+    if (!ids.length) return;
+    this.onBlocks?.(ids);
+    for (const fn of this.blockListeners) fn(ids);
+  }
   /** Told when the set of blocks to strip on pages changed: immediate on
    * mode/doc switches, coalesced as streaming translations arrive (#138). */
   onStripChange: ((pages: number[] | null, immediate: boolean) => void) | null = null;
@@ -611,7 +625,7 @@ export class Overlay {
     if (layer.parentElement !== div) {
       div.appendChild(layer);
       // Taken out with the page's content, the blocks lost what marked them.
-      if (!made) this.onBlocks?.((this.doc.byPage.get(page) ?? []).map((b) => b.id).filter((id) => this.els.has(id)));
+      if (!made) this.emitBlocks((this.doc.byPage.get(page) ?? []).map((b) => b.id).filter((id) => this.els.has(id)));
     }
     if (!this.scroller) this.watchScroll(this.container ?? div.closest<HTMLElement>(".pdf-container"));
     if (drawn === true) this.confirmedDrawn.add(page);
@@ -910,7 +924,7 @@ export class Overlay {
       this.els.delete(b.id);
       this.pending.delete(b.id);
       this.blockLinks.delete(b.id);
-      if (el) this.onBlocks?.([b.id]);
+      if (el) this.emitBlocks([b.id]);
       return;
     }
     if (!el) {
@@ -950,7 +964,7 @@ export class Overlay {
     if (this.made.get(el) !== marked) {
       this.made.set(el, marked);
       el.innerHTML = renderInline(marked, links);
-      this.onBlocks?.([b.id]);
+      this.emitBlocks([b.id]);
     }
     const fit = fitted.get(fitKey(doc, b, text));
     if (fit === undefined) {

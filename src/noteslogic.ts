@@ -4,7 +4,7 @@
 // and conflict diffing.
 
 export type SideTab = "assistant" | "notes";
-export type NotesViewMode = "edit" | "preview" | "split";
+export type NotesViewMode = "edit" | "preview" | "split" | "annotations";
 
 export interface PaperLinkTarget {
   paperId: string;

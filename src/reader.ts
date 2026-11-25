@@ -1,9 +1,12 @@
 // The reader: a paper's original and translation, side by side if wanted,
 // with a toolbar for selected text.
+import { AnnotationController } from "./annotations";
+import { ANNOTATION_COLORS, ANNOTATION_COLOR_META, loadAnnotationStylePref, saveAnnotationStylePref, type AnnotationColor, type AnnotationKind } from "./annotationslogic";
 import { AssistantPanel } from "./ask";
 import { quickActions } from "./askflow";
 import { ensureAll, ensurePDF, makingPDF, missing, remakes } from "./autopdf";
-import { LibraryService, TranslatorService, type LibraryPaper, type Task, type Translation } from "./mygo";
+import { LibraryService, TranslatorService, type Annotation, type LibraryPaper, type Task, type Translation } from "./mygo";
+import { applyAnnotationsToPDF, toBase64, type ExportPage } from "./pdfexport";
 import { Overlay, TranslationDoc, extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pdfview";
@@ -181,6 +184,18 @@ export class Reader {
   /** Called when what the reader's commands can do may have changed
    * (commandState), for the menu bar. */
   onState: () => void = () => {};
+  /** Called when annotations load or mutate so NotesPanel / sidebar update. */
+  onAnnotationsChanged:
+    | ((
+        paperId: string,
+        list: Annotation[],
+        event?: { kind: "create" | "update" | "delete"; item: Annotation; prev?: Annotation },
+        staleIds?: ReadonlySet<string>,
+      ) => void)
+    | null = null;
+  private annotations!: AnnotationController;
+  private stylePref = loadAnnotationStylePref(globalThis.localStorage);
+  private exportIncludeAnnotations = false;
 
   constructor(private assistant: AssistantPanel, openSettings: () => void) {
     this.openSettings = openSettings;
@@ -234,8 +249,22 @@ export class Reader {
     this.stage = h("div.reader-stage");
     this.divider = new SplitDivider(this.stage, () => this.splitMoved());
     this.body = h("div.reader-body", this.outline.el, this.stage);
-    this.popover = h("div.sel-popover", { hidden: true });
+    this.popover = h("div.sel-popover", { hidden: true, onmousedown: (e: MouseEvent) => e.preventDefault() });
     this.el = h("section.reader", this.toolbar, this.find.el, this.notice, this.body, this.popover);
+    this.annotations = new AnnotationController({
+      left: this.left,
+      right: this.right,
+      ovLeft: this.ovLeft,
+      ovRight: this.ovRight,
+      readerEl: this.el,
+      isSplit: () => this.mode === "split",
+      hasTranslation: () => !!this.translation(),
+      onShowSide: (side) => {
+        if (side === "translation" && this.mode === "original" && this.translation()) void this.setMode("split");
+        else if (side === "original" && this.mode === "translated") void this.setMode("split");
+      },
+      onChanged: (paperId, list, event, staleIds) => this.onAnnotationsChanged?.(paperId, list, event, staleIds),
+    });
     this.left.el.append(this.statusLeft.el);
     this.right.el.append(this.statusRight.el);
 
@@ -255,6 +284,7 @@ export class Reader {
       };
       view.onPageRendered = (page, div, drawn) => {
         overlay.attach(page, div, drawn);
+        this.annotations.attachPage(view, page, div);
         this.pairing.refresh();
         // The photos kept at night are copied from the canvas as drawn.
         if (drawn) keepImages(div, view.imageCoords(page), night.value.on && night.value.keepImages);
@@ -293,6 +323,13 @@ export class Reader {
         if (e.button === 2 || e.ctrlKey) hadSelection = !!view.selection();
       });
       view.el.addEventListener("contextmenu", (e) => this.contextMenu(e, view, hadSelection));
+      view.el.addEventListener("mousemove", (e) => {
+        if (!this.away) this.annotations.handleHover(view, e);
+      });
+      view.el.addEventListener("mouseleave", () => this.annotations.hideTooltip());
+      view.el.addEventListener("click", (e) => {
+        if (!this.away) this.annotations.handleClick(view, e);
+      });
     }
     this.ovLeft.track(this.left.el);
     this.linkPreview.attach(this.left, this.ovLeft);
@@ -512,6 +549,7 @@ export class Reader {
     if (switching) {
       this.reset();
       this.paper = p;
+      void this.annotations.setPaper(p.id);
       if (snapshot?.splitRatio !== undefined) this.divider.setRatio(snapshot.splitRatio, false);
       this.restoreOutlineOpen = !!snapshot?.outlineOpen;
       this.restoreFind = snapshot?.find;
@@ -528,6 +566,7 @@ export class Reader {
       if (wasAway) {
         this.outline.resume(this.outlineBtn);
         this.find.resume();
+        this.annotations.resume();
         this.restoreParkedViews();
         const needsLayout = this.layoutDirty || this.left.el.parentNode !== this.stage;
         if (!needsLayout) {
@@ -617,6 +656,7 @@ export class Reader {
     this.ovLeft.setDoc(doc);
     this.ovRight.setDoc(doc);
     this.pairing.setDoc(doc);
+    this.annotations.setDoc(doc);
     if (doc)
       this.offDoc = doc.on(() => {
         this.showFailedCount();
@@ -751,6 +791,7 @@ export class Reader {
     this.ovLeft.setHover(this.mode === "hover");
     this.ovLeft.setVisible(!!tr && (this.mode === "translated" || this.mode === "hover"));
     this.ovRight.setVisible(!!tr && this.mode === "split");
+    this.annotations.refreshAll();
 
     if (this.away) {
       this.statusRight.done(rightSeq);
@@ -1391,6 +1432,19 @@ export class Reader {
     const items: MenuItem[] = [
       ["file", "导出译文 PDF（保留版式）…", () => void this.saveAs(false)],
       ["book", "导出对照版 PDF（原文页、译文页交替）…", () => void this.saveAs(true)],
+      null,
+      {
+        custom: () => {
+          const cb = h("input", {
+            type: "checkbox",
+            checked: this.exportIncludeAnnotations,
+            onchange: () => {
+              this.exportIncludeAnnotations = cb.checked;
+            },
+          });
+          return h("label.menu-check", cb, h("span", "包含原文划线"));
+        },
+      },
     ];
     if (tr.file || tr.bilingual) items.push(null);
     if (tr.file) items.push(["folder", "在访达中显示译文 PDF", () => void run(() => LibraryService.reveal(p.id, tr.file!))]);
@@ -1413,7 +1467,40 @@ export class Reader {
       const file = bilingual ? t?.bilingual : t?.file;
       if (!paper || !file) throw new Error("译文尚未完成");
       const suffix = bilingual ? "对照版" : languageNames[tr.language] ?? tr.language;
-      await LibraryService.saveAs(p.id, file, `${p.arxivId ? p.arxivId + " " : ""}${texPlain(p.title)}（${suffix}）`);
+      const outName = `${p.arxivId ? p.arxivId + " " : ""}${texPlain(p.title)}（${suffix}）`;
+      const origAnns = this.exportIncludeAnnotations
+        ? this.annotations.annotations.filter((a) => !a.deleted && a.side === "original" && a.rects?.length)
+        : [];
+      if (origAnns.length > 0 && this.left.document) {
+        const resp = await fetch(paperURL(p.id, file));
+        if (!resp.ok) throw new Error(`读取 PDF 失败（HTTP ${resp.status}）`);
+        const raw = new Uint8Array(await resp.arrayBuffer());
+        const doc = this.left.document;
+        const pages: Pick<ExportPage, "transform">[] = [];
+        for (let i = 1; i <= doc.numPages; i++) {
+          const pg = await doc.getPage(i);
+          pages.push({ transform: pg.getViewport({ scale: 1 }).transform });
+          pg.cleanup();
+        }
+        const annotated = await applyAnnotationsToPDF(
+          raw,
+          pages,
+          origAnns.map((a) => ({
+            id: a.id,
+            kind: a.kind,
+            color: a.color,
+            side: a.side,
+            page: a.page,
+            rects: a.rects as [number, number, number, number][],
+            text: a.text,
+            comment: a.comment,
+          })),
+          bilingual,
+        );
+        await LibraryService.saveBytesAs(toBase64(annotated), outName);
+      } else {
+        await LibraryService.saveAs(p.id, file, outName);
+      }
     } catch (err) {
       note();
       toast(`导出失败：${errorMessage(err)}`, "error", 8000);
@@ -1535,6 +1622,7 @@ export class Reader {
    * stayed still a moment, shows it again over the selection, if that is
    * still there and in sight. */
   private scrolled() {
+    this.annotations.hideTooltip();
     const view = this.popoverView ?? this.reshowView;
     if (!view) return;
     if (this.popoverView) this.hidePopover();
@@ -1550,25 +1638,130 @@ export class Reader {
 
   private showPopover(view: PdfView, info: SelectionInfo) {
     const sel = selectionContext(info);
+    const anchor = this.annotations.captureSelection(view, info);
+
+    const placePopoverBox = () => {
+      const size = { w: this.popover.offsetWidth, h: this.popover.offsetHeight };
+      const { x, y } = popoverPlace(info.rect, this.el.getBoundingClientRect(), size);
+      this.popover.style.left = `${x}px`;
+      this.popover.style.top = `${y}px`;
+    };
+
+    const doHighlight = (color: AnnotationColor, kind: AnnotationKind) => {
+      if (!anchor) return;
+      this.stylePref = { color, kind: kind === "underline" ? "underline" : "highlight" };
+      saveAnnotationStylePref(globalThis.localStorage, this.stylePref);
+      this.hidePopover();
+      window.getSelection()?.removeAllRanges();
+      void this.annotations.createFromAnchor(anchor, { color, kind });
+    };
+
+    const hlBtns: HTMLElement[] = [];
+    if (anchor) {
+      const palette = h("div.sel-palette", { hidden: true });
+      const styleToggle = h("button.ann-style-btn", {
+        type: "button",
+        title: "切换高亮或下划线样式",
+        onclick: () => {
+          this.stylePref = {
+            ...this.stylePref,
+            kind: this.stylePref.kind === "underline" ? "highlight" : "underline",
+          };
+          saveAnnotationStylePref(globalThis.localStorage, this.stylePref);
+          syncStyleUI();
+        },
+      });
+      const colorDot = h("span.sel-hl-dot");
+      const mainBtn = h(
+        "button.sel-hl-btn",
+        {
+          type: "button",
+          title: "使用上次样式划线",
+          onclick: () => doHighlight(this.stylePref.color, this.stylePref.kind),
+        },
+        colorDot,
+        "划线",
+      );
+      const expandBtn = h(
+        "button.sel-hl-more",
+        {
+          type: "button",
+          title: "选择颜色与下划线样式",
+          "aria-expanded": "false",
+          onclick: () => {
+            const next = !palette.hidden;
+            palette.hidden = next;
+            expandBtn.setAttribute("aria-expanded", String(!next));
+            placePopoverBox();
+          },
+        },
+        icon("chevronDown", 12),
+      );
+      const syncStyleUI = () => {
+        colorDot.style.background = ANNOTATION_COLOR_META[this.stylePref.color].swatch;
+        colorDot.classList.toggle("underline", this.stylePref.kind === "underline");
+        styleToggle.textContent = this.stylePref.kind === "underline" ? "下划线" : "高亮";
+        styleToggle.classList.toggle("active", this.stylePref.kind === "underline");
+      };
+      syncStyleUI();
+      palette.replaceChildren(
+        h(
+          "div.ann-swatches",
+          ANNOTATION_COLORS.map((c) =>
+            h("button.ann-swatch", {
+              type: "button",
+              class: c === this.stylePref.color ? "active" : "",
+              title: ANNOTATION_COLOR_META[c].label,
+              style: `--sw: ${ANNOTATION_COLOR_META[c].swatch}`,
+              onclick: () => doHighlight(c, this.stylePref.kind),
+            }),
+          ),
+        ),
+        styleToggle,
+      );
+      const noteBtn = h(
+        "button",
+        {
+          type: "button",
+          onclick: () => {
+            this.hidePopover();
+            window.getSelection()?.removeAllRanges();
+            this.annotations.openCommentComposer(anchor, this.stylePref.color, "note");
+          },
+        },
+        icon("highlighter", 14),
+        "批注…",
+      );
+      hlBtns.push(
+        h("div.sel-hl-group", mainBtn, expandBtn),
+        noteBtn,
+        h("span.sep"),
+        palette,
+      );
+    }
+
+    const paletteEl = hlBtns.length ? hlBtns.pop()! : null;
     clear(
       this.popover,
-      quickActions.map((a) =>
-        h("button", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel, a)) }, icon(a.icon, 14), a.label),
+      h(
+        "div.sel-popover-row",
+        ...hlBtns,
+        quickActions.map((a) =>
+          h("button", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel, a)) }, icon(a.icon, 14), a.label),
+        ),
+        h("span.sep"),
+        h("button.primary-lite", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel)) }, icon("message", 14), "提问…"),
+        iconButton("copy", "复制", () => {
+          this.hidePopover();
+          void copySelection(info);
+        }),
       ),
-      h("span.sep"),
-      h("button.primary-lite", { onclick: () => (this.hidePopover(), this.assistant.askAbout(sel)) }, icon("message", 14), "提问…"),
-      iconButton("copy", "复制", () => {
-        this.hidePopover();
-        void copySelection(info);
-      }),
+      paletteEl,
     );
     this.popover.hidden = false;
     this.popoverView = view;
     this.popoverLayer ??= openLayer(this.popover, () => this.hidePopover());
-    const size = { w: this.popover.offsetWidth, h: this.popover.offsetHeight };
-    const { x, y } = popoverPlace(info.rect, this.el.getBoundingClientRect(), size);
-    this.popover.style.left = `${x}px`;
-    this.popover.style.top = `${y}px`;
+    placePopoverBox();
   }
 
   /** sync refreshes the open paper after a library change. */
@@ -1957,6 +2150,7 @@ export class Reader {
     this.ovRight.closeMagnifier();
     this.outline.suspend();
     this.find.suspend();
+    this.annotations.suspend();
     this.scrollSync.setActive(false);
     this.pairing.setOn(false);
   }
@@ -1975,6 +2169,17 @@ export class Reader {
   showPage(id: string, n: number) {
     if (this.away || this.paper?.id !== id) return;
     this.goToPage(n);
+  }
+
+  /** showAnnotation scrolls to an annotation on paper id and flashes its highlight. */
+  showAnnotation(id: string, annotationId: string, fallbackPage?: number) {
+    if (this.away || this.paper?.id !== id) return;
+    void this.annotations.jumpAndFlash(annotationId, fallbackPage);
+  }
+
+  /** reloadAnnotations reloads annotations from disk (e.g. after WebDAV sync). */
+  reloadAnnotations() {
+    void this.annotations.reload();
   }
 
   /** The open paper, kept while the reader is hidden. */
@@ -2028,6 +2233,7 @@ export class Reader {
     this.mode = "original";
     this.outdated = false;
     this.setDoc(null);
+    void this.annotations.setPaper(null);
     this.docKey = "";
     this.parked.clear();
   }
@@ -2053,6 +2259,7 @@ export class Reader {
     this.find.dispose();
     this.outline.dispose();
     this.linkPreview.dispose();
+    this.annotations.dispose();
     this.pairing.dispose();
     this.ovLeft.dispose();
     this.ovRight.dispose();

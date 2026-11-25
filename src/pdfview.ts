@@ -805,6 +805,24 @@ export class PdfView {
     return vp ? vp.scale * (vp.userUnit || 1) : 0;
   }
 
+  /** pageUnitScale returns the scale mapping scale-1 page units to CSS px. */
+  pageUnitScale(n: number): number {
+    return this.unitScale(n);
+  }
+
+  /** pageSize returns page n's dimensions in scale-1 top-left page units. */
+  pageSize(n: number): { w: number; h: number } | null {
+    const pv = n >= 1 ? (this.viewer.getPageView(n - 1) as PageViewLike | undefined) : undefined;
+    if (pv?.pdfPage) {
+      const vp = pv.pdfPage.getViewport({ scale: 1 });
+      return { w: vp.width, h: vp.height };
+    }
+    const vp = pv?.viewport;
+    const f = vp ? vp.scale * (vp.userUnit || 1) : 0;
+    if (vp && f > 0) return { w: vp.width / f, h: vp.height / f };
+    return null;
+  }
+
   /** top is the place at the view's top edge: the page, and how far down
    * it, in its units. */
   get top(): { page: number; y: number } {

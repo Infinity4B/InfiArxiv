@@ -29,6 +29,7 @@ import {
   StandardFonts,
 } from "pdf-lib";
 import { parseHex, type RGB } from "./backdrop";
+import { ANNOTATION_COLOR_META, normalizeColor, normalizeKind, type PageRect4 } from "./annotationslogic";
 import { fitLeading } from "./fit";
 import { mul, type Rect } from "./geom";
 import { inlineRuns } from "./inline";
@@ -47,6 +48,17 @@ export interface ExportPage {
   links?: PageLink[];
 }
 
+export interface ExportAnnotation {
+  id: string;
+  kind: string;
+  color: string;
+  side: string;
+  page: number;
+  rects?: PageRect4[];
+  text?: string;
+  comment?: string;
+}
+
 export interface ExportInput {
   original: Uint8Array;
   pages: ExportPage[];
@@ -59,6 +71,9 @@ export interface ExportInput {
   symbols?: Uint8Array;
   bilingual: boolean;
   title?: string;
+  /** Optional original-side annotations to embed as standard PDF Highlight /
+   * Underline annotations on original pages (default off). */
+  annotations?: ExportAnnotation[];
   onProgress?: (done: number, total: number) => void;
   /** The colour of a page (numbered from 1) under boxes of it, in top-left
    * page units, as the page is drawn (backdrop.ts); null for white paper or
@@ -141,6 +156,9 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     inp.onProgress?.(++done, byPage.size);
   }
   if (inp.title) doc.setTitle(inp.title);
+  if (!inp.bilingual && inp.annotations?.length) {
+    stampAnnotationsOnDoc(doc, inp.pages, inp.annotations, (p) => p - 1);
+  }
   const translated = await doc.save();
   if (!inp.bilingual) return { translated };
 
@@ -160,8 +178,99 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
   });
   const outPages = out.getPages();
   outPages.forEach((p, k) => unpinDests(p, (j) => outPages[2 * j + (k % 2)]?.ref));
+  if (inp.annotations?.length) {
+    stampAnnotationsOnDoc(out, inp.pages, inp.annotations, (p) => 2 * (p - 1));
+  }
   if (inp.title) out.setTitle(inp.title);
   return { translated, bilingual: await out.save() };
+}
+
+/** applyAnnotationsToPDF stamps original-side annotations as standard PDF
+ * Highlight / Underline markup annotations onto an existing PDF byte buffer. */
+export async function applyAnnotationsToPDF(
+  pdfBytes: Uint8Array,
+  pages: readonly Pick<ExportPage, "transform">[],
+  annotations: readonly ExportAnnotation[],
+  bilingual = false,
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
+  stampAnnotationsOnDoc(doc, pages, annotations, (p) => (bilingual ? 2 * (p - 1) : p - 1));
+  return doc.save();
+}
+
+function stampAnnotationsOnDoc(
+  doc: PDFDocument,
+  pages: readonly Pick<ExportPage, "transform">[],
+  annotations: readonly ExportAnnotation[],
+  pageIndexForPage: (pageNo: number) => number,
+) {
+  const docPages = doc.getPages();
+  const ctx = doc.context;
+  const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+  for (const ann of annotations) {
+    if (ann.side !== "original" || !ann.rects?.length) continue;
+    const vp = pages[ann.page - 1];
+    const pdfPage = docPages[pageIndexForPage(ann.page)];
+    if (!vp || !pdfPage) continue;
+
+    const inv = invert(vp.transform);
+    const toPDF = (x: number, y: number): [number, number] => [
+      round3(inv[0]! * x + inv[2]! * y + inv[4]!),
+      round3(inv[1]! * x + inv[3]! * y + inv[5]!),
+    ];
+
+    const quads: number[] = [];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [x0, y0, x1, y1] of ann.rects) {
+      if (!(x1 > x0 && y1 > y0)) continue;
+      // Top-left page space has y down, so top is y0 and bottom is y1.
+      // PDF QuadPoints follow top-left, top-right, bottom-left, bottom-right.
+      const tl = toPDF(x0, y0);
+      const tr = toPDF(x1, y0);
+      const bl = toPDF(x0, y1);
+      const br = toPDF(x1, y1);
+      quads.push(tl[0], tl[1], tr[0], tr[1], bl[0], bl[1], br[0], br[1]);
+      for (const [px, py] of [tl, tr, bl, br]) {
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+      }
+    }
+    if (!quads.length) continue;
+
+    const kind = normalizeKind(ann.kind);
+    const subtype = kind === "underline" ? PDFName.of("Underline") : PDFName.of("Highlight");
+    const color = ANNOTATION_COLOR_META[normalizeColor(ann.color)].pdfRgb;
+    const dict = ctx.obj({
+      Type: PDFName.of("Annot"),
+      Subtype: subtype,
+      Rect: [round3(minX), round3(minY), round3(maxX), round3(maxY)],
+      QuadPoints: quads,
+      C: [color[0], color[1], color[2]],
+      CA: kind === "underline" ? 1 : 0.35,
+      F: 4,
+      T: PDFHexString.fromText("InfiArxiv"),
+    });
+    const contents = (ann.comment ?? "").trim() || (ann.text ?? "").trim();
+    if (contents) {
+      dict.set(PDFName.of("Contents"), PDFHexString.fromText(contents));
+    }
+    if (ann.id) {
+      dict.set(N.NM, PDFHexString.fromText(ann.id));
+    }
+
+    let annots = pdfPage.node.Annots();
+    if (!annots) {
+      annots = ctx.obj([]) as PDFArray;
+      pdfPage.node.set(PDFName.of("Annots"), annots);
+    }
+    annots.push(ctx.register(dict));
+  }
 }
 
 // ------------------------------------------------------------- links

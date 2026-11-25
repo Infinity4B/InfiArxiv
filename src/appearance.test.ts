@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FONT, FONT_FAMILIES, applyAppearance, fontOf, linkPreviewEnabled, linkPreviewOf, otherFont, pdfFontOf, themeOf, translationFont } from "./appearance";
+import { DEFAULT_FONT, FONT_FAMILIES, applyAppearance, autoNoteHighlightEnabled, autoNoteHighlightOf, fontOf, linkPreviewEnabled, linkPreviewOf, otherFont, pdfFontOf, themeOf, translationFont } from "./appearance";
 
 /** A root element's style, as applyAppearance sets it. */
 function fakeRoot() {
@@ -23,6 +23,9 @@ describe("themeOf and fontOf", () => {
     expect(linkPreviewOf(undefined)).toBe(true);
     expect(linkPreviewOf({ linkPreview: false })).toBe(false);
     expect(linkPreviewOf({ linkPreview: true })).toBe(true);
+    expect(autoNoteHighlightOf(undefined)).toBe(true);
+    expect(autoNoteHighlightOf({ autoNoteHighlight: false })).toBe(false);
+    expect(autoNoteHighlightOf({ autoNoteHighlight: true })).toBe(true);
     expect(DEFAULT_FONT).toBe("songti");
   });
 });
@@ -49,18 +52,20 @@ describe("applyAppearance", () => {
     const seen: string[] = [];
     const off = translationFont.on((f) => seen.push(f));
     try {
-      applyAppearance({ appearance: { theme: "dark", translationFont: "heiti", linkPreview: false } }, root);
+      applyAppearance({ appearance: { theme: "dark", translationFont: "heiti", linkPreview: false, autoNoteHighlight: false } }, root);
       expect(style.colorScheme).toBe("dark");
       expect(props.get("--tr-font")).toBe(FONT_FAMILIES.heiti);
       expect(translationFont.value).toBe("heiti");
       expect(linkPreviewEnabled.value).toBe(false);
+      expect(autoNoteHighlightEnabled.value).toBe(false);
       // The same font again tells no one: the reader fits nothing again.
-      applyAppearance({ appearance: { theme: "light", translationFont: "heiti", linkPreview: true } }, root);
+      applyAppearance({ appearance: { theme: "light", translationFont: "heiti", linkPreview: true, autoNoteHighlight: true } }, root);
       expect(style.colorScheme).toBe("light");
       expect(linkPreviewEnabled.value).toBe(true);
+      expect(autoNoteHighlightEnabled.value).toBe(true);
       expect(seen).toEqual(["heiti"]);
       // Following the system leaves the style sheet's color-scheme.
-      applyAppearance({ appearance: { theme: "system", translationFont: "songti", linkPreview: true } }, root);
+      applyAppearance({ appearance: { theme: "system", translationFont: "songti", linkPreview: true, autoNoteHighlight: true } }, root);
       expect(style.colorScheme).toBe("");
       expect(props.get("--tr-font")).toBe(FONT_FAMILIES.songti);
       expect(seen).toEqual(["heiti", "songti"]);
