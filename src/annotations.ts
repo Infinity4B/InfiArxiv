@@ -365,8 +365,8 @@ export class AnnotationController {
       language: anchor.language,
       text: anchor.text,
       comment: (opts.comment ?? "").trim(),
-      createdAt: "",
-      modifiedAt: "",
+      createdAt: "0001-01-01T00:00:00Z",
+      modifiedAt: "0001-01-01T00:00:00Z",
       deleted: false,
     };
     const saved = await run(() => AnnotationsService.save(id, draft));
@@ -936,9 +936,9 @@ export class AnnotationController {
     let kind = normalizeKind(ann.kind);
     const ta = h("textarea.ann-comment-input", {
       rows: 3,
-      value: ann.comment ?? "",
       placeholder: "添加批注内容（Markdown，⌘↩ 保存）…",
     });
+    ta.value = ann.comment ?? "";
 
     const saveUpdate = async (next: { color?: AnnotationColor; kind?: AnnotationKind; comment?: string }, closeAfter = false) => {
       const prev = { ...ann };
