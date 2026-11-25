@@ -35,6 +35,7 @@ import { SplitDivider } from "./splitdivider";
 import { SplitScrollSync } from "./splitsync";
 import { SelectPress, inSight, popoverPlace, pressedView } from "./selpopover";
 import { LinkPreviewer } from "./linkpreviewer";
+import type { TabSnapshot } from "./tabs";
 
 export class Reader {
   readonly el: HTMLElement;
@@ -159,6 +160,17 @@ export class Reader {
   private session = 0;
   /** The reader is out of the window, its paper kept to return to. */
   private away = false;
+  /** Layout changed while this reader was in the background (e.g. a translation
+   * arrived) and needs to re-mount views when reactivated. */
+  private layoutDirty = false;
+  /** Whether ⌥ peek-original is currently active on this reader. */
+  private peeking = false;
+  /** Deferred UI restores applied once an evicted tab reloads. */
+  private restoreOutlineOpen = false;
+  private restoreFind: TabSnapshot["find"] | undefined;
+  private press = new SelectPress<PdfView>();
+  private cleanups: (() => void)[] = [];
+  private disposed = false;
   /** The toolbar's pill of the paper's active task, which its progress
    * updates in place; null when the toolbar has none. */
   private pill: { id: string; update: (t: Task) => void } | null = null;
@@ -229,7 +241,7 @@ export class Reader {
       view.onPage = (page, total) => {
         if (view === this.primary) {
           this.updatePageLabel(page, total);
-          this.assistant.currentPage = page;
+          if (!this.away) this.assistant.currentPage = page;
           this.syncOutline();
         }
         if (view === this.left) this.scheduleSave();
@@ -264,6 +276,7 @@ export class Reader {
       // when the zoom leaves the scroll position as it was.
       view.onUserZoom = () => this.scrollSync.followZoom(view);
       view.el.addEventListener("scroll", () => {
+        if (this.away) return;
         this.scrollSync.follow(view);
         // The place within the page is remembered too.
         if (view === this.left) {
@@ -285,58 +298,100 @@ export class Reader {
     // A selection made over a view's pages brings up its popover as the
     // button comes up, wherever the drag ended (selpopover.ts): taken on the
     // document, as the button may come up outside the view.
-    const press = new SelectPress<PdfView>();
-    document.addEventListener("mousedown", (e) => press.down(pressedView([this.left, this.right], e.target as Node), e), true);
-    document.addEventListener("mouseup", (e) => {
-      const view = press.up(e);
-      if (view) setTimeout(() => this.onSelect(view), 0);
-    }, true);
-    document.addEventListener("mousedown", (e) => {
-      if (this.popover.contains(e.target as Node)) return;
+    const onPressDown = (e: MouseEvent) => {
+      if (this.away || !this.el.isConnected) return;
+      this.press.down(pressedView([this.left, this.right], e.target as Node), e);
+    };
+    const onPressUp = (e: MouseEvent) => {
+      const view = this.press.up(e);
+      if (view && !this.away && this.el.isConnected) setTimeout(() => {
+        if (!this.away && !this.disposed) this.onSelect(view);
+      }, 0);
+    };
+    const onPopoverDown = (e: MouseEvent) => {
+      if (this.popover.hidden || this.popover.contains(e.target as Node)) return;
       // On a view's scroll bar, the press starts a scroll, which the
       // popover comes back after; anywhere else it ends the selection.
       if (e.target === this.left.el || e.target === this.right.el) this.scrolled();
       else this.hidePopover();
-    });
-    this.stage.addEventListener("scroll", () => this.scrolled(), { capture: true, passive: true });
+    };
+    document.addEventListener("mousedown", onPressDown, true);
+    document.addEventListener("mouseup", onPressUp, true);
+    document.addEventListener("mousedown", onPopoverDown);
+    this.stage.addEventListener("scroll", () => {
+      if (!this.away) this.scrolled();
+    }, { capture: true, passive: true });
     // Zooming; the reader's other keys are the menu bar's commands (command).
-    document.addEventListener("keydown", (e) => {
-      if (!this.paper || !this.el.isConnected) return;
+    const onZoomKey = (e: KeyboardEvent) => {
+      if (!this.active) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && (e.key === "=" || e.key === "+")) (e.preventDefault(), this.zoom(ZOOM_STEP));
       else if (mod && e.key === "-") (e.preventDefault(), this.zoom(1 / ZOOM_STEP));
       else if (mod && e.key === "0") (e.preventDefault(), this.fit());
-    });
+    };
+    document.addEventListener("keydown", onZoomKey);
     // Holding ⌥ shows the original under the translation, except while
     // typing, where ⌥ composes characters. Losing the window or the key
     // up in another element still ends it.
-    const peek = (on: boolean) => {
-      if (on) this.linkPreview.dismiss();
-      document.body.classList.toggle("peek-original", on);
-      this.left.setPeeking(on);
-      this.right.setPeeking(on);
-    };
     const onPeekKey = (e: KeyboardEvent) => {
       const on = peekKey(e);
-      if (on !== undefined) peek(on);
+      if (on === undefined) return;
+      if (on && !this.active) return;
+      if (!on && !this.peeking) return;
+      this.setPeek(on);
+    };
+    const onPeekBlur = () => this.setPeek(false);
+    const onPeekVis = () => {
+      if (document.hidden) this.setPeek(false);
     };
     document.addEventListener("keydown", onPeekKey);
     document.addEventListener("keyup", onPeekKey);
-    window.addEventListener("blur", () => peek(false));
-    document.addEventListener("visibilitychange", () => document.hidden && peek(false));
+    window.addEventListener("blur", onPeekBlur);
+    document.addEventListener("visibilitychange", onPeekVis);
     // The toolbar folds as the reader narrows, and unfolds as it widens.
-    new ResizeObserver(() => this.fitToolbar()).observe(this.toolbar);
+    const toolbarObs = new ResizeObserver(() => this.fitToolbar());
+    toolbarObs.observe(this.toolbar);
     // Quitting, or the window going away, keeps where the paper was left
     // without waiting out the delay.
-    window.addEventListener("pagehide", () => this.flushSave());
-    document.addEventListener("visibilitychange", () => document.hidden && this.flushSave());
-    tasks.on(() => this.tasksChanged());
-    settings.on(() => {
+    const onPageHide = () => this.flushSave();
+    const onSaveVis = () => {
+      if (document.hidden) this.flushSave();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onSaveVis);
+    const offTasks = tasks.on(() => this.tasksChanged());
+    const offSettings = settings.on(() => {
       this.showWaiting();
       if (this.paper) this.renderToolbar();
     });
-    night.on(() => this.applyNight(), true);
-    makingPDF.on(() => this.renderToolbar());
+    const offNight = night.on(() => this.applyNight(), true);
+    const offMaking = makingPDF.on(() => this.renderToolbar());
+    this.cleanups.push(
+      () => document.removeEventListener("mousedown", onPressDown, true),
+      () => document.removeEventListener("mouseup", onPressUp, true),
+      () => document.removeEventListener("mousedown", onPopoverDown),
+      () => document.removeEventListener("keydown", onZoomKey),
+      () => document.removeEventListener("keydown", onPeekKey),
+      () => document.removeEventListener("keyup", onPeekKey),
+      () => window.removeEventListener("blur", onPeekBlur),
+      () => document.removeEventListener("visibilitychange", onPeekVis),
+      () => toolbarObs.disconnect(),
+      () => window.removeEventListener("pagehide", onPageHide),
+      () => document.removeEventListener("visibilitychange", onSaveVis),
+      offTasks,
+      offSettings,
+      offNight,
+      offMaking,
+    );
+  }
+
+  private setPeek(on: boolean) {
+    if (this.peeking === on) return;
+    this.peeking = on;
+    if (on) this.linkPreview.dismiss();
+    this.el.classList.toggle("peek-original", on);
+    this.left.setPeeking(on);
+    this.right.setPeeking(on);
   }
 
   /** applyNight draws the pages, the translations over them and the
@@ -388,7 +443,7 @@ export class Reader {
     // Out of the window, the view has lost its scroll position: its place
     // is the one it was parked with.
     const parked = this.parked.get(v);
-    const state = v.el.isConnected ? v.viewState : parked?.doc === v.document ? parked.state : null;
+    const state = !this.away && v.el.isConnected ? v.viewState : parked?.doc === v.document ? parked.state : null;
     if (!state) return;
     memory.remember(id, { mode: this.mode, ...state });
     // The library keeps the same page, the one at the view's top edge: a
@@ -445,12 +500,18 @@ export class Reader {
     return p.translations.find((t) => t.language === target) ?? p.translations[p.translations.length - 1];
   }
 
-  async open(p: LibraryPaper) {
+  async open(p: LibraryPaper, snapshot?: TabSnapshot) {
     const switching = this.paper?.id !== p.id;
+    const wasAway = this.away;
     this.away = false;
+    this.el.hidden = false;
+    this.linkPreview.setActive(true);
     if (switching) {
       this.reset();
       this.paper = p;
+      if (snapshot?.splitRatio !== undefined) this.divider.setRatio(snapshot.splitRatio, false);
+      this.restoreOutlineOpen = !!snapshot?.outlineOpen;
+      this.restoreFind = snapshot?.find;
       // The paper shows as it was left: its mode, if its translation is
       // still there; otherwise as the original (see layout).
       this.mode = startMode(memory.view(p.id)?.mode, memory.lastMode, !!this.translation(p));
@@ -461,6 +522,25 @@ export class Reader {
       markOpened(p.id);
     } else {
       this.paper = p;
+      if (wasAway) {
+        this.outline.resume(this.outlineBtn);
+        this.find.resume();
+        this.restoreParkedViews();
+        const needsLayout = this.layoutDirty || this.left.el.parentNode !== this.stage;
+        if (!needsLayout) {
+          // Restore scroll positions in place without reloading or remounting.
+          const split = this.mode === "split" && !this.failure;
+          this.scrollSync.setActive(split);
+          this.pairing.setOn(split);
+          this.assistant.currentPage = this.primary.page;
+          this.assistant.currentView = this.mode === "translated" ? "translated" : "original";
+          document.title = texPlain(p.title) || APP_TITLE;
+          this.fitToolbar();
+          this.onState();
+          return;
+        }
+        this.layoutDirty = false;
+      }
     }
     // Finished translations without their PDF, e.g. from before PDFs were
     // made on their own, get it in the background.
@@ -468,6 +548,17 @@ export class Reader {
     this.renderToolbar();
     void this.checkLayout(p);
     await this.layout();
+  }
+
+  private restoreParkedViews() {
+    for (const v of [this.left, this.right]) {
+      const parked = this.parked.get(v);
+      if (!parked) continue;
+      this.parked.delete(v);
+      if (parked.doc && parked.doc === v.document && v.el.parentNode === this.stage) {
+        void v.restore(parked.state);
+      }
+    }
   }
 
   /** checkLayout finds whether the paper's paragraphs are of the current
@@ -636,11 +727,15 @@ export class Reader {
     // "split". A PDF that could not be opened leaves the left view alone,
     // to say why across the stage.
     const showRight = this.mode === "split" && !this.failure;
-    this.mountViews(showRight);
+    if (this.away) {
+      this.layoutDirty = true;
+    } else {
+      this.mountViews(showRight);
+    }
     // Until the original is open, the right view says it is coming.
     const rightWaits = showRight && (!this.left.document || this.right.document !== this.left.document);
     const rightSeq = rightWaits ? this.statusRight.loading("正在准备并排视图…") : 0;
-    this.assistant.currentView = this.mode === "translated" ? "translated" : "original";
+    if (!this.away) this.assistant.currentView = this.mode === "translated" ? "translated" : "original";
     this.scrollSync.setDriver(null);
 
     await this.ensureDoc(tr);
@@ -653,6 +748,11 @@ export class Reader {
     this.ovLeft.setHover(this.mode === "hover");
     this.ovLeft.setVisible(!!tr && (this.mode === "translated" || this.mode === "hover"));
     this.ovRight.setVisible(!!tr && this.mode === "split");
+
+    if (this.away) {
+      this.statusRight.done(rightSeq);
+      return;
+    }
 
     const opened = await this.openLeft(p);
     if (!current()) return;
@@ -672,6 +772,14 @@ export class Reader {
     this.updatePageLabel(v.page, v.pages);
     this.scaleLabel.textContent = `${Math.round(v.scale * 100)}%`;
     this.find.setScope(this.findScope());
+    if (this.restoreFind?.open) {
+      const rf = this.restoreFind;
+      this.restoreFind = undefined;
+      this.findSide = rf.side;
+      this.find.open(this.findScope(), rf.query);
+    } else {
+      this.restoreFind = undefined;
+    }
   }
 
   /** mountViews puts the left view in the stage, and the right one beside
@@ -1653,7 +1761,16 @@ export class Reader {
     if (session !== this.session || this.left.document !== doc) return;
     this.outline.setEntries(entries);
     this.outlineBtn.hidden = entries.length === 0;
-    if (entries.length) this.fitToolbar();
+    if (entries.length) {
+      if (this.restoreOutlineOpen) {
+        this.restoreOutlineOpen = false;
+        this.outline.open(this.left.document ? this.left.placeAt(48) : null);
+        if (this.away) this.outline.suspend();
+      }
+      this.fitToolbar();
+    } else {
+      this.restoreOutlineOpen = false;
+    }
     this.onState();
   }
 
@@ -1764,20 +1881,39 @@ export class Reader {
     input.select();
   }
 
-  /** hide takes the reader out of the window, keeping its paper and each
-   * view's place, which open, for the same paper, shows again. */
+  /** hide moves the reader to the background (for switching tabs), keeping its
+   * document, canvases, find bar, outline, and scroll positions intact while
+   * suspending Esc layers, CSS highlights, and global interactions. */
   hide() {
     if (this.away) return;
-    // The place is kept while the view still has it.
+    // Persist the current place while the views are still laid out.
     this.flushSave();
+    if (this.paper && this.placed) this.keepView(this.paper.id);
+    for (const v of [this.left, this.right]) {
+      if (v.document && v.el.isConnected) this.parked.set(v, { doc: v.document, state: v.viewState });
+    }
     this.away = true;
-    this.linkPreview.dismiss();
+    this.el.hidden = true;
+    this.setPeek(false);
+    this.press.reset();
+    this.linkPreview.setActive(false);
     this.hidePopover();
     this.cancelPageEdit();
-    this.outline.close();
-    this.find.close();
-    document.title = APP_TITLE;
-    this.mount([]);
+    this.ovLeft.closeMagnifier();
+    this.ovRight.closeMagnifier();
+    this.outline.suspend();
+    this.find.suspend();
+    this.scrollSync.setActive(false);
+    this.pairing.setOn(false);
+  }
+
+  /** snapshot captures lightweight UI state to restore after LRU eviction. */
+  snapshot(): TabSnapshot {
+    return {
+      splitRatio: this.divider.ratio,
+      outlineOpen: this.outline.isOpen,
+      find: this.find.isOpen ? { open: true, query: this.find.currentQuery, side: this.findSide } : undefined,
+    };
   }
 
   /** showPage scrolls the reader to the top of page n of paper id, if
@@ -1792,11 +1928,27 @@ export class Reader {
     return this.paper?.id ?? null;
   }
 
+  /** Current reading mode (for diagnostics/tests). */
+  get currentMode(): Mode {
+    return this.mode;
+  }
+
+  /** Current page number (for diagnostics/tests). */
+  get currentPage(): number {
+    return this.primary.page;
+  }
+
+  /** Current zoom scale (for diagnostics/tests). */
+  get currentScale(): number {
+    return this.primary.scale;
+  }
+
   /** reset forgets the open paper: whatever is still on its way for it is
    * dropped as it arrives. */
   private reset() {
     // The paper going keeps the page it was left at.
     this.flushSave();
+    if (this.paper && this.placed) this.keepView(this.paper.id);
     this.linkPreview.clearCache();
     this.session++;
     this.cancelPageEdit();
@@ -1809,6 +1961,9 @@ export class Reader {
     this.updatePageLabel(0, 0);
     this.find.close();
     this.placed = false;
+    this.layoutDirty = false;
+    this.restoreOutlineOpen = false;
+    this.restoreFind = undefined;
     this.paper = null;
     this.loadedFile = "";
     this.leftLoad = null;
@@ -1827,6 +1982,31 @@ export class Reader {
     this.reset();
     this.renderToolbar();
     await this.closeViews();
+  }
+
+  /** dispose permanently releases the reader's PDF document, canvases, overlays,
+   * timers, observers, and global listeners (used on tab close or LRU eviction). */
+  async dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.setPeek(false);
+    this.press.reset();
+    this.hidePopover();
+    this.reset();
+    clearTimeout(this.splitTimer);
+    clearTimeout(this.saveTimer);
+    clearTimeout(this.reshowTimer);
+    this.find.dispose();
+    this.outline.dispose();
+    this.linkPreview.dispose();
+    this.pairing.dispose();
+    this.ovLeft.dispose();
+    this.ovRight.dispose();
+    for (const fn of this.cleanups) fn();
+    this.cleanups = [];
+    this.el.remove();
+    const right = this.right.dispose();
+    await Promise.all([right, this.left.dispose()]);
   }
 }
 

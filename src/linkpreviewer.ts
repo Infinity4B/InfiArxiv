@@ -54,6 +54,7 @@ export class LinkPreviewer {
   private activeRender: { cancel(): void } | null = null;
   private renderSeq = 0;
   private pressed = false;
+  private active = true;
   private cachedDoc: pdfjs.PDFDocumentProxy | null = null;
   private canvasCache = new Map<string, CacheEntry>();
   private layoutCache = new Map<number, Promise<PreviewBlock[]>>();
@@ -75,7 +76,7 @@ export class LinkPreviewer {
     };
     const onDismiss = () => this.dismiss();
     const onDocOver = (e: MouseEvent) => {
-      if (!linkPreviewEnabled.value || this.pressed || e.buttons !== 0) return;
+      if (!this.active || !linkPreviewEnabled.value || this.pressed || e.buttons !== 0) return;
       const t = e.target;
       if (!(t instanceof Element)) return;
       const tr = t.closest<HTMLElement>(".tr-pop .tr-link");
@@ -130,7 +131,7 @@ export class LinkPreviewer {
   /** attach binds hover preview tracking to one PdfView and its translation Overlay. */
   attach(view: PdfView, overlay: Overlay) {
     const onOver = (e: MouseEvent) => {
-      if (!linkPreviewEnabled.value || this.pressed || e.buttons !== 0) return;
+      if (!this.active || !linkPreviewEnabled.value || this.pressed || e.buttons !== 0) return;
       const hit = this.hitLink(e.target, view, overlay);
       if (!hit) return;
       this.machine.enterLink(hit.key, hit.payload);
@@ -162,6 +163,13 @@ export class LinkPreviewer {
         view.el.removeEventListener("click", onClick, true);
       },
     });
+  }
+
+  /** setActive enables or disables hover previews (disabled while this tab is hidden). */
+  setActive(on: boolean) {
+    if (this.active === on) return;
+    this.active = on;
+    if (!on) this.dismiss();
   }
 
   /** dismiss immediately hides any visible preview and cancels pending timers or renders. */
@@ -204,7 +212,7 @@ export class LinkPreviewer {
     }
 
     // Original PDF annotation link (.annotationLayer .linkAnnotation[data-internal-link])
-    if (anchor.classList.contains("tr-covered") && !document.body.classList.contains("peek-original")) return null;
+    if (anchor.classList.contains("tr-covered") && !anchor.closest(".peek-original") && !document.body.classList.contains("peek-original")) return null;
     const pageEl = anchor.closest<HTMLElement>(".page[data-page-number]");
     const page = Number(pageEl?.dataset.pageNumber);
     if (!pageEl || !(page >= 1)) return null;

@@ -69,6 +69,9 @@ const OVERSCAN = 10;
 
 export interface LibraryPageHost {
   openPaper: (id: string) => void;
+  openPaperInBackground?: (id: string) => void;
+  openManyInBackground?: (ids: string[]) => void;
+  isPaperInTab?: (id: string) => boolean;
   searchAuthor: (author: string) => void;
   searchCategory: (cat: string) => void;
   translateMany: (ps: readonly LibraryPaper[]) => void;
@@ -276,12 +279,15 @@ export class LibraryPage {
     }
   }
 
-  /** attach mounts the library page into parent and renders its current state. */
+  /** attach mounts the library page into parent (without removing sibling readers)
+   * and renders its current state. */
   attach(parent: Element) {
-    this.hide();
-    clear(parent, this.el);
-    this.attached = true;
-    this.ro?.observe(this.tableScroll);
+    if (this.el.parentNode !== parent) parent.appendChild(this.el);
+    this.el.hidden = false;
+    if (!this.attached) {
+      this.attached = true;
+      this.ro?.observe(this.tableScroll);
+    }
     this.rebuild();
     if (this.tableScroll.scrollTop !== this.scrollTop) {
       this.tableScroll.scrollTop = this.scrollTop;
@@ -289,9 +295,11 @@ export class LibraryPage {
     }
   }
 
-  /** hide saves scroll position and disconnects observers when leaving the view. */
+  /** hide saves scroll position, hides the view without detaching sibling
+   * readers, and disconnects observers when leaving the view. */
   hide() {
-    if (this.el.isConnected) this.scrollTop = this.tableScroll.scrollTop;
+    if (this.el.isConnected && !this.el.hidden) this.scrollTop = this.tableScroll.scrollTop;
+    this.el.hidden = true;
     if (this.attached) {
       this.attached = false;
       this.ro?.disconnect();
@@ -589,6 +597,14 @@ export class LibraryPage {
           const ids = this.filtered.map((x) => x.id);
           dragPapers(e, dragTargets(this.selection, ids, p.id));
         },
+        onmousedown: (e: MouseEvent) => {
+          if (e.button === 1) e.preventDefault();
+        },
+        onauxclick: (e: MouseEvent) => {
+          if (e.button !== 1) return;
+          e.preventDefault();
+          this.host.openPaperInBackground?.(p.id);
+        },
         onclick: (e: MouseEvent) => {
           if (e.button !== 0) return;
           const mod = e.metaKey || e.ctrlKey;
@@ -800,6 +816,14 @@ export class LibraryPage {
     const targetName = languageNames[settings.value?.translation.targetLanguage ?? ""] ?? "译文";
     const items: MenuItem[] = [
       ["book", "打开", () => this.host.openPaper(p.id)],
+      this.host.openPaperInBackground
+        ? [
+            "plus",
+            "在新标签页中打开",
+            () => this.host.openPaperInBackground?.(p.id),
+            this.host.isPaperInTab?.(p.id) ? "已在标签页中打开" : undefined,
+          ]
+        : null,
       ["languages", `翻译为${targetName}`, () => this.host.translateMany([p])],
       null,
       ["edit", "重命名…", () => void renamePaper(p)],
@@ -817,8 +841,20 @@ export class LibraryPage {
 
   private openBatchMenu(at: HTMLElement | { x: number; y: number }, ps: LibraryPaper[]) {
     const allStarred = ps.every((p) => p.starred);
+    const unopened = this.host.isPaperInTab ? ps.filter((p) => !this.host.isPaperInTab!(p.id)) : ps;
     const targetName = languageNames[settings.value?.translation.targetLanguage ?? ""] ?? "译文";
     const items: MenuItem[] = [
+      ...(this.host.openManyInBackground
+        ? ([
+            [
+              "plus",
+              `在新标签页中打开所选（${ps.length} 篇）`,
+              () => this.host.openManyInBackground?.(ps.map((p) => p.id)),
+              unopened.length === 0 ? "均已在标签页中打开" : undefined,
+            ],
+            null,
+          ] as MenuItem[])
+        : []),
       ["star", allStarred ? `取消星标（${ps.length} 篇）` : `加星标（${ps.length} 篇）`, () => void starMany(ps, !allStarred)],
       ...batchCategoryMenuItems(ps),
       ["languages", `翻译为${targetName}（${ps.length} 篇）`, () => this.host.translateMany(ps)],

@@ -210,6 +210,9 @@ export class PdfView {
   private readonly wakeStaggered = () => {
     if (this.doc) this.viewer.update?.();
   };
+  private resizeObs: ResizeObserver;
+  private bodyObs: MutationObserver;
+  private resizeFrame = 0;
 
   constructor() {
     // pdf.js sizes its invisible text layer by measuring text on a canvas,
@@ -342,24 +345,25 @@ export class PdfView {
       pinch.gestureEnd();
     });
     // Keep "fit width" fitting when the panels around the view change size.
-    let frame = 0;
-    new ResizeObserver(() => {
+    this.resizeObs = new ResizeObserver(() => {
       this.invalidateLayout();
       // Refit in the next frame, not inside the observer's own callback.
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
+      if (this.resizeFrame) return;
+      this.resizeFrame = requestAnimationFrame(() => {
+        this.resizeFrame = 0;
         this.resized();
       });
-    }).observe(this.el);
+    });
+    this.resizeObs.observe(this.el);
     // Dragging a panel's edge resizes the view every frame: it fits once,
     // as the drag ends (main.ts marks the drag on the body).
-    new MutationObserver(() => {
+    this.bodyObs = new MutationObserver(() => {
       if (this.resizeDeferred && !dragging()) {
         this.resizeDeferred = false;
         this.resized();
       }
-    }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+    });
+    this.bodyObs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
     // External links open in the browser, not in the app's window.
     this.el.addEventListener("click", (e) => {
       const a = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
@@ -531,7 +535,24 @@ export class PdfView {
   /** close lets go of the open document, and of one still loading. */
   async close() {
     ++this.loadSeq;
+    staggeredViews.delete(this.wakeStaggered);
     await this.teardown();
+  }
+
+  /** dispose permanently tears down the view, releasing its document, timers,
+   * and DOM observers so closed or evicted tabs can be garbage-collected. */
+  async dispose() {
+    this.resizeObs.disconnect();
+    this.bodyObs.disconnect();
+    cancelAnimationFrame(this.resizeFrame);
+    this.resizeFrame = 0;
+    if (this.scrollTimer !== undefined) {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = undefined;
+    }
+    this.scrollActive = false;
+    this.endFit();
+    await this.close();
   }
 
   /** teardown takes the document out of the viewer at once, then destroys

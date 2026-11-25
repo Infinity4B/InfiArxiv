@@ -81,6 +81,7 @@ export class SplitPairing {
   private shown: { side: number; head: number } | null = null;
   private marked: HTMLElement[] = [];
   private frames: HTMLElement[] = [];
+  private offBlur: () => void;
 
   constructor(private sides: [PairSide, PairSide]) {
     sides.forEach((s, i) => {
@@ -96,10 +97,12 @@ export class SplitPairing {
       // Scrolling moves the pages under a pointer that stays.
       s.el.addEventListener("scroll", () => this.point?.side === i && this.schedule(), { passive: true });
     });
-    window.addEventListener("blur", () => {
+    const onBlur = () => {
       this.point = null;
       this.clear();
-    });
+    };
+    window.addEventListener("blur", onBlur);
+    this.offBlur = () => window.removeEventListener("blur", onBlur);
   }
 
   /** setDoc takes the paragraphs of the paper shown, or none. */
@@ -199,6 +202,7 @@ export class SplitPairing {
 
   dispose() {
     cancelAnimationFrame(this.frame);
+    this.offBlur();
     this.clear();
   }
 }

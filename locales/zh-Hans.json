@@ -41,5 +41,13 @@
   "menuTranslate": "翻译当前论文",
   "@menuTranslate": { "description": "The Reading menu's item that translates the open paper." },
   "menuNewChat": "新对话",
-  "@menuNewChat": { "description": "The Reading menu's item that starts a new conversation with the paper assistant." }
+  "@menuNewChat": { "description": "The Reading menu's item that starts a new conversation with the paper assistant." },
+  "menuCloseTab": "关闭标签页",
+  "@menuCloseTab": { "description": "The File menu's item that closes the active paper tab." },
+  "menuReopenTab": "重新打开关闭的标签页",
+  "@menuReopenTab": { "description": "The File menu's item that reopens the most recently closed paper tab." },
+  "menuPrevTab": "显示上一个标签页",
+  "@menuPrevTab": { "description": "The Window menu's item that switches to the previous tab." },
+  "menuNextTab": "显示下一个标签页",
+  "@menuNextTab": { "description": "The Window menu's item that switches to the next tab." }
 }

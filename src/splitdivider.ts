@@ -42,6 +42,13 @@ export class SplitDivider {
     return this.value;
   }
 
+  /** setRatio restores a per-tab ratio without overwriting the global default unless persist is true. */
+  setRatio(r: number, persist = false) {
+    r = clampRatio(r);
+    this.apply(r);
+    if (persist) splitMemory.ratio = r;
+  }
+
   /** set moves the divider, remembers where, and tells. */
   private set(r: number) {
     r = clampRatio(r);

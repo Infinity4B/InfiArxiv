@@ -12,6 +12,10 @@ import { isEditable } from "./keys";
 import { isIME } from "./ui";
 
 export type Command =
+  | "closeTab"
+  | "reopenTab"
+  | "prevTab"
+  | "nextTab"
   | "sidebar"
   | "assistant"
   | "search"
@@ -33,6 +37,10 @@ export type Command =
   | "newChat";
 
 export const COMMANDS: readonly Command[] = [
+  "closeTab",
+  "reopenTab",
+  "prevTab",
+  "nextTab",
   "sidebar",
   "assistant",
   "search",
@@ -69,13 +77,17 @@ interface Shortcut {
 
 /** SHORTCUTS are the commands' keys, those of their menu items. */
 export const SHORTCUTS: Partial<Record<Command, Shortcut>> = {
+  closeTab: { key: "w", mod: true, label: "⌘W", aria: "Meta+W" },
+  reopenTab: { key: "t", mod: true, shift: true, label: "⇧⌘T", aria: "Shift+Meta+T" },
+  prevTab: { key: "[", mod: true, shift: true, label: "⇧⌘[", aria: "Shift+Meta+[" },
+  nextTab: { key: "]", mod: true, shift: true, label: "⇧⌘]", aria: "Shift+Meta+]" },
   sidebar: { key: "s", mod: true, alt: true, label: "⌥⌘S", aria: "Alt+Meta+S" },
   assistant: { key: "a", mod: true, alt: true, label: "⌥⌘A", aria: "Alt+Meta+A" },
   search: { key: "k", mod: true, label: "⌘K", aria: "Meta+K" },
-  viewOriginal: { key: "1", mod: true, label: "⌘1", aria: "Meta+1" },
-  viewTranslated: { key: "2", mod: true, label: "⌘2", aria: "Meta+2" },
-  viewSplit: { key: "3", mod: true, label: "⌘3", aria: "Meta+3" },
-  viewHover: { key: "4", mod: true, label: "⌘4", aria: "Meta+4" },
+  viewOriginal: { key: "1", mod: true, alt: true, label: "⌥⌘1", aria: "Alt+Meta+1" },
+  viewTranslated: { key: "2", mod: true, alt: true, label: "⌥⌘2", aria: "Alt+Meta+2" },
+  viewSplit: { key: "3", mod: true, alt: true, label: "⌥⌘3", aria: "Alt+Meta+3" },
+  viewHover: { key: "4", mod: true, alt: true, label: "⌥⌘4", aria: "Alt+Meta+4" },
   find: { key: "f", mod: true, label: "⌘F", aria: "Meta+F" },
   findNext: { key: "g", mod: true, label: "⌘G", aria: "Meta+G" },
   findPrevious: { key: "g", mod: true, shift: true, label: "⇧⌘G", aria: "Shift+Meta+G" },
@@ -112,6 +124,8 @@ export function keyName(e: Pick<KeyboardEvent, "key" | "code">): string {
   const letter = /^Key([A-Z])$/.exec(e.code)?.[1];
   const digit = /^Digit([0-9])$/.exec(e.code)?.[1];
   if (digit !== undefined && !/^[0-9]$/.test(e.key)) return digit;
+  if (e.code === "BracketLeft" && (e.key === "[" || e.key === "{")) return "[";
+  if (e.code === "BracketRight" && (e.key === "]" || e.key === "}")) return "]";
   if (/^[\x21-\x7e]$/.test(e.key)) return e.key.toLowerCase();
   if (letter) return letter.toLowerCase();
   const byPlace = e.key === "Process" || e.key === "Unidentified" || (e.key.length === 1 && !/\p{L}/u.test(e.key));
@@ -149,6 +163,11 @@ interface KeyAction {
  * them, and the field's own left to it.
  */
 export function shortcutKey(e: ShortcutEvent): KeyAction | undefined {
+  // ⌃Tab / ⌃⇧Tab switch tabs everywhere (including inside text inputs).
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
+    const command: Command = e.shiftKey ? "prevTab" : "nextTab";
+    return { command, run: !isIME(e), keep: true };
+  }
   const editable = isEditable(e.target);
   const mod = e.metaKey || (e.ctrlKey && !editable);
   if (e.metaKey && e.ctrlKey) return undefined;
@@ -168,6 +187,16 @@ export function shortcutKey(e: ShortcutEvent): KeyAction | undefined {
   if (isIME(e) || (editable && TYPING[command] === "field")) return { command, run: false, keep: !plain };
   if (editable && TYPING[command] === "none") return { command, run: false, keep: true };
   return { command, run: true, keep: !plain };
+}
+
+/** tabNumberKey recognizes ⌘1…⌘9 for jumping to the N-th tab (⌘9 = last). */
+export function tabNumberKey(e: ShortcutEvent): { index: number; run: boolean; keep: boolean } | undefined {
+  const editable = isEditable(e.target);
+  const mod = e.metaKey || (e.ctrlKey && !editable);
+  if (!mod || (e.metaKey && e.ctrlKey) || e.altKey || e.shiftKey) return undefined;
+  const key = keyName(e);
+  if (!/^[1-9]$/.test(key)) return undefined;
+  return { index: Number(key), run: !isIME(e), keep: true };
 }
 
 /**

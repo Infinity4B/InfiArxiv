@@ -915,6 +915,10 @@ export const SyncService = {
 
 /** MenuService lets the page keep the menu bar in step with what it shows. */
 export const MenuService = {
+  /** CloseWindow closes the main window, used when ⌘W is pressed with no paper tabs open. */
+  closeWindow(): Promise<void> {
+    return call("MenuService.CloseWindow");
+  },
   /**
    * SetState turns the menu bar's commands on and off, and checks those that
    * are on, as the page shows now. Names it does not know are ignored.
