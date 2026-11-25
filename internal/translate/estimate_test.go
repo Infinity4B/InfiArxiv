@@ -143,3 +143,74 @@ func TestEstimateAppendixDiffAndInheritance(t *testing.T) {
 		t.Fatalf("inherited full (retranslate) estimate = %+v, want 4 blocks", inheritedFull)
 	}
 }
+
+// TestEstimateResumeAfterModelSwitch: switching provider/model keeps resume
+// estimates scoped to only the missing paragraphs (both failed blocks and
+// appendix blocks), priced with the new model's price; an incompatible
+// non-empty old translation yields a zero resume estimate.
+func TestEstimateResumeAfterModelSwitch(t *testing.T) {
+	f := newResumeFixture(t)
+	f.translated(t) // Model "Mock · m", items 0 & 2 done, item 1 failed
+
+	// Switch to a different provider and model with a price configured.
+	f.switchModel(t, "ProviderB", "model-b")
+	s := f.q.settings.Get().Translation
+	if err := f.q.settings.SavePrice(s.ProviderID, s.Model, llm.Price{Input: 2, Output: 4, Currency: "USD"}); err != nil {
+		t.Fatal(err)
+	}
+	full, err := f.q.Estimate(f.paperID, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, err := f.q.Estimate(f.paperID, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rest.Blocks != 1 || rest.Currency != "USD" || rest.Cost <= 0 || rest.Cost >= full.Cost {
+		t.Fatalf("resume estimate after model switch = %+v (full %+v), want 1 block priced in USD", rest, full)
+	}
+
+	// Appendix estimate after model switch: body translated by model A, estimate
+	// for TranslateAppendix (resume=true, appendix=true) only counts the 2 appendix blocks.
+	layout := appendixTestLayout()
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), layout); err != nil {
+		t.Fatal(err)
+	}
+	bodyRes := &engine.Result{
+		Language:   "zh-Hans",
+		Model:      "Mock · model-a",
+		LayoutHash: layout.Hash(),
+		Items:      map[int]string{0: "译0", 1: "译1"},
+		Complete:   true,
+	}
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), bodyRes); err != nil {
+		t.Fatal(err)
+	}
+	appEst, err := f.q.Estimate(f.paperID, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if appEst.Blocks != 2 || appEst.Currency != "USD" || appEst.Cost <= 0 {
+		t.Fatalf("appendix resume estimate after model switch = %+v, want 2 appendix blocks", appEst)
+	}
+
+	// Incompatible non-empty old result: resume estimate is zero, full estimate still counts all.
+	bodyRes.LayoutHash = "older-layout-hash"
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), bodyRes); err != nil {
+		t.Fatal(err)
+	}
+	incompat, err := f.q.Estimate(f.paperID, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if incompat != (engine.Estimate{}) {
+		t.Fatalf("resume estimate for incompatible layout = %+v, want zero", incompat)
+	}
+	retrans, err := f.q.Estimate(f.paperID, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retrans.Blocks != 2 {
+		t.Fatalf("full estimate for incompatible layout = %+v, want 2 body blocks", retrans)
+	}
+}
