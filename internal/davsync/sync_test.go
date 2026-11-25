@@ -631,3 +631,50 @@ func TestTagsAndCategoriesSync(t *testing.T) {
 		t.Errorf("B kept the deleted category: %q", b.lib.Categories())
 	}
 }
+
+func TestTagColorsSync(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	if _, err := a.lib.SetTagColor("KV Cache", "blue"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	b.sync(t)
+	if got := b.lib.TagColors()["KV Cache"]; got != "blue" {
+		t.Fatalf("B tag color = %q, want blue", got)
+	}
+
+	// Concurrent edits to different keys merge; clearing one side's key removes it.
+	if _, err := a.lib.SetTagColor("对齐", "green"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.lib.SetTagColor("KV Cache", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.lib.SetTagColor("推理", "purple"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	b.sync(t)
+	a.sync(t)
+	for _, d := range []*device{a, b} {
+		got := d.lib.TagColors()
+		if got["对齐"] != "green" || got["推理"] != "purple" || got["KV Cache"] != "" {
+			t.Errorf("%s tag colors = %v", d.name, got)
+		}
+	}
+
+	// Conflicting edits on the same key converge identically across devices.
+	if _, err := a.lib.SetTagColor("对齐", "red"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.lib.SetTagColor("对齐", "orange"); err != nil {
+		t.Fatal(err)
+	}
+	a.sync(t)
+	b.sync(t)
+	a.sync(t)
+	if a.lib.TagColors()["对齐"] != b.lib.TagColors()["对齐"] || a.lib.TagColors()["对齐"] == "" {
+		t.Errorf("conflict did not converge: A=%v B=%v", a.lib.TagColors(), b.lib.TagColors())
+	}
+}

@@ -45,6 +45,8 @@ type State struct {
 	Papers []string `json:"papers"`
 	// Categories is the category list after the last sync.
 	Categories []string `json:"categories,omitempty"`
+	// TagColors is the tag color map after the last sync.
+	TagColors map[string]string `json:"tagColors,omitempty"`
 	// Deleted are papers deleted here, with when, still to be recorded on
 	// the server.
 	Deleted map[string]time.Time `json:"deleted,omitempty"`
@@ -130,6 +132,12 @@ func (f *stateFile) get() State {
 	}
 	s.Papers = append([]string(nil), f.s.Papers...)
 	s.Categories = append([]string(nil), f.s.Categories...)
+	if f.s.TagColors != nil {
+		s.TagColors = make(map[string]string, len(f.s.TagColors))
+		for k, v := range f.s.TagColors {
+			s.TagColors[k] = v
+		}
+	}
 	return s
 }
 

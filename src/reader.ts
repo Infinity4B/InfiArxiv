@@ -1888,19 +1888,24 @@ function selectionContext(info: SelectionInfo) {
 
 /** A menu item: icon, label, action, and, if it is disabled, why, and
  * whether it destroys something, as deleting, drawn in the danger colour;
- * null separates groups. */
-export type MenuItem = [icon: string, label: string, action: () => void, disabled?: string, danger?: boolean] | null;
+ * { custom } embeds an interactive control; null separates groups. */
+export type MenuItem =
+  | [icon: string, label: string, action: () => void, disabled?: string, danger?: boolean]
+  | { custom: (close: () => void) => HTMLElement }
+  | null;
 
 /** popupMenu opens a menu under an element, or at a point in the window. */
 export function popupMenu(at: HTMLElement | { x: number; y: number }, items: MenuItem[]) {
   // Esc closes the menu and gives focus back to what opened it.
   const opener = at instanceof HTMLElement ? at : (document.activeElement as HTMLElement | null);
   const buttons: HTMLButtonElement[] = [];
+  let close = () => {};
   const menu = h(
     "div.menu",
     { role: "menu" },
     items.map((item) => {
       if (!item) return h("div.menu-sep", { role: "separator" });
+      if (!Array.isArray(item)) return item.custom(() => close());
       const [ic, label, fn, disabled, danger] = item;
       // Disabled items stay in the menu, their reason in the tooltip, but
       // the arrow keys pass over them.
@@ -1923,7 +1928,7 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
       return b;
     }),
   );
-  const close = () => {
+  close = () => {
     menu.remove();
     document.removeEventListener("mousedown", onDown, true);
     document.removeEventListener("keydown", onKey);
@@ -1932,8 +1937,10 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
   const onDown = (e: MouseEvent) => {
     if (!menu.contains(e.target as Node)) close();
   };
-  // The arrow keys work wherever focus is while the menu is open.
+  // The arrow keys work wherever focus is while the menu is open, except
+  // while typing in an embedded input (such as the quick-tag box).
   const onKey = (e: KeyboardEvent) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     if (menuKey(e, buttons)) e.preventDefault();
   };
   const offLayer = openLayer(menu, close, opener);

@@ -173,6 +173,16 @@ export class Discover {
     void this.search(q);
   }
 
+  /** searchAuthor searches arXiv for an author's papers. */
+  searchAuthor(name: string) {
+    this.searchFor(authorQuery(name));
+  }
+
+  /** searchCategory browses the latest papers in an arXiv subject category. */
+  searchCategory(id: string) {
+    this.searchFor(categoryQuery(id), latestSort);
+  }
+
   private renderChips(cats: Category[]) {
     clear(
       this.chips,

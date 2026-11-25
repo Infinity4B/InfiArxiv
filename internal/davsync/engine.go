@@ -255,6 +255,9 @@ func (r *run) sync() error {
 	if err := r.syncCategories(); err != nil {
 		return err
 	}
+	if err := r.syncTagColors(); err != nil {
+		return err
+	}
 	// Folders of deleted papers go once the index no longer names them.
 	var dead []string
 	for id := range tombs {
@@ -371,7 +374,7 @@ func buildTree(entries []Entry) *remoteTree {
 		switch {
 		case !nested && e.Dir:
 			t.dirs[dir] = true
-		case !nested && (dir == library.IndexFile || dir == library.CategoriesFile):
+		case !nested && (dir == library.IndexFile || dir == library.CategoriesFile || dir == library.TagColorsFile):
 			t.files[dir] = e
 		case e.Dir:
 			if dir == metaDir {
@@ -1388,6 +1391,103 @@ func MergeList(base, local, remote []string, trust bool) []string {
 	for _, n := range remote {
 		if !removed(n, local) && !slices.Contains(out, n) {
 			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// syncTagColors merges the tag color map here with the server's, key by key:
+// a color set or cleared on one side is kept, and conflicts resolve to the
+// server's value so every device converges identically.
+func (r *run) syncTagColors() error {
+	remoteData, err := r.rootFile(library.TagColorsFile)
+	if err != nil {
+		return err
+	}
+	var remote map[string]string
+	if remoteData != nil && json.Unmarshal(remoteData, &remote) != nil {
+		remote = nil
+	}
+	var merged map[string]string
+	var exists bool
+	err = r.lib.UpdateRootFile(library.TagColorsFile, func(data []byte) ([]byte, error) {
+		if r.lib.Root() != r.root {
+			return nil, errMoved
+		}
+		exists = data != nil
+		if !exists && remoteData == nil {
+			return nil, nil
+		}
+		var local map[string]string
+		if data != nil && json.Unmarshal(data, &local) != nil {
+			local = nil
+		}
+		merged = MergeMap(r.base.TagColors, local, remote, r.trust)
+		if data != nil && maps.Equal(merged, local) {
+			return nil, nil
+		}
+		exists = true
+		return json.MarshalIndent(merged, "", "  ")
+	})
+	if err != nil || !exists {
+		return err
+	}
+	if merged == nil {
+		merged = map[string]string{}
+	}
+	if err := r.st.update(func(s *State) { s.TagColors = merged }); err != nil {
+		return err
+	}
+	if remoteData != nil && maps.Equal(merged, remote) {
+		return nil
+	}
+	data, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return err
+	}
+	return r.putRootFile(library.TagColorsFile, data)
+}
+
+// MergeMap merges two versions of a string map that were base at the last
+// sync: a key changed or removed on one side only takes that side's change;
+// when both sides changed the same key differently, remote wins so every
+// device merges alike. Without trust in base, nothing counts as removed.
+func MergeMap(base, local, remote map[string]string, trust bool) map[string]string {
+	keys := map[string]bool{}
+	for k := range local {
+		keys[k] = true
+	}
+	for k := range remote {
+		keys[k] = true
+	}
+	out := map[string]string{}
+	for k := range keys {
+		lv, lok := local[k]
+		rv, rok := remote[k]
+		bv, bok := base[k]
+		if !trust {
+			if rok && rv != "" {
+				out[k] = rv
+			} else if lok && lv != "" {
+				out[k] = lv
+			}
+			continue
+		}
+		lSame := lok == bok && lv == bv
+		rSame := rok == bok && rv == bv
+		switch {
+		case lSame && !rSame:
+			if rok && rv != "" {
+				out[k] = rv
+			}
+		case !lSame && rSame:
+			if lok && lv != "" {
+				out[k] = lv
+			}
+		case rok && rv != "":
+			out[k] = rv
+		case lok && lv != "":
+			out[k] = lv
 		}
 	}
 	return out
