@@ -8,6 +8,8 @@
   "@menuSidebar": { "description": "The View menu's item that shows or hides the sidebar." },
   "menuAssistant": "论文助手",
   "@menuAssistant": { "description": "The View menu's item that shows or hides the paper assistant." },
+  "menuNotes": "笔记",
+  "@menuNotes": { "description": "The View menu's item that shows or hides the paper notes panel." },
   "menuSearch": "搜索论文",
   "@menuSearch": { "description": "The View menu's item that goes to the discover page's search box." },
   "menuViewOriginal": "原文",

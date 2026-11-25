@@ -163,11 +163,14 @@ func main() {
 	// imported, and the first opens; those the app is launched with wait
 	// until the page has read the library.
 	mygo.App.OnOpenFile(openFile)
+	// Custom URL scheme infiarxiv://paper/<id>?page=<N> jumps to the paper.
+	mygo.App.OnOpenURL(openURL)
 	mygo.Bind(&SettingsService{})
 	mygo.Bind(libraryService)
 	mygo.Bind(&ArxivService{})
 	mygo.Bind(&TranslatorService{})
 	mygo.Bind(&AssistantService{})
+	mygo.Bind(&NotesService{})
 	mygo.Bind(&SyncService{})
 	mygo.Bind(&MenuService{})
 

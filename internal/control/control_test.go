@@ -245,6 +245,7 @@ func TestSocketPermissionsAndRoundTrip(t *testing.T) {
 	var openedID string
 	var openedPage int
 	var translatedAppendix bool
+	var noteChangedID string
 
 	h := &LocalHandler{
 		DataDir: dir,
@@ -257,6 +258,9 @@ func TestSocketPermissionsAndRoundTrip(t *testing.T) {
 		OnTranslate: func(id string, appendix bool) (TranslateResponse, error) {
 			translatedAppendix = appendix
 			return TranslateResponse{Task: translate.Task{ID: "t1", PaperID: id, Status: translate.StatusQueued, Appendix: appendix}}, nil
+		},
+		OnNoteChanged: func(id, _ string) {
+			noteChangedID = id
 		},
 	}
 
@@ -302,6 +306,28 @@ func TestSocketPermissionsAndRoundTrip(t *testing.T) {
 	tr, err := client.Translate(ctx, TranslateRequest{Ref: id, Appendix: true})
 	if err != nil || tr.Task.ID != "t1" || !translatedAppendix {
 		t.Fatalf("Translate = %+v, %v", tr, err)
+	}
+
+	// Notes round-trip over control socket.
+	ns, err := client.NoteShow(ctx, NoteShowRequest{Ref: id})
+	if err != nil || ns.Exists || ns.ID != id {
+		t.Fatalf("NoteShow initial = %+v, %v", ns, err)
+	}
+	na, err := client.NoteAppend(ctx, NoteAppendRequest{Ref: id, Text: "# 笔记\n\n第一行"})
+	if err != nil || na.Hash == "" || noteChangedID != id {
+		t.Fatalf("NoteAppend = %+v, err=%v, noteChangedID=%q", na, err, noteChangedID)
+	}
+	ns2, err := client.NoteShow(ctx, NoteShowRequest{Ref: id})
+	if err != nil || !ns2.Exists || !strings.Contains(ns2.Text, "第一行") {
+		t.Fatalf("NoteShow after append = %+v, %v", ns2, err)
+	}
+	outDir := filepath.Join(dir, "exported-notes")
+	ne, err := client.NoteExport(ctx, NoteExportRequest{Ref: id, OutDir: outDir})
+	if err != nil || ne.MarkdownPath == "" {
+		t.Fatalf("NoteExport = %+v, %v", ne, err)
+	}
+	if _, err := os.Stat(ne.MarkdownPath); err != nil {
+		t.Fatalf("exported markdown missing: %v", err)
 	}
 
 	if err := srv.Close(); err != nil {

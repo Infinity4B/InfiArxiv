@@ -7,6 +7,7 @@ import { wait } from "./mdblocks";
 import { StreamingMarkdown } from "./mdstream";
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import { AssistantService, SettingsService, type Conversation, type Request, type Selection, type Thread, type Turn } from "./mygo";
+import { formatAssistantNote } from "./noteslogic";
 import { withShortcut } from "./shortcuts";
 import { settings } from "./state";
 import { texNode } from "./texmeta";
@@ -82,6 +83,8 @@ export class AssistantPanel {
   /** Called with how many deleted papers have conversations, as that
    * becomes known. */
   onOrphans: ((count: number) => void) | null = null;
+  /** Called when the user saves an assistant answer to the paper's notes. */
+  onSaveToNote: ((paperId: string, markdown: string) => void) | null = null;
 
   constructor() {
     this.body = h("div.ask-body", { onscroll: () => this.scrolled() });
@@ -713,17 +716,28 @@ export class AssistantPanel {
           canRetry ? h("button.link.retry", { title: "重新发送这个问题", onclick: () => this.retry() }, icon("refresh", 13), "重试") : null,
         )
       : null;
-    return [error, this.answerFoot(turn)].filter((e): e is HTMLDivElement => e !== null);
+    return [error, this.answerFoot(t, turn, i)].filter((e): e is HTMLDivElement => e !== null);
   }
 
   /** answerFoot is the line under an answer: its model and usage, with
-   * its copy button at the end of the same line. */
-  private answerFoot(turn: Turn) {
+   * save-to-notes and copy buttons at the end of the same line. */
+  private answerFoot(t: Thread, turn: Turn, i: number) {
     const usage = [turn.model, usageText(turn.usage)].filter(Boolean).join(" · ");
     if (!usage && !turn.content) return null;
+    const canSave = !!turn.content && !!this.paperId && !this.orphan && !!this.onSaveToNote;
     return h(
       "div.msg-foot",
       h("span.msg-usage", usage),
+      canSave
+        ? iconButton("note", "保存到笔记", () => {
+            const paperId = this.paperId;
+            if (!paperId) return;
+            const prev = i > 0 ? t.turns[i - 1] : undefined;
+            const q = prev?.role === "user" ? shownText(prev) : "";
+            const md = formatAssistantNote(q, turn.content, paperId, t.selection.page);
+            this.onSaveToNote?.(paperId, md);
+          })
+        : null,
       turn.content
         ? iconButton("copy", "复制", () => {
             void navigator.clipboard.writeText(turn.content);

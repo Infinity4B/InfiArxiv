@@ -18,6 +18,7 @@ export type Command =
   | "nextTab"
   | "sidebar"
   | "assistant"
+  | "notes"
   | "search"
   | "viewOriginal"
   | "viewTranslated"
@@ -43,6 +44,7 @@ export const COMMANDS: readonly Command[] = [
   "nextTab",
   "sidebar",
   "assistant",
+  "notes",
   "search",
   "viewOriginal",
   "viewTranslated",
@@ -83,6 +85,7 @@ export const SHORTCUTS: Partial<Record<Command, Shortcut>> = {
   nextTab: { key: "]", mod: true, shift: true, label: "⇧⌘]", aria: "Shift+Meta+]" },
   sidebar: { key: "s", mod: true, alt: true, label: "⌥⌘S", aria: "Alt+Meta+S" },
   assistant: { key: "a", mod: true, alt: true, label: "⌥⌘A", aria: "Alt+Meta+A" },
+  notes: { key: "n", mod: true, alt: true, label: "⌥⌘N", aria: "Alt+Meta+N" },
   search: { key: "k", mod: true, label: "⌘K", aria: "Meta+K" },
   viewOriginal: { key: "1", mod: true, alt: true, label: "⌥⌘1", aria: "Alt+Meta+1" },
   viewTranslated: { key: "2", mod: true, alt: true, label: "⌥⌘2", aria: "Alt+Meta+2" },

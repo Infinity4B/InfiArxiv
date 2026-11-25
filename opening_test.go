@@ -89,3 +89,40 @@ func TestInboxOpenPaperAtPage(t *testing.T) {
 		t.Fatalf("second take = %+v, want empty", got)
 	}
 }
+
+func TestParseDeepLink(t *testing.T) {
+	cases := []struct {
+		raw  string
+		id   string
+		page int
+		ann  string
+		ok   bool
+	}{
+		{"infiarxiv://paper/2306.14048?page=3", "2306.14048", 3, "", true},
+		{"infiarxiv://paper/2306.14048?page=5&annotation=ann-42", "2306.14048", 5, "ann-42", true},
+		{"INFIARXIV://PAPER/local-abc123", "local-abc123", 0, "", true},
+		{"infiarxiv://paper/2306.14048?page=-2", "2306.14048", 0, "", true},
+		{"https://arxiv.org/abs/2306.14048", "", 0, "", false},
+		{"infiarxiv://other/2306.14048", "", 0, "", false},
+		{"infiarxiv://paper/", "", 0, "", false},
+	}
+	for _, tc := range cases {
+		id, page, ann, ok := parseDeepLink(tc.raw)
+		if ok != tc.ok || id != tc.id || page != tc.page || ann != tc.ann {
+			t.Errorf("parseDeepLink(%q) = (%q, %d, %q, %v), want (%q, %d, %q, %v)",
+				tc.raw, id, page, ann, ok, tc.id, tc.page, tc.ann, tc.ok)
+		}
+	}
+}
+
+func TestInboxOpenPaperTarget(t *testing.T) {
+	b, nudges := testInbox(time.Hour)
+	b.openPaperTarget("2306.14048", 4, "ann-1")
+	if len(nudges) != 1 {
+		t.Fatalf("nudges = %d, want 1", len(nudges))
+	}
+	want := Opened{Files: []string{}, Paper: "2306.14048", Page: 4, Annotation: "ann-1"}
+	if got := b.take(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("take = %+v, want %+v", got, want)
+	}
+}

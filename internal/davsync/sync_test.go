@@ -678,3 +678,71 @@ func TestTagColorsSync(t *testing.T) {
 		t.Errorf("conflict did not converge: A=%v B=%v", a.lib.TagColors(), b.lib.TagColors())
 	}
 }
+
+func TestNotesAndImagesSyncAndConflict(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "Paper With Notes")
+	imgData := []byte("\x89PNG\r\n\x1a\nfake-note-png-payload")
+	imgName, err := a.lib.AddNoteImage("2401.00001", imgData, "image/png")
+	if err != nil {
+		t.Fatalf("AddNoteImage: %v", err)
+	}
+	noteText := "# 笔记\n\n![](" + imgName + ")\n"
+	if _, err := a.lib.SaveNote("2401.00001", noteText, ""); err != nil {
+		t.Fatalf("SaveNote: %v", err)
+	}
+
+	// Device A uploads notes.md and note-*.png; device B downloads both.
+	a.sync(t)
+	b.sync(t)
+
+	bNote, err := b.lib.Note("2401.00001")
+	if err != nil {
+		t.Fatalf("B.Note: %v", err)
+	}
+	if !bNote.Exists || bNote.Text != noteText {
+		t.Fatalf("B.Note = %+v, want text %q", bNote, noteText)
+	}
+	if !b.lib.HasNotes("2401.00001") {
+		t.Fatal("B.HasNotes = false, want true")
+	}
+	gotImg, err := os.ReadFile(filepath.Join(b.lib.Dir("2401.00001"), imgName))
+	if err != nil || string(gotImg) != string(imgData) {
+		t.Fatalf("B image = %q, err=%v", gotImg, err)
+	}
+
+	// Concurrent edit on both devices produces a conflict copy recognized by Note().
+	aSaved, err := a.lib.SaveNote("2401.00001", noteText+"\nA 的修改\n", bNote.Hash)
+	if err != nil {
+		t.Fatalf("A SaveNote: %v", err)
+	}
+	bSaved, err := b.lib.SaveNote("2401.00001", noteText+"\nB 的修改\n", bNote.Hash)
+	if err != nil {
+		t.Fatalf("B SaveNote: %v", err)
+	}
+	_ = aSaved
+	_ = bSaved
+	// Ensure distinct timestamps so winner is deterministic.
+	tOld := time.Now().Add(-5 * time.Second)
+	tNew := time.Now().Add(5 * time.Second)
+	_ = os.Chtimes(a.lib.NotePath("2401.00001"), tOld, tOld)
+	_ = os.Chtimes(b.lib.NotePath("2401.00001"), tNew, tNew)
+
+	a.sync(t)
+	resB := b.sync(t)
+	if resB.Conflicts == 0 {
+		t.Fatalf("expected conflict on B sync, got %+v", resB)
+	}
+	a.sync(t)
+
+	for _, d := range []*device{a, b} {
+		n, err := d.lib.Note("2401.00001")
+		if err != nil {
+			t.Fatalf("%s.Note: %v", d.name, err)
+		}
+		if len(n.Conflicts) == 0 {
+			t.Errorf("%s: expected conflict copy in Note().Conflicts, files=%v", d.name, d.files(t, "2401.00001"))
+		}
+	}
+}

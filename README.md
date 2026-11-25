@@ -47,6 +47,7 @@ infiarxiv open <id> [--page N]
 infiarxiv translate <id> [--appendix]
 infiarxiv path <id> [--pdf|--dir]
 infiarxiv bib <id>...
+infiarxiv notes show|path|append|export <id> ...
 ```
 
 ### Agent Skill

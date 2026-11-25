@@ -60,7 +60,7 @@ import {
   toggleSelect,
   type SelectionState,
 } from "./selection";
-import { busyPapers, isActive, languageNames, languageTag, paperById, paperURL, papers, readingProgress, settings, tasks, upsertPaper } from "./state";
+import { busyPapers, isActive, languageNames, languageTag, noteTexts, paperById, paperURL, papers, readingProgress, settings, tasks, upsertPaper } from "./state";
 import { texNode, texPlain } from "./texmeta";
 import { clear, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, setText, shortAuthors, toast } from "./ui";
 
@@ -69,6 +69,7 @@ const OVERSCAN = 10;
 
 export interface LibraryPageHost {
   openPaper: (id: string) => void;
+  openPaperNotes?: (id: string) => void;
   openPaperInBackground?: (id: string) => void;
   openManyInBackground?: (ids: string[]) => void;
   isPaperInTab?: (id: string) => boolean;
@@ -245,6 +246,9 @@ export class LibraryPage {
     papers.on(() => {
       if (this.attached) this.rebuild();
     });
+    noteTexts.on(() => {
+      if (this.attached && this.query.trim()) this.rebuild();
+    });
     libraryView.on(() => {
       this.setSelection(clearSelection());
       if (this.attached) this.rebuild();
@@ -334,14 +338,18 @@ export class LibraryPage {
     const tagBtnLabel = this.tagFilterBtn.querySelector("span");
     if (tagBtnLabel) tagBtnLabel.textContent = v.tags.length > 0 ? `标签 (${v.tags.length})` : "标签";
 
-    const filtered = filterLibraryPapers(papers.value, {
-      query: this.query,
-      tags: v.tags,
-      tagMode: v.tagMode,
-      starred: v.starred,
-      reading: this.reading,
-      translation: this.translation,
-    });
+    const filtered = filterLibraryPapers(
+      papers.value,
+      {
+        query: this.query,
+        tags: v.tags,
+        tagMode: v.tagMode,
+        starred: v.starred,
+        reading: this.reading,
+        translation: this.translation,
+      },
+      noteTexts.value,
+    );
     this.filtered = sortLibraryPapers(filtered, this.sortCol, this.sortDir);
     const ids = this.filtered.map((p) => p.id);
     this.selection = pruneSelection(this.selection, ids);
@@ -749,6 +757,26 @@ export class LibraryPage {
           ),
         );
       }
+      case "notes": {
+        if (!p.hasNotes) return h("div", attrs, h("span.muted", "—"));
+        return h(
+          "div",
+          attrs,
+          h(
+            "button.tag.note-badge",
+            {
+              type: "button",
+              title: "有笔记（点击打开笔记）",
+              onclick: (e: MouseEvent) => {
+                e.stopPropagation();
+                if (this.host.openPaperNotes) this.host.openPaperNotes(p.id);
+                else this.host.openPaper(p.id);
+              },
+            },
+            icon("note", 11),
+          ),
+        );
+      }
     }
   }
 
@@ -1071,7 +1099,17 @@ export class LibraryPage {
       }),
     );
 
-    const metaActions: HTMLElement[] = [];
+    const metaActions: HTMLElement[] = [
+      h(
+        "button.lp-sm-btn",
+        {
+          type: "button",
+          onclick: () => (this.host.openPaperNotes ? this.host.openPaperNotes(p.id) : this.host.openPaper(p.id)),
+        },
+        icon("note", 13),
+        p.hasNotes ? "查看笔记" : "写笔记",
+      ),
+    ];
     if (local) {
       metaActions.push(
         h("button.lp-sm-btn", { type: "button", onclick: () => this.openEditMetadataModal(p) }, icon("edit", 13), "编辑元数据"),

@@ -29,6 +29,9 @@ type Handler interface {
 	Remove(ctx context.Context, req RemoveRequest) (RemoveResponse, error)
 	Open(ctx context.Context, req OpenRequest) (OpenResponse, error)
 	Translate(ctx context.Context, req TranslateRequest) (TranslateResponse, error)
+	NoteShow(ctx context.Context, req NoteShowRequest) (NoteShowResponse, error)
+	NoteAppend(ctx context.Context, req NoteAppendRequest) (NoteAppendResponse, error)
+	NoteExport(ctx context.Context, req NoteExportRequest) (NoteExportResponse, error)
 }
 
 // Server serves the JSON control API strictly over a local Unix domain socket.
@@ -95,6 +98,15 @@ func StartServer(sockPath string, h Handler) (*Server, error) {
 	}))
 	mux.HandleFunc("POST /v1/translate", handleJSON(func(ctx context.Context, req TranslateRequest) (any, error) {
 		return h.Translate(ctx, req)
+	}))
+	mux.HandleFunc("POST /v1/notes/show", handleJSON(func(ctx context.Context, req NoteShowRequest) (any, error) {
+		return h.NoteShow(ctx, req)
+	}))
+	mux.HandleFunc("POST /v1/notes/append", handleJSON(func(ctx context.Context, req NoteAppendRequest) (any, error) {
+		return h.NoteAppend(ctx, req)
+	}))
+	mux.HandleFunc("POST /v1/notes/export", handleJSON(func(ctx context.Context, req NoteExportRequest) (any, error) {
+		return h.NoteExport(ctx, req)
 	}))
 
 	s := &Server{

@@ -28,6 +28,12 @@ export interface Messages {
    */
   menuAssistant(): string;
   /**
+   * The View menu's item that shows or hides the paper notes panel.
+   *
+   * `笔记`
+   */
+  menuNotes(): string;
+  /**
    * The View menu's item that goes to the discover page's search box.
    *
    * `搜索论文`
@@ -166,6 +172,7 @@ const catalog = createCatalog<Messages>({
     "readingMenu": [],
     "menuSidebar": [],
     "menuAssistant": [],
+    "menuNotes": [],
     "menuSearch": [],
     "menuViewOriginal": [],
     "menuViewTranslated": [],
@@ -194,6 +201,7 @@ const catalog = createCatalog<Messages>({
       "readingMenu": "阅读",
       "menuSidebar": "侧边栏",
       "menuAssistant": "论文助手",
+      "menuNotes": "笔记",
       "menuSearch": "搜索论文",
       "menuViewOriginal": "原文",
       "menuViewTranslated": "译文",

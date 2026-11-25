@@ -14,7 +14,9 @@ import { night, toggleNight } from "./night";
 import { withShortcut, type Command } from "./shortcuts";
 import { LAYOUT_VERSION } from "./layout";
 import { listAction, rovingRow } from "./listnav";
-import { LibraryService, MenuService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
+import { LibraryService, MenuService, NotesService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
+import { NotesPanel } from "./notes";
+import type { PaperLinkTarget, SideTab } from "./noteslogic";
 import { extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { Reader, popupMenu, type MenuItem } from "./reader";
@@ -35,7 +37,7 @@ import {
   toggleSelect,
   type SelectionState,
 } from "./selection";
-import { busyPapers, isActive, languageNames, languageTag, openPaperId, paperById, paperURL, papers, readingProgress, setPapers, setSortKey, settings, sortKey, sortKeys, taskShape, tasks, upsertPaper, upsertTask } from "./state";
+import { busyPapers, isActive, languageNames, languageTag, noteTexts, openPaperId, paperById, paperURL, papers, readingProgress, setAllNoteTexts, setNoteText, setPapers, setSortKey, settings, sortKey, sortKeys, taskShape, tasks, upsertPaper, upsertTask } from "./state";
 import { clear, confirmDialog, errorMessage, estimateText, h, icon, iconButton, isIME, relTime, run, setText, shortAuthors, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
 import { interruptedText, taskNotice, tasksBadge } from "./taskflow";
@@ -45,16 +47,22 @@ import { ASSISTANT_WIDTH, CHROME_KEY, SIDEBAR_WIDTH, clampWidth, memory, parseCh
 import "./style.css";
 
 const assistant = new AssistantPanel();
+const notes = new NotesPanel();
 const discover = new Discover();
 const tabs = new TabModel(MAX_LOADED_TABS);
 /** Live Reader instances keyed by paperId, capped at MAX_LOADED_TABS. */
 const readers = new Map<string, Reader>();
 let activeReader: Reader | null = null;
 let assistantPaperId: string | null | undefined = undefined;
+let notesPaperId: string | null | undefined = undefined;
 let syncingOpenPaper = false;
 let viewSeq = 0;
 const libraryPage = new LibraryPage({
   openPaper: (id) => openTab(id),
+  openPaperNotes: (id) => {
+    openTab(id);
+    openSidePanel("notes", { focus: true });
+  },
   openPaperInBackground: (id) => openTab(id, { background: true }),
   openManyInBackground: (ids) => openManyTabs(ids),
   isPaperInTab: (id) => tabs.has(id),
@@ -139,18 +147,44 @@ const stored = (key: string) => {
 const chrome = parseChrome(stored(CHROME_KEY), stored("askWidth"));
 document.body.classList.toggle("no-sidebar", !chrome.sidebar);
 sidebar.style.width = `${chrome.sidebarWidth}px`;
-assistant.el.style.width = `${chrome.assistantWidth}px`;
+
+// Unified right panel with two tabs ("助手" / "笔记"), following the active paper tab.
+let sideTab: SideTab = "assistant";
+let sideTabWanted: SideTab = "assistant";
+const askTabBtn = h(
+  "button.side-tab",
+  { type: "button", role: "tab", onclick: () => openSidePanel("assistant") },
+  icon("message", 14),
+  "助手",
+);
+const notesTabBtn = h(
+  "button.side-tab",
+  { type: "button", role: "tab", onclick: () => openSidePanel("notes", { focus: true }) },
+  icon("note", 14),
+  "笔记",
+);
+const sidePanel = h(
+  "aside.ask-panel.side-panel",
+  h(
+    "div.side-tabs",
+    { role: "tablist", "aria-label": "右侧面板" },
+    h("div.side-tabs-group", askTabBtn, notesTabBtn),
+    iconButton("x", "关闭右侧面板", () => closeSidePanel(), "side-close-btn"),
+  ),
+  h("div.side-content", assistant.el, notes.el),
+);
+sidePanel.style.width = `${chrome.assistantWidth}px`;
 /** Tabs remembered from the last session, falling back to legacy memory.lastPaper. */
 const bootTabs = parseTabs(stored(TABS_STORAGE_KEY), memory.lastPaper);
 
 /** saveChrome remembers the side panels: open or not, and their widths. */
 function saveChrome() {
-  // The width set, which a narrow window may squeeze the assistant below.
+  // The width set, which a narrow window may squeeze the panel below.
   const width = (el: HTMLElement, w: number) => Math.round(parseFloat(el.style.width)) || w;
   chrome.sidebar = !document.body.classList.contains("no-sidebar");
   chrome.sidebarWidth = width(sidebar, chrome.sidebarWidth);
   chrome.assistant = assistantWanted;
-  chrome.assistantWidth = width(assistant.el, chrome.assistantWidth);
+  chrome.assistantWidth = width(sidePanel, chrome.assistantWidth);
   try {
     localStorage.setItem(CHROME_KEY, JSON.stringify(chrome));
   } catch {
@@ -158,39 +192,113 @@ function saveChrome() {
   }
 }
 
-// The assistant panel starts hidden; it opens from the title bar or when a
-// question about a selection begins. Each paper tab remembers its own open/closed
-// state, falling back to assistantWanted when not explicitly set.
+// The right panel starts hidden; it opens from the title bar, shortcuts (⌥⌘A / ⌥⌘N),
+// or when a question about a selection begins. Each paper tab remembers its own
+// open/closed state and active side tab independently.
 let assistantWanted = chrome.assistant;
-const assistantToggle = iconButton("panel", withShortcut("论文助手", "assistant"), () => {
-  const next = document.body.classList.contains("no-assistant");
-  toggleAssistant(next);
-  if (tabs.activeId !== null) {
-    tabs.setAssistant(tabs.activeId, next);
-    tabs.save(globalThis.localStorage);
-    assistantWanted = next;
-    saveChrome();
-  }
-});
-assistant.onShow = () => {
-  toggleAssistant(true);
+const assistantToggle = iconButton("panel", withShortcut("论文助手", "assistant"), () => toggleSidePanelTab("assistant"));
+const notesToggle = iconButton("note", withShortcut("笔记", "notes"), () => toggleSidePanelTab("notes"));
+
+function applySideTab(tab: SideTab, show: boolean) {
+  sideTab = tab;
+  document.body.classList.toggle("no-assistant", !show);
+  assistant.el.hidden = tab !== "assistant";
+  notes.el.hidden = tab !== "notes";
+  askTabBtn.classList.toggle("active", tab === "assistant");
+  askTabBtn.setAttribute("aria-selected", String(tab === "assistant"));
+  notesTabBtn.classList.toggle("active", tab === "notes");
+  notesTabBtn.setAttribute("aria-selected", String(tab === "notes"));
+  assistantToggle.classList.toggle("active", show && tab === "assistant");
+  notesToggle.classList.toggle("active", show && tab === "notes");
+  notes.setVisible(show && tab === "notes");
+  menuChanged();
+}
+
+function openSidePanel(tab: SideTab, opts?: { focus?: boolean }) {
+  applySideTab(tab, true);
+  sideTabWanted = tab;
   if (tabs.activeId !== null) {
     tabs.setAssistant(tabs.activeId, true);
+    tabs.setSideTab(tabs.activeId, tab);
     tabs.save(globalThis.localStorage);
     assistantWanted = true;
     saveChrome();
   }
+  if (opts?.focus && tab === "notes") notes.focus();
+}
+
+function closeSidePanel() {
+  applySideTab(sideTab, false);
+  if (tabs.activeId !== null) {
+    tabs.setAssistant(tabs.activeId, false);
+    tabs.save(globalThis.localStorage);
+    assistantWanted = false;
+    saveChrome();
+  }
+}
+
+function toggleSidePanelTab(tab: SideTab) {
+  const hidden = document.body.classList.contains("no-assistant");
+  if (hidden || sideTab !== tab) {
+    openSidePanel(tab, { focus: tab === "notes" });
+  } else {
+    closeSidePanel();
+  }
+}
+
+assistant.onShow = () => {
+  openSidePanel("assistant");
 };
 // A conversation's selection card goes back to its page in the reader.
-assistant.onJump = (paperId, page) => {
+assistant.onJump = (paperId, page) => jumpToPaperLink({ paperId, page });
+assistant.onSaveToNote = (paperId, markdown) => {
+  void notes.appendMarkdown(paperId, markdown).then((ok) => {
+    if (!ok) return;
+    toast("已保存到笔记", "success", 3200, {
+      label: "查看",
+      run: () => {
+        if (tabs.activeId !== paperId && paperById(paperId)) openTab(paperId);
+        openSidePanel("notes");
+      },
+    });
+  });
+};
+notes.onNoteTextUpdated = (paperId, text) => setNoteText(paperId, text);
+notes.onJumpPaper = (target) => jumpToPaperLink(target);
+notes.onSnip = () => void runRegionSnip();
+
+function jumpToPaperLink(target: PaperLinkTarget) {
+  const { paperId, page } = target;
   if (activeReader?.paperId === paperId) {
-    activeReader.showPage(paperId, page);
+    if (page && page > 0) activeReader.showPage(paperId, page);
     return;
   }
-  if (!paperById(paperId)) return;
+  if (!paperById(paperId)) {
+    toast(`文献库中找不到论文：${paperId}`, "error", 4000);
+    return;
+  }
+  pendingOpenPage = page && page > 0 ? { id: paperId, page } : null;
   openTab(paperId);
-  void syncActiveView().then(() => readers.get(paperId)?.showPage(paperId, page));
-};
+}
+
+async function runRegionSnip() {
+  const reader = activeReader;
+  const paperId = reader?.paperId;
+  if (!reader || !paperId) {
+    toast("请先打开一篇论文", "info", 2200);
+    return;
+  }
+  try {
+    const res = await reader.startCapture();
+    if (!res) return;
+    await notes.insertCapture(paperId, res.filename, res.page);
+    openSidePanel("notes");
+    toast(`已插入第 ${res.page} 页截图`, "success", 2000);
+  } catch (err) {
+    toast(`截取论文区域失败：${errorMessage(err)}`, "error", 5000);
+  }
+}
+
 // The discover page, where the panel starts hidden, leads to the
 // conversations of deleted papers.
 assistant.onOrphans = (n) => discover.setOrphans(n);
@@ -204,7 +312,7 @@ const titlebar = h(
   "header.titlebar",
   h("div.tb-left", sidebarToggle),
   h("div.tb-center"),
-  h("div.tb-right", tasksBtn, assistantToggle, iconButton("settings", "设置 (⌘,)", () => void openSettings())),
+  h("div.tb-right", tasksBtn, assistantToggle, notesToggle, iconButton("settings", "设置 (⌘,)", () => void openSettings())),
 );
 
 /** resizer is a drag handle on a side panel's inner edge, which sets its
@@ -251,22 +359,18 @@ app.append(
   h(
     "div.body",
     sidebar,
-    resizer(sidebar, assistant.el, SIDEBAR_WIDTH, "left", "调整侧边栏宽度"),
+    resizer(sidebar, sidePanel, SIDEBAR_WIDTH, "left", "调整侧边栏宽度"),
     main,
-    resizer(assistant.el, sidebar, ASSISTANT_WIDTH, "right", "调整论文助手宽度"),
-    assistant.el,
+    resizer(sidePanel, sidebar, ASSISTANT_WIDTH, "right", "调整右侧面板宽度"),
+    sidePanel,
   ),
 );
-// Until the library is read, the assistant shows only if the active restored
+// Until the library is read, the right panel shows only if the active restored
 // tab will show it.
-toggleAssistant(bootTabs.active !== null && (bootTabs.assistant?.[bootTabs.active] ?? assistantWanted));
-
-function toggleAssistant(show?: boolean) {
-  const hidden = show === undefined ? !document.body.classList.contains("no-assistant") : !show;
-  document.body.classList.toggle("no-assistant", hidden);
-  assistantToggle.classList.toggle("active", !hidden);
-  menuChanged();
-}
+applySideTab(
+  (bootTabs.active !== null ? bootTabs.sideTab?.[bootTabs.active] : undefined) ?? "assistant",
+  bootTabs.active !== null && (bootTabs.assistant?.[bootTabs.active] ?? assistantWanted),
+);
 
 // ---------------------------------------------------------------- library
 
@@ -420,10 +524,15 @@ function rowTitle(p: LibraryPaper): string {
 
 function renderLibrary() {
   const q = filter.value.trim().toLowerCase();
+  const notesMap = noteTexts.value;
   const list = papers.value.filter(
     (p) =>
       inView(p) &&
-      (!q || titleMatches(p.title, q) || p.authors.join(" ").toLowerCase().includes(q) || (p.arxivId ?? "").includes(q)),
+      (!q ||
+        titleMatches(p.title, q) ||
+        p.authors.join(" ").toLowerCase().includes(q) ||
+        (p.arxivId ?? "").includes(q) ||
+        (notesMap.get(p.id)?.toLowerCase().includes(q) ?? false)),
   );
   visibleList = list;
   const current = openPaperId.value;
@@ -495,15 +604,19 @@ function renderLibrary() {
         h(
           "div.lib-meta",
           h("span", shortAuthors(p.authors, 2) || (p.arxivId ? "" : "本地 PDF")),
-          active.has(p.id)
-            ? h("span.tag.busy", "翻译中")
-            : p.translations.length
-              ? h(
-                  "span.tag.done",
-                  { title: `已有译文：${p.translations.map((t) => languageNames[t.language] ?? t.language).join("、")}` },
-                  p.translations.map((t) => languageTag(t.language)).join(" "),
-                )
-              : null,
+          h(
+            "span.lib-badges",
+            p.hasNotes ? h("span.tag.note-badge", { title: "有笔记" }, icon("note", 11)) : null,
+            active.has(p.id)
+              ? h("span.tag.busy", "翻译中")
+              : p.translations.length
+                ? h(
+                    "span.tag.done",
+                    { title: `已有译文：${p.translations.map((t) => languageNames[t.language] ?? t.language).join("、")}` },
+                    p.translations.map((t) => languageTag(t.language)).join(" "),
+                  )
+                : null,
+          ),
         ),
         p.tags?.length
           ? h(
@@ -783,6 +896,10 @@ window.addEventListener("dragstart", () => (pageDrag = true), true);
 window.addEventListener("dragend", () => (pageDrag = false), true);
 window.addEventListener("dragover", (e) => {
   if (pageDrag || !isFileDrag(e.dataTransfer?.types)) return;
+  if ((e.target as HTMLElement | null)?.closest(".notes-pane")) {
+    hideDropCue();
+    return;
+  }
   document.body.classList.add("file-dragging");
   // dragover comes every few dozen milliseconds while files are over the
   // page; once it stops, as when the drag is cancelled, the cue goes.
@@ -794,9 +911,15 @@ window.addEventListener("dragleave", (e) => {
 });
 window.addEventListener("drop", hideDropCue, true);
 
-onFileDrop(({ paths }) => {
+onFileDrop(({ paths, x, y }) => {
   hideDropCue();
-  if (paths.length) void importPDFs(paths);
+  if (!paths.length) return;
+  const hit = typeof x === "number" && typeof y === "number" ? document.elementFromPoint(x, y) : null;
+  if (hit?.closest(".notes-pane") && !notes.el.hidden && !document.body.classList.contains("no-assistant")) {
+    void notes.handleDroppedPaths(paths);
+    return;
+  }
+  void importPDFs(paths);
 });
 
 // ------------------------------------------------------------------ tasks
@@ -1136,10 +1259,15 @@ async function syncActiveView() {
       discover.attach(mainStage);
     }
     document.title = "InfiArxiv";
-    toggleAssistant(false);
+    applySideTab("assistant", false);
     renderTabs();
     renderLibrary();
     menuChanged();
+    if (notesPaperId !== null) {
+      notesPaperId = null;
+      await notes.setPaper(null);
+      if (seq !== viewSeq) return;
+    }
     if (assistantPaperId !== null) {
       assistantPaperId = null;
       await assistant.setPaper(null);
@@ -1150,11 +1278,16 @@ async function syncActiveView() {
     discover.hide();
     libraryPage.hide();
     const tab = tabs.get(p.id);
-    const showAsk = tab?.assistantOpen ?? assistantWanted;
-    toggleAssistant(showAsk);
+    const showSide = tab?.assistantOpen ?? assistantWanted;
+    const nextSideTab = tab?.sideTab ?? sideTabWanted;
+    applySideTab(nextSideTab, showSide);
     if (assistantPaperId !== p.id) {
       assistantPaperId = p.id;
       void assistant.setPaper(p.id);
+    }
+    if (notesPaperId !== p.id) {
+      notesPaperId = p.id;
+      void notes.setPaper(p.id);
     }
     let r = readers.get(p.id);
     let fresh = false;
@@ -1206,6 +1339,9 @@ papers.on(() => {
   renderLibrary();
 });
 tagColors.on(() => renderLibrary());
+noteTexts.on(() => {
+  if (filter.value.trim()) renderLibrary();
+});
 libraryView.on(() => {
   setSelection(clearSelection());
   renderLibrary();
@@ -1287,7 +1423,10 @@ function runCommand(c: Command, target: EventTarget | null): boolean {
       sidebarToggle.click();
       return true;
     case "assistant":
-      assistantToggle.click();
+      toggleSidePanelTab("assistant");
+      return true;
+    case "notes":
+      toggleSidePanelTab("notes");
       return true;
     case "night":
       toggleNight();
@@ -1317,13 +1456,15 @@ listenCommands({
   state: () => {
     if (document.querySelector(".overlay")) return { enabled: [], checked: [] };
     const { enabled, checked } = activeReader ? activeReader.commandState() : { enabled: [], checked: [] };
-    enabled.push("sidebar", "assistant", "search", "night");
+    enabled.push("sidebar", "assistant", "notes", "search", "night");
     if (tabs.activeId !== null) enabled.push("closeTab");
     if (tabs.canReopen) enabled.push("reopenTab");
     if (tabs.count > 0) enabled.push("prevTab", "nextTab");
     if (activeReader?.active) enabled.push("newChat");
     if (!document.body.classList.contains("no-sidebar")) checked.push("sidebar");
-    if (!document.body.classList.contains("no-assistant")) checked.push("assistant");
+    const sideShown = !document.body.classList.contains("no-assistant");
+    if (sideShown && sideTab === "assistant") checked.push("assistant");
+    if (sideShown && sideTab === "notes") checked.push("notes");
     if (night.value.on) checked.push("night");
     return { enabled, checked };
   },
@@ -1349,6 +1490,7 @@ events.paperChanged.on((p) => {
 events.paperRemoved.on((id) => {
   forget(id);
   memory.forget(id);
+  setNoteText(id, "");
   disposeReader(id, false);
   const res = tabs.removePaper(id);
   evictReaders(res.evicted);
@@ -1363,6 +1505,26 @@ events.paperRemoved.on((id) => {
   // Conversations kept when their paper was deleted are listed at once.
   if (tabs.activeId === null) assistant.refreshOrphans();
 });
+
+events.noteChanged.on((info) => {
+  if (!info.paperId) {
+    // Sync may have updated multiple papers' notes.
+    void NotesService.noteTexts().then(setAllNoteTexts, () => {});
+    void notes.checkExternal();
+    return;
+  }
+  void notes.checkExternal(info.paperId);
+  if (info.paperId !== notes.currentPaperId) {
+    void NotesService.get(info.paperId).then(
+      (n) => setNoteText(info.paperId, n.text),
+      () => {},
+    );
+  }
+});
+
+// Flush pending note edits right before the window unloads.
+window.addEventListener("pagehide", () => void notes.flush());
+window.addEventListener("beforeunload", () => void notes.flush());
 
 // ------------------------------------------------------------------- sync
 
@@ -1390,7 +1552,9 @@ events.syncStatus.on((s) => {
 });
 
 async function refreshLibrary() {
-  setPapers(await LibraryService.list());
+  const [list, texts] = await Promise.all([LibraryService.list(), NotesService.noteTexts().catch(() => ({}))]);
+  setPapers(list);
+  setAllNoteTexts(texts);
 }
 
 // The sync indicator at the sidebar's foot shows when syncing is on: a click
@@ -1454,10 +1618,16 @@ void SyncService.status().then((s) => {
 // ------------------------------------------------------------------- boot
 
 (async () => {
-  const [s, list, ts] = await Promise.all([SettingsService.get(), LibraryService.list(), TranslatorService.tasks()]);
+  const [s, list, ts, texts] = await Promise.all([
+    SettingsService.get(),
+    LibraryService.list(),
+    TranslatorService.tasks(),
+    NotesService.noteTexts().catch(() => ({})),
+  ]);
   settings.set(s);
   setPapers(list);
   tasks.set(ts);
+  setAllNoteTexts(texts);
   // Restore persisted tabs (only the active one loads immediately).
   tabs.restore(bootTabs, (id) => !!paperById(id));
   tabs.save(globalThis.localStorage);

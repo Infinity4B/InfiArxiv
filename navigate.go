@@ -16,6 +16,11 @@ import (
 func keepOnApp(win *mygo.Window) {
 	own := appOrigin()
 	win.Page().OnWillNavigate(func(e *mygo.NavigateEvent) {
+		if strings.HasPrefix(strings.ToLower(e.URL), "infiarxiv:") {
+			e.PreventDefault()
+			openURL(e.URL)
+			return
+		}
 		if !leavesApp(e.URL, own) {
 			return
 		}

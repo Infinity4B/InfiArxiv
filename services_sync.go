@@ -160,6 +160,10 @@ func (s *syncer) publish(res *davsync.Result) {
 	}
 	// The category list may have changed with the index.
 	categoriesChanged(s.c)
+	// Notes or conflict copies may have arrived during sync.
+	if res.Downloaded > 0 || res.Conflicts > 0 {
+		_ = NoteChanged.Broadcast(NoteChangedInfo{PaperID: "", Source: "sync"})
+	}
 }
 
 // auto syncs in the background when syncing is on.

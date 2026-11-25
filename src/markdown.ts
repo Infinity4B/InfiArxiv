@@ -3,6 +3,8 @@
 // the window's first code: it loads as soon as this module runs, and an
 // answer is shown only once the user opens a thread or asks, well after.
 // Until it is loaded, an answer shows as plain text, and is not cached.
+import { rewriteNoteImages } from "./noteslogic";
+
 type Renderer = typeof import("./mdrender");
 
 let renderer: Renderer | null = null;
@@ -76,4 +78,11 @@ export function renderMarkdown(src: string): string {
   rendered.set(src, html);
   if (rendered.size > kept) rendered.delete(rendered.keys().next().value!);
   return html;
+}
+
+/** renderNotesMarkdown renders paper Markdown notes with relative note images
+ * resolved through resolveImage and KaTeX math normalized. */
+export function renderNotesMarkdown(src: string, resolveImage: (filename: string) => string): string {
+  if (!renderer) return plainHTML(src);
+  return renderNormalized(normalizeMath(rewriteNoteImages(src, resolveImage)));
 }

@@ -42,6 +42,9 @@ func startControlServer(c *core) (*control.Server, error) {
 			t, err := c.queue.Add(id, 0)
 			return control.TranslateResponse{Task: t}, err
 		},
+		OnNoteChanged: func(id, hash string) {
+			_ = NoteChanged.Broadcast(NoteChangedInfo{PaperID: id, Hash: hash, Source: "cli"})
+		},
 	}
 	return control.StartServer(control.SocketPath(c.paths.Data), h)
 }

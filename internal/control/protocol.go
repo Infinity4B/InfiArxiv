@@ -135,6 +135,52 @@ type TranslateResponse struct {
 	Task translate.Task `json:"task"`
 }
 
+// NoteShowRequest asks for a paper's Markdown note.
+type NoteShowRequest struct {
+	Ref string `json:"ref"`
+}
+
+// NoteShowResponse returns a paper's Markdown note and metadata.
+type NoteShowResponse struct {
+	ID     string   `json:"id"`
+	Title  string   `json:"title"`
+	Path   string   `json:"path"`
+	Exists bool     `json:"exists"`
+	Text   string   `json:"text"`
+	Hash   string   `json:"hash,omitempty"`
+	Images []string `json:"images"`
+}
+
+// NoteAppendRequest appends Markdown text to a paper's notes.md.
+type NoteAppendRequest struct {
+	Ref  string `json:"ref"`
+	Text string `json:"text"`
+}
+
+// NoteAppendResponse confirms a note append.
+type NoteAppendResponse struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Path          string `json:"path"`
+	Hash          string `json:"hash"`
+	AppendedBytes int    `json:"appendedBytes"`
+}
+
+// NoteExportRequest exports a paper's notes.md and referenced images into OutDir.
+type NoteExportRequest struct {
+	Ref    string `json:"ref"`
+	OutDir string `json:"outDir"`
+}
+
+// NoteExportResponse reports exported files.
+type NoteExportResponse struct {
+	ID           string   `json:"id"`
+	Title        string   `json:"title"`
+	OutDir       string   `json:"outDir"`
+	MarkdownPath string   `json:"markdownPath"`
+	Images       []string `json:"images"`
+}
+
 // ErrorResponse is returned on non-2xx responses from the control socket.
 type ErrorResponse struct {
 	Error string `json:"error"`

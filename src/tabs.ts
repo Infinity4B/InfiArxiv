@@ -1,6 +1,7 @@
 // Tab state management: pure logic kept apart from the DOM so every
 // open/close/reopen/reorder/LRU-eviction/persistence/prune rule can be tested.
 
+import type { SideTab } from "./noteslogic";
 import type { KeyValue } from "./viewmemory";
 
 /** Maximum number of paper tabs whose pdf.js document & canvases stay loaded simultaneously. */
@@ -30,8 +31,10 @@ export interface TabSnapshot {
 /** One open paper tab. The Home tab is always fixed at the left (activeId === null). */
 export interface PaperTab {
   readonly paperId: string;
-  /** Per-tab assistant panel state; undefined means follow global preference. */
+  /** Per-tab right panel open/closed state; undefined means follow global preference. */
   assistantOpen?: boolean;
+  /** Per-tab right panel active tab ("assistant" or "notes"). */
+  sideTab?: SideTab;
   /** Lightweight UI state preserved when the tab's Reader is evicted. */
   snapshot?: TabSnapshot;
 }
@@ -41,6 +44,7 @@ export interface ClosedTab {
   readonly paperId: string;
   readonly index: number;
   readonly assistantOpen?: boolean;
+  readonly sideTab?: SideTab;
   readonly snapshot?: TabSnapshot;
 }
 
@@ -50,10 +54,15 @@ export interface PersistedTabs {
   active: string | null;
   homeView?: HomeView;
   assistant?: Record<string, boolean>;
+  sideTab?: Record<string, SideTab>;
 }
 
 function isHomeView(v: unknown): v is HomeView {
   return v === "discover" || v === "library";
+}
+
+function isSideTab(v: unknown): v is SideTab {
+  return v === "assistant" || v === "notes";
 }
 
 /** parseTabs reads persisted tab state from localStorage JSON.
@@ -93,7 +102,18 @@ export function parseTabs(raw: string | null, fallbackLastPaper: string | null =
     }
     if (Object.keys(map).length > 0) assistant = map;
   }
-  return assistant ? { tabs, active, homeView, assistant } : { tabs, active, homeView };
+  let sideTab: Record<string, SideTab> | undefined;
+  if (o.sideTab && typeof o.sideTab === "object" && !Array.isArray(o.sideTab)) {
+    const map: Record<string, SideTab> = {};
+    for (const [k, v] of Object.entries(o.sideTab as Record<string, unknown>)) {
+      if (seen.has(k) && isSideTab(v)) map[k] = v;
+    }
+    if (Object.keys(map).length > 0) sideTab = map;
+  }
+  const out: PersistedTabs = { tabs, active, homeView };
+  if (assistant) out.assistant = assistant;
+  if (sideTab) out.sideTab = sideTab;
+  return out;
 }
 
 export interface OpenResult {
@@ -270,6 +290,7 @@ export class TabModel {
       paperId: removed!.paperId,
       index: idx,
       assistantOpen: removed!.assistantOpen,
+      sideTab: removed!.sideTab,
       snapshot: removed!.snapshot,
     });
     let evicted: string[] = [];
@@ -297,6 +318,7 @@ export class TabModel {
           paperId: t.paperId,
           index: i,
           assistantOpen: t.assistantOpen,
+          sideTab: t.sideTab,
           snapshot: t.snapshot,
         });
       }
@@ -323,6 +345,7 @@ export class TabModel {
         paperId: t.paperId,
         index: idx + 1 + i,
         assistantOpen: t.assistantOpen,
+        sideTab: t.sideTab,
         snapshot: t.snapshot,
       });
     }
@@ -343,6 +366,7 @@ export class TabModel {
       this._tabs.splice(at, 0, {
         paperId: entry.paperId,
         assistantOpen: entry.assistantOpen,
+        sideTab: entry.sideTab,
         snapshot: entry.snapshot,
       });
       this._activeId = entry.paperId;
@@ -393,6 +417,12 @@ export class TabModel {
   setAssistant(paperId: string, open: boolean) {
     const tab = this.get(paperId);
     if (tab) tab.assistantOpen = open;
+  }
+
+  /** setSideTab records which right-panel tab ("assistant" or "notes") a paper tab is on. */
+  setSideTab(paperId: string, sideTab: SideTab) {
+    const tab = this.get(paperId);
+    if (tab) tab.sideTab = sideTab;
   }
 
   /** setSnapshot saves lightweight UI state for a tab across LRU eviction. */
@@ -461,8 +491,12 @@ export class TabModel {
     this._homeView = isHomeView(persisted.homeView) ? persisted.homeView : "discover";
     for (const id of persisted.tabs) {
       if (!exists(id) || this.has(id)) continue;
+      const tab: PaperTab = { paperId: id };
       const assistantOpen = persisted.assistant?.[id];
-      this._tabs.push(assistantOpen === undefined ? { paperId: id } : { paperId: id, assistantOpen });
+      if (assistantOpen !== undefined) tab.assistantOpen = assistantOpen;
+      const st = persisted.sideTab?.[id];
+      if (st !== undefined) tab.sideTab = st;
+      this._tabs.push(tab);
     }
     this._activeId = persisted.active !== null && this.has(persisted.active) ? persisted.active : null;
     if (this._activeId !== null) {
@@ -473,8 +507,10 @@ export class TabModel {
   /** toPersisted produces the JSON-serializable state for localStorage. */
   toPersisted(): PersistedTabs {
     const assistant: Record<string, boolean> = {};
+    const sideTab: Record<string, SideTab> = {};
     for (const t of this._tabs) {
       if (t.assistantOpen !== undefined) assistant[t.paperId] = t.assistantOpen;
+      if (t.sideTab !== undefined) sideTab[t.paperId] = t.sideTab;
     }
     const out: PersistedTabs = {
       tabs: this._tabs.map((t) => t.paperId),
@@ -482,6 +518,7 @@ export class TabModel {
       homeView: this._homeView,
     };
     if (Object.keys(assistant).length > 0) out.assistant = assistant;
+    if (Object.keys(sideTab).length > 0) out.sideTab = sideTab;
     return out;
   }
 
