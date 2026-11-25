@@ -290,10 +290,11 @@ func (q *Queue) add(paperID string, resume bool, startPage int, appendix bool) (
 		t.Estimate = &est
 	}
 	q.tasks = append(q.tasks, t)
+	cp := *t
 	q.mu.Unlock()
 	q.changed(t, true)
 	q.poke()
-	return *t, nil
+	return cp, nil
 }
 
 func (q *Queue) poke() {
@@ -449,18 +450,15 @@ func (q *Queue) Estimate(paperID string, resume, appendix bool) (engine.Estimate
 	if !layout.Current() {
 		return engine.Estimate{}, nil
 	}
-	all := q.settings.Get()
-	s := all.Translation
+	s := q.settings.Get().Translation
 	prev := engine.LoadResult(dir, s.TargetLanguage)
 	var res *engine.Result
 	if resume {
-		name := ""
-		for _, prov := range all.Providers {
-			if prov.ID == s.ProviderID {
-				name = prov.Name
-			}
+		hash := layout.Hash()
+		if incompatibleResult(prev, hash) {
+			return engine.Estimate{}, nil
 		}
-		res = resumable(prev, layout.Hash(), name+" · "+s.Model)
+		res = resumable(prev, hash)
 	}
 	effectiveAppendix := s.Appendix || appendix || (prev != nil && prev.Appendix)
 	es := engineSettings(s, p, s.SourceLanguage, s.TargetLanguage, 0, effectiveAppendix, nil)
@@ -468,12 +466,18 @@ func (q *Queue) Estimate(paperID string, resume, appendix bool) (engine.Estimate
 }
 
 // resumable is res if a run goes on from it, a translation of the layout
-// of hash by model, else nil.
-func resumable(res *engine.Result, hash, model string) *engine.Result {
-	if res == nil || res.LayoutHash != hash || res.Model != model {
+// of hash, else nil.
+func resumable(res *engine.Result, hash string) *engine.Result {
+	if res == nil || res.LayoutHash != hash {
 		return nil
 	}
 	return res
+}
+
+// incompatibleResult reports whether prev holds translated paragraphs made
+// from a different layout than hash, so resuming must not silently discard it.
+func incompatibleResult(prev *engine.Result, hash string) bool {
+	return prev != nil && len(prev.Items) > 0 && prev.LayoutHash != hash
 }
 
 // engineSettings are the engine's settings for translating paper p from
@@ -539,6 +543,19 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	if layout == nil {
 		return errors.New("没有段落数据，请在阅读器中重新打开这篇论文后再翻译")
 	}
+	q.mu.Lock()
+	resume := t.resume
+	t.resume = false
+	start := t.StartPage
+	taskAppendix := t.Appendix
+	q.mu.Unlock()
+
+	hash := layout.Hash()
+	prev := engine.LoadResult(q.lib.Dir(t.PaperID), t.Target)
+	if resume && incompatibleResult(prev, hash) {
+		return errors.New("译文基于旧版段落识别，请使用“重新翻译”")
+	}
+
 	s := q.settings.Get().Translation
 	ep, prov, err := q.endpoint(ctx, t, s.ProviderID)
 	if err != nil {
@@ -550,17 +567,18 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	model := prov.Name + " · " + s.Model
 	q.mu.Lock()
 	t.Model = model
-	resume := t.resume
-	t.resume = false
-	start := t.StartPage
-	taskAppendix := t.Appendix
 	q.mu.Unlock()
 
-	hash := layout.Hash()
-	prev := engine.LoadResult(q.lib.Dir(t.PaperID), t.Target)
 	var res *engine.Result
+	var keptModel string
+	var keptCount int
 	if resume {
-		res = resumable(prev, hash, model)
+		res = resumable(prev, hash)
+		if res != nil {
+			keptModel = res.Model
+			keptCount = len(res.Items)
+			res.Model = model
+		}
 	}
 	if res == nil {
 		res = &engine.Result{Language: t.Target, Model: model, LayoutHash: hash, Items: map[int]string{}}
@@ -649,6 +667,9 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 		}
 	}()
 	logf("开始翻译：%s，%s → %s，每批 %d 字符，%d 个请求并行", model, t.Source, t.Target, s.BatchChars, s.Concurrency)
+	if keptCount > 0 && keptModel != "" && keptModel != model {
+		logf("沿用 %s 的 %d 段译文，用 %s 补译", keptModel, keptCount, model)
+	}
 	if start > 1 {
 		logf("从第 %d 页开始，译到末尾后再回到开头", start)
 	}

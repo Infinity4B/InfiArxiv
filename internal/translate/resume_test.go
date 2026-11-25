@@ -1,6 +1,7 @@
 package translate
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,12 +26,17 @@ var segIn = regexp.MustCompile(`<seg id="(\d+)"[^>]*>(.*?)</seg>`)
 // settings that translate it with a mock model, which answers each
 // segment with "译" + its text and records the segments it was sent.
 type resumeFixture struct {
-	q       *Queue
-	lib     *library.Library
-	paperID string
-	model   string
-	mu      sync.Mutex
-	asked   []string
+	q         *Queue
+	lib       *library.Library
+	paperID   string
+	model     string
+	serverURL string
+	mu        sync.Mutex
+	asked     []string
+	// prefix, when non-nil, formats the reply prefix for a model name.
+	prefix func(model string) string
+	// onRequest, when non-nil, runs before writing the response for each request.
+	onRequest func(r *http.Request, model string, ids []string)
 }
 
 func newResumeFixture(t *testing.T) *resumeFixture {
@@ -38,15 +44,35 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 	f := &resumeFixture{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Model    string                           `json:"model"`
 			Messages []struct{ Role, Content string } `json:"messages"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
+		matches := segIn.FindAllStringSubmatch(req.Messages[len(req.Messages)-1].Content, -1)
+		ids := make([]string, 0, len(matches))
+		for _, m := range matches {
+			ids = append(ids, m[1])
+		}
+		f.mu.Lock()
+		onReq := f.onRequest
+		pfxFn := f.prefix
+		f.mu.Unlock()
+		if onReq != nil {
+			onReq(r, req.Model, ids)
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+		pfx := "译"
+		if pfxFn != nil {
+			pfx = pfxFn(req.Model)
+		}
 		var out strings.Builder
-		for _, m := range segIn.FindAllStringSubmatch(req.Messages[len(req.Messages)-1].Content, -1) {
+		for _, m := range matches {
 			f.mu.Lock()
 			f.asked = append(f.asked, m[1])
 			f.mu.Unlock()
-			fmt.Fprintf(&out, "<seg id=\"%s\">译%s</seg>\n", m[1], m[2])
+			fmt.Fprintf(&out, "<seg id=\"%s\">%s%s</seg>\n", m[1], pfx, m[2])
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		d, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"content": out.String()}}}})
@@ -55,6 +81,7 @@ func newResumeFixture(t *testing.T) *resumeFixture {
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	t.Cleanup(srv.Close)
+	f.serverURL = srv.URL
 
 	dir := t.TempDir()
 	keys := stuckKeys{release: make(chan struct{})}
@@ -553,5 +580,418 @@ func TestGlobalAppendixOnThenOffKeepsResumingAppendix(t *testing.T) {
 	f.mu.Unlock()
 	if asked != "2" {
 		t.Fatalf("resume asked %q, want 2", asked)
+	}
+}
+
+// switchModel changes the active translation provider/model in settings and
+// returns the combined "Provider · model" label.
+func (f *resumeFixture) switchModel(t *testing.T, providerName, modelName string) string {
+	t.Helper()
+	ts := f.q.settings.Get().Translation
+	if providerName != "" {
+		prov, err := f.q.settings.SaveProvider(store.Provider{Name: providerName, Format: llm.FormatOpenAI, BaseURL: f.serverURL}, "key", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts.ProviderID = prov.ID
+	} else {
+		for _, p := range f.q.settings.Get().Providers {
+			if p.ID == ts.ProviderID {
+				providerName = p.Name
+				break
+			}
+		}
+	}
+	ts.Model = modelName
+	if err := f.q.settings.SaveTranslation(ts); err != nil {
+		t.Fatal(err)
+	}
+	return providerName + " · " + modelName
+}
+
+// TestTranslateAppendixAfterModelSwitch: translating body with model A (without
+// appendix), then switching to model B and calling TranslateAppendix only sends
+// appendix blocks, preserves body translations verbatim, sets Model to B, and
+// logs the carry-over note.
+func TestTranslateAppendixAfterModelSwitch(t *testing.T) {
+	f := newResumeFixture(t)
+	f.prefix = func(m string) string { return fmt.Sprintf("译[%s] ", m) }
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), appendixTestLayout()); err != nil {
+		t.Fatal(err)
+	}
+	modelA := f.switchModel(t, "", "model-a")
+	f.q.Start()
+
+	t1, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t1.ID); done.Status != StatusCompleted {
+		t.Fatalf("model A run status %s: %s", done.Status, done.Message)
+	}
+	resA := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if resA == nil || resA.Model != modelA || len(resA.Items) != 2 {
+		t.Fatalf("after model A: %+v", resA)
+	}
+	body0, body1 := resA.Items[0], resA.Items[1]
+
+	// Switch to a different provider and model B.
+	modelB := f.switchModel(t, "ProviderB", "model-b")
+	f.mu.Lock()
+	f.asked = nil
+	f.mu.Unlock()
+
+	t2, err := f.q.TranslateAppendix(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t2.ID); done.Status != StatusCompleted {
+		t.Fatalf("appendix run status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "2,3" {
+		t.Fatalf("TranslateAppendix after model switch asked %q, want 2,3", asked)
+	}
+	resB := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if resB == nil || !resB.Appendix || !resB.Complete || len(resB.Items) != 4 {
+		t.Fatalf("after TranslateAppendix: %+v", resB)
+	}
+	if resB.Items[0] != body0 || resB.Items[1] != body1 {
+		t.Errorf("body translations changed: got (%q, %q), want (%q, %q)", resB.Items[0], resB.Items[1], body0, body1)
+	}
+	if !strings.HasPrefix(resB.Items[2], "译[model-b] ") || !strings.HasPrefix(resB.Items[3], "译[model-b] ") {
+		t.Errorf("appendix items not translated by model B: %q, %q", resB.Items[2], resB.Items[3])
+	}
+	if resB.Model != modelB {
+		t.Errorf("res.Model = %q, want %q", resB.Model, modelB)
+	}
+	p, err := f.lib.Get(f.paperID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr := p.TranslationFor("zh-Hans"); tr == nil || tr.Model != modelB {
+		t.Errorf("library translation = %+v, want Model %q", tr, modelB)
+	}
+	logData, err := os.ReadFile(LogFile(f.q.logs, f.paperID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLog := fmt.Sprintf("沿用 %s 的 2 段译文，用 %s 补译", modelA, modelB)
+	if !strings.Contains(string(logData), wantLog) {
+		t.Errorf("log missing %q:\n%s", wantLog, logData)
+	}
+}
+
+// TestResumeAfterModelSwitchOnlyTranslatesFailed: switching models before
+// Resume only sends the failed paragraphs, preserves existing items, updates
+// Model to the new model, and logs the carry-over note.
+func TestResumeAfterModelSwitchOnlyTranslatesFailed(t *testing.T) {
+	f := newResumeFixture(t)
+	f.prefix = func(m string) string { return fmt.Sprintf("译[%s] ", m) }
+	f.translated(t) // Items: 0="已有 0", 2="已有 2", Failed: [1], Model: "Mock · m"
+	modelB := f.switchModel(t, "", "model-b")
+	f.q.Start()
+
+	task, err := f.q.Resume(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, task.ID); done.Status != StatusCompleted {
+		t.Fatalf("resume status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "1" {
+		t.Fatalf("Resume after model switch asked %q, want 1", asked)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || res.Items[0] != "已有 0" || res.Items[2] != "已有 2" || !strings.HasPrefix(res.Items[1], "译[model-b] ") {
+		t.Fatalf("items = %+v", res)
+	}
+	if res.Model != modelB || len(res.Failed) != 0 || !res.Complete {
+		t.Errorf("result = %+v, want Model %q, no failed, complete", res, modelB)
+	}
+	p, _ := f.lib.Get(f.paperID)
+	if tr := p.TranslationFor("zh-Hans"); tr == nil || tr.Model != modelB {
+		t.Errorf("library translation = %+v, want Model %q", tr, modelB)
+	}
+	logData, err := os.ReadFile(LogFile(f.q.logs, f.paperID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLog := fmt.Sprintf("沿用 %s 的 2 段译文，用 %s 补译", f.model, modelB)
+	if !strings.Contains(string(logData), wantLog) {
+		t.Errorf("log missing %q:\n%s", wantLog, logData)
+	}
+}
+
+// TestRetryCancelledTaskAfterModelSwitch: cancelling a translation partway
+// through, switching to model B, and calling Retry keeps the paragraphs
+// translated by model A and only sends the remaining ones to model B.
+func TestRetryCancelledTaskAfterModelSwitch(t *testing.T) {
+	f := newResumeFixture(t)
+	f.prefix = func(m string) string { return fmt.Sprintf("译[%s] ", m) }
+	// Use paragraphs long enough that BatchChars=1000 puts one block per batch,
+	// so we can cancel cleanly after block 0 finishes.
+	longText := strings.Repeat("Attention mechanisms allow modeling of dependencies without regard to distance. ", 10)
+	layout := &engine.Layout{Version: engine.LayoutVersion, Pages: []engine.Page{{W: 612, H: 792}}}
+	for i := range 3 {
+		layout.Blocks = append(layout.Blocks, engine.Block{
+			ID: i, Page: 1, Kind: "text", X: 72, Y: float64(100 + 100*i), W: 400, H: 60,
+			Text: fmt.Sprintf("Paragraph %d: %s", i, longText),
+		})
+	}
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), layout); err != nil {
+		t.Fatal(err)
+	}
+	ts := f.q.settings.Get().Translation
+	ts.BatchChars = 1000
+	ts.Concurrency = 1
+	if err := f.q.settings.SaveTranslation(ts); err != nil {
+		t.Fatal(err)
+	}
+	modelA := f.switchModel(t, "", "model-a")
+
+	secondStarted := make(chan struct{})
+	var taskID string
+	f.onRequest = func(r *http.Request, _ string, ids []string) {
+		if len(ids) == 1 && ids[0] == "1" {
+			close(secondStarted)
+			<-r.Context().Done()
+		}
+	}
+	f.q.Start()
+	t1, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID = t1.ID
+	select {
+	case <-secondStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second batch never started")
+	}
+	f.q.Cancel(taskID)
+	if done := f.wait(t, taskID); done.Status != StatusCancelled {
+		t.Fatalf("after cancel: status %s (%s), want cancelled", done.Status, done.Message)
+	}
+	partial := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if partial == nil || !strings.HasPrefix(partial.Items[0], "译[model-a] ") || len(partial.Items) != 1 {
+		t.Fatalf("partial result after cancel = %+v, want only block 0 by model A", partial)
+	}
+	kept0 := partial.Items[0]
+
+	// Remove cancel hook, switch to model B, and Retry.
+	f.mu.Lock()
+	f.onRequest = nil
+	f.asked = nil
+	f.mu.Unlock()
+	modelB := f.switchModel(t, "ProviderB", "model-b")
+
+	if err := f.q.Retry(taskID); err != nil {
+		t.Fatal(err)
+	}
+	done := f.wait(t, taskID)
+	if done.Status != StatusCompleted || done.Model != modelB {
+		t.Fatalf("retried task = %+v, want completed with model %q", done, modelB)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "1,2" {
+		t.Fatalf("Retry after model switch asked %q, want 1,2", asked)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || res.Items[0] != kept0 || !strings.HasPrefix(res.Items[1], "译[model-b] ") || !strings.HasPrefix(res.Items[2], "译[model-b] ") {
+		t.Fatalf("final result = %+v", res)
+	}
+	if res.Model != modelB {
+		t.Errorf("res.Model = %q, want %q", res.Model, modelB)
+	}
+	p, _ := f.lib.Get(f.paperID)
+	if tr := p.TranslationFor("zh-Hans"); tr == nil || tr.Model != modelB {
+		t.Errorf("library translation = %+v, want Model %q", tr, modelB)
+	}
+	logData, err := os.ReadFile(LogFile(f.q.logs, f.paperID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLog := fmt.Sprintf("沿用 %s 的 1 段译文，用 %s 补译", modelA, modelB)
+	if !strings.Contains(string(logData), wantLog) {
+		t.Errorf("log missing %q:\n%s", wantLog, logData)
+	}
+}
+
+// TestResumeIncompatibleLayoutHashPreservesFile: when a non-empty saved
+// translation has a different LayoutHash, Resume/TranslateAppendix/Retry fail
+// with the outdated-layout message and leave translation.<lang>.json byte-for-byte
+// untouched without sending any requests.
+func TestResumeIncompatibleLayoutHashPreservesFile(t *testing.T) {
+	f := newResumeFixture(t)
+	old := &engine.Result{
+		Language:   "zh-Hans",
+		Model:      f.model,
+		LayoutHash: "older-layout-hash",
+		Items:      map[int]string{0: "旧版译文 0", 1: "旧版译文 1"},
+		Complete:   true,
+	}
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.lib.SetTranslation(f.paperID, library.Translation{
+		Language: "zh-Hans", Model: f.model, Message: "已完成 2 段", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resPath := filepath.Join(f.lib.Dir(f.paperID), engine.ResultFile("zh-Hans"))
+	beforeBytes, err := os.ReadFile(resPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const wantMsg = "译文基于旧版段落识别，请使用“重新翻译”"
+	f.q.Start()
+
+	// 1. Resume fails and preserves file bytes.
+	t1, err := f.q.Resume(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done1 := f.wait(t, t1.ID)
+	if done1.Status != StatusFailed || done1.Message != wantMsg {
+		t.Fatalf("Resume task = %+v, want failed with %q", done1, wantMsg)
+	}
+
+	// 2. Retry on the failed task fails with the same message.
+	if err := f.q.Retry(t1.ID); err != nil {
+		t.Fatal(err)
+	}
+	done2 := f.wait(t, t1.ID)
+	if done2.Status != StatusFailed || done2.Message != wantMsg {
+		t.Fatalf("Retry task = %+v, want failed with %q", done2, wantMsg)
+	}
+
+	// 3. TranslateAppendix fails with the same message.
+	t3, err := f.q.TranslateAppendix(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done3 := f.wait(t, t3.ID)
+	if done3.Status != StatusFailed || done3.Message != wantMsg {
+		t.Fatalf("TranslateAppendix task = %+v, want failed with %q", done3, wantMsg)
+	}
+
+	f.mu.Lock()
+	askedCount := len(f.asked)
+	f.mu.Unlock()
+	if askedCount != 0 {
+		t.Errorf("sent %d segments to LLM, want 0", askedCount)
+	}
+	afterBytes, err := os.ReadFile(resPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatalf("translation file changed!\nbefore: %s\nafter:  %s", beforeBytes, afterBytes)
+	}
+	p, _ := f.lib.Get(f.paperID)
+	if tr := p.TranslationFor("zh-Hans"); tr == nil || tr.Partial || tr.Model != f.model || tr.Message != "已完成 2 段" {
+		t.Errorf("library translation metadata was altered: %+v", tr)
+	}
+}
+
+// TestResumeEmptyOldResultWithDifferentHashStartsOver: when an old result file
+// has a different LayoutHash but zero translated items, Resume starts over cleanly.
+func TestResumeEmptyOldResultWithDifferentHashStartsOver(t *testing.T) {
+	f := newResumeFixture(t)
+	emptyOld := &engine.Result{
+		Language:   "zh-Hans",
+		Model:      f.model,
+		LayoutHash: "older-layout-hash",
+		Items:      map[int]string{},
+	}
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), emptyOld); err != nil {
+		t.Fatal(err)
+	}
+	f.q.Start()
+	task, err := f.q.Resume(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, task.ID); done.Status != StatusCompleted {
+		t.Fatalf("status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "0,1,2" {
+		t.Fatalf("asked %q, want 0,1,2", asked)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || len(res.Items) != 3 || res.LayoutHash != engine.LoadLayout(f.lib.Dir(f.paperID)).Hash() {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+// TestAddRetranslateAfterModelSwitchStartsOver: Add (重新翻译) still translates
+// all paragraphs from scratch and replaces the old translation after switching models.
+func TestAddRetranslateAfterModelSwitchStartsOver(t *testing.T) {
+	f := newResumeFixture(t)
+	f.prefix = func(m string) string { return fmt.Sprintf("译[%s] ", m) }
+	modelA := f.switchModel(t, "", "model-a")
+	f.q.Start()
+
+	t1, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t1.ID); done.Status != StatusCompleted {
+		t.Fatalf("first run status %s: %s", done.Status, done.Message)
+	}
+	resA := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if resA == nil || resA.Model != modelA {
+		t.Fatalf("after model A: %+v", resA)
+	}
+
+	modelB := f.switchModel(t, "ProviderB", "model-b")
+	f.mu.Lock()
+	f.asked = nil
+	f.mu.Unlock()
+
+	t2, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t2.ID); done.Status != StatusCompleted {
+		t.Fatalf("retranslate status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "0,1,2" {
+		t.Fatalf("Add after model switch asked %q, want 0,1,2", asked)
+	}
+	resB := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if resB == nil || resB.Model != modelB || len(resB.Items) != 3 {
+		t.Fatalf("after retranslate: %+v", resB)
+	}
+	for i := range 3 {
+		if !strings.HasPrefix(resB.Items[i], "译[model-b] ") {
+			t.Errorf("item %d = %q, want model-b translation", i, resB.Items[i])
+		}
+	}
+	p, _ := f.lib.Get(f.paperID)
+	if tr := p.TranslationFor("zh-Hans"); tr == nil || tr.Model != modelB {
+		t.Errorf("library translation = %+v, want Model %q", tr, modelB)
+	}
+	logData, err := os.ReadFile(LogFile(f.q.logs, f.paperID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logData), "沿用") {
+		t.Errorf("retranslate log should not mention carry-over:\n%s", logData)
 	}
 }
