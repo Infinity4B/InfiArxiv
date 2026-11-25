@@ -70,6 +70,7 @@ const OVERSCAN = 10;
 export interface LibraryPageHost {
   openPaper: (id: string) => void;
   openPaperNotes?: (id: string) => void;
+  openPaperAnnotations?: (id: string) => void;
   openPaperInBackground?: (id: string) => void;
   openManyInBackground?: (ids: string[]) => void;
   isPaperInTab?: (id: string) => boolean;
@@ -777,6 +778,29 @@ export class LibraryPage {
           ),
         );
       }
+      case "annotations": {
+        const count = p.annotationCount ?? 0;
+        if (!count) return h("div", attrs, h("span.muted", "—"));
+        return h(
+          "div",
+          attrs,
+          h(
+            "button.tag.ann-badge-pill",
+            {
+              type: "button",
+              title: `${count} 条批注（点击查看）`,
+              onclick: (e: MouseEvent) => {
+                e.stopPropagation();
+                if (this.host.openPaperAnnotations) this.host.openPaperAnnotations(p.id);
+                else if (this.host.openPaperNotes) this.host.openPaperNotes(p.id);
+                else this.host.openPaper(p.id);
+              },
+            },
+            icon("highlighter", 11),
+            String(count),
+          ),
+        );
+      }
     }
   }
 
@@ -1199,6 +1223,9 @@ export class LibraryPage {
     }
     metaRows.push(["发表日期", formatDate(p.published)]);
     metaRows.push(["页数与进度", progText]);
+    if ((p.annotationCount ?? 0) > 0) {
+      metaRows.push(["批注", `${p.annotationCount} 条`]);
+    }
     metaRows.push(["加入时间", h("span", { title: formatDateTime(p.addedAt) }, formatDateTime(p.addedAt))]);
     metaRows.push(["最近打开", p.openedAt ? h("span", { title: formatDateTime(p.openedAt) }, formatDateTime(p.openedAt)) : "尚未打开"]);
 

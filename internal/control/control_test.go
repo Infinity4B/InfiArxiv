@@ -330,6 +330,24 @@ func TestSocketPermissionsAndRoundTrip(t *testing.T) {
 		t.Fatalf("exported markdown missing: %v", err)
 	}
 
+	// Annotations list over control socket.
+	if _, err := lib.SaveAnnotation(id, library.Annotation{
+		ID:      "ann-ctl-1",
+		Kind:    "highlight",
+		Color:   "yellow",
+		Side:    "original",
+		Page:    2,
+		Rects:   [][4]float64{{10, 20, 100, 30}},
+		Text:    "highlighted sentence",
+		Comment: "important",
+	}); err != nil {
+		t.Fatalf("SaveAnnotation: %v", err)
+	}
+	al, err := client.AnnotationsList(ctx, AnnotationsListRequest{Ref: id})
+	if err != nil || al.Count != 1 || len(al.Annotations) != 1 || al.Annotations[0].ID != "ann-ctl-1" {
+		t.Fatalf("AnnotationsList = %+v, err=%v", al, err)
+	}
+
 	if err := srv.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}

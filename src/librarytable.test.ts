@@ -136,6 +136,8 @@ describe("sortLibraryPapers", () => {
     expect(sortLibraryPapers(papers, "translations", "desc").map((x) => x.id)).toEqual(["b", "a", "c"]);
     expect(sortLibraryPapers(papers, "categories", "asc").map((x) => x.id)).toEqual(["b", "a", "c"]);
     expect(sortLibraryPapers(papers, "tags", "asc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    const annotated = [p({ id: "x", annotationCount: 2 }), p({ id: "y", annotationCount: 5 }), p({ id: "z" })];
+    expect(sortLibraryPapers(annotated, "annotations", "desc").map((x) => x.id)).toEqual(["y", "x", "z"]);
   });
 });
 
@@ -152,7 +154,7 @@ describe("column persistence", () => {
     saveVisibleColumns(storage, ["translations", "year"]);
     expect(loadVisibleColumns(storage)).toEqual(["title", "year", "translations"]);
     expect(normalizeColumns(["bogus"])).toEqual(["title"]);
-    expect(ALL_COLUMNS.length).toBe(11);
+    expect(ALL_COLUMNS.length).toBe(12);
   });
 });
 

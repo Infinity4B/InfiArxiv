@@ -1,6 +1,6 @@
 // The settings dialog: model services, translation, questions, the app's
 // appearance, where the library folder is, and syncing it.
-import { FONT_FAMILIES, THEMES, TRANSLATION_FONTS, fontOf, linkPreviewOf, themeOf, type Theme, type TranslationFont } from "./appearance";
+import { FONT_FAMILIES, THEMES, TRANSLATION_FONTS, autoNoteHighlightOf, fontOf, linkPreviewOf, themeOf, type Theme, type TranslationFont } from "./appearance";
 import { ensureAll } from "./autopdf";
 import { autoFill, fillUses, presetFor, testModelFor, unset, usable } from "./firstsetup";
 import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate";
@@ -721,6 +721,7 @@ function appearancePane(pane: HTMLElement): PaneForm {
     h("span.font-choice", h("span", text), h("span.font-sample", { style: { fontFamily: FONT_FAMILIES[v] } }, FONT_SAMPLE)),
   );
   const linkPreview = h("input", { type: "checkbox", checked: linkPreviewOf(a), onchange: () => void save() });
+  const autoNoteHighlight = h("input", { type: "checkbox", checked: autoNoteHighlightOf(a), onchange: () => void save() });
   const picked = <T extends string>(els: HTMLElement[]) => els.map((l) => l.querySelector("input")!).find((i) => i.checked)?.value as T;
   const pick = (els: HTMLElement[], v: string) => {
     for (const l of els) {
@@ -733,9 +734,21 @@ function appearancePane(pane: HTMLElement): PaneForm {
   let saving = Promise.resolve();
   const save = () =>
     (saving = saving.then(async () => {
-      const next = { theme: picked<Theme>(themes), translationFont: picked<TranslationFont>(fonts), linkPreview: linkPreview.checked };
+      const next = {
+        theme: picked<Theme>(themes),
+        translationFont: picked<TranslationFont>(fonts),
+        linkPreview: linkPreview.checked,
+        autoNoteHighlight: autoNoteHighlight.checked,
+      };
       const cur = settings.value!.appearance;
-      if (next.theme === themeOf(cur) && next.translationFont === fontOf(cur) && next.linkPreview === linkPreviewOf(cur)) return;
+      if (
+        next.theme === themeOf(cur) &&
+        next.translationFont === fontOf(cur) &&
+        next.linkPreview === linkPreviewOf(cur) &&
+        next.autoNoteHighlight === autoNoteHighlightOf(cur)
+      ) {
+        return;
+      }
       const ok = await run(async () => {
         await SettingsService.saveAppearance(next);
         return true;
@@ -749,6 +762,7 @@ function appearancePane(pane: HTMLElement): PaneForm {
       pick(themes, themeOf(now));
       pick(fonts, fontOf(now));
       linkPreview.checked = linkPreviewOf(now);
+      autoNoteHighlight.checked = autoNoteHighlightOf(now);
     }));
   const group = (label: string, choices: HTMLElement[], hint: string) =>
     h(
@@ -772,6 +786,8 @@ function appearancePane(pane: HTMLElement): PaneForm {
       h("span.field-label", "阅读"),
       h("label.check", linkPreview, " 悬停预览链接"),
       h("span.field-hint", "鼠标停留在论文中的引用、图表、章节、公式等内部链接上时，弹出目标位置预览；点击预览窗可跳转。"),
+      h("label.check", autoNoteHighlight, " 划线自动记入笔记"),
+      h("span.field-hint", "在原文或译文上新增、编辑或删除划线与批注时，自动同步到该论文的笔记（notes.md）中「## 摘录」小节。"),
     ),
   );
   return { dirty: () => false, save: async () => (await saving, true) };

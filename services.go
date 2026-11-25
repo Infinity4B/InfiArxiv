@@ -748,9 +748,26 @@ func (*LibraryService) SaveAs(ctx context.Context, id, file, name string) (bool,
 		return false, err
 	}
 	src := filepath.Join(c.lib.Dir(id), filepath.Base(file))
-	if _, err := os.Stat(src); err != nil {
-		return false, errors.New("文件不存在")
+	data, err := os.ReadFile(src)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, errors.New("文件不存在")
+		}
+		return false, err
 	}
+	return savePDFBytesDialog(ctx, data, name)
+}
+
+// SaveBytesAs prompts the user for a destination and writes PDF bytes there.
+// Used when exporting PDFs with embedded highlights without overwriting cached files.
+func (*LibraryService) SaveBytesAs(ctx context.Context, data []byte, name string) (bool, error) {
+	if len(data) < 5 || string(data[:5]) != "%PDF-" {
+		return false, errors.New("生成的 PDF 无效")
+	}
+	return savePDFBytesDialog(ctx, data, name)
+}
+
+func savePDFBytesDialog(ctx context.Context, data []byte, name string) (bool, error) {
 	name = strings.Map(func(r rune) rune {
 		if strings.ContainsRune(`/\:*?"<>|`, r) || r < 32 {
 			return '_'
@@ -771,10 +788,6 @@ func (*LibraryService) SaveAs(ctx context.Context, id, file, name string) (bool,
 		Filters:     []mygo.FileFilter{{Name: "PDF", Extensions: []string{"pdf"}}},
 	})
 	if err != nil || dest == "" {
-		return false, err
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
 		return false, err
 	}
 	if err := os.WriteFile(dest, data, 0o644); err != nil {

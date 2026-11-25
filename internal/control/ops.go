@@ -422,3 +422,24 @@ func (h *LocalHandler) NoteExport(_ context.Context, req NoteExportRequest) (Not
 		Images:       imgs,
 	}, nil
 }
+
+func (h *LocalHandler) AnnotationsList(_ context.Context, req AnnotationsListRequest) (AnnotationsListResponse, error) {
+	p, err := ResolvePaper(h.Lib.List(), req.Ref)
+	if err != nil {
+		return AnnotationsListResponse{}, err
+	}
+	anns, err := h.Lib.Annotations(p.ID)
+	if err != nil {
+		return AnnotationsListResponse{}, err
+	}
+	if anns == nil {
+		anns = []library.Annotation{}
+	}
+	return AnnotationsListResponse{
+		ID:          p.ID,
+		Title:       p.Title,
+		Path:        h.Lib.AnnotationsPath(p.ID),
+		Count:       len(anns),
+		Annotations: anns,
+	}, nil
+}

@@ -129,6 +129,12 @@ func (c *Client) NoteExport(ctx context.Context, req NoteExportRequest) (NoteExp
 	return out, err
 }
 
+func (c *Client) AnnotationsList(ctx context.Context, req AnnotationsListRequest) (AnnotationsListResponse, error) {
+	var out AnnotationsListResponse
+	err := c.do(ctx, c.http, http.MethodPost, "/v1/annotations/list", req, &out)
+	return out, err
+}
+
 func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {

@@ -46,12 +46,20 @@ export function linkPreviewOf(a: Partial<AppearanceSettings> | undefined): boole
   return a?.linkPreview !== false;
 }
 
+/** autoNoteHighlightOf reports whether new highlights automatically append to notes.md. */
+export function autoNoteHighlightOf(a: Partial<AppearanceSettings> | undefined): boolean {
+  return a?.autoNoteHighlight !== false;
+}
+
 /** The font translations are set in now. The reader fits translations in
  * it, and exported PDFs are set in it. */
 export const translationFont = new Signal<TranslationFont>(DEFAULT_FONT);
 
 /** Whether hovering an internal link shows a preview of its target. */
 export const linkPreviewEnabled = new Signal<boolean>(true);
+
+/** Whether creating a highlight/annotation automatically records it in notes.md. */
+export const autoNoteHighlightEnabled = new Signal<boolean>(true);
 
 /** pdfFontOf is the font of the PDFs kept with a translation: those made
  * before the font could be chosen (no pdfFont) are in Songti. */
@@ -73,6 +81,7 @@ export function applyAppearance(s: Pick<Settings, "appearance"> | null, root?: H
   const a = s?.appearance;
   const font = fontOf(a);
   const preview = linkPreviewOf(a);
+  const autoNote = autoNoteHighlightOf(a);
   root ??= typeof document === "undefined" ? undefined : document.documentElement;
   if (root) {
     const theme = themeOf(a);
@@ -82,6 +91,7 @@ export function applyAppearance(s: Pick<Settings, "appearance"> | null, root?: H
   }
   if (translationFont.value !== font) translationFont.set(font);
   if (linkPreviewEnabled.value !== preview) linkPreviewEnabled.set(preview);
+  if (autoNoteHighlightEnabled.value !== autoNote) autoNoteHighlightEnabled.set(autoNote);
 }
 
 settings.on((s) => applyAppearance(s), true);

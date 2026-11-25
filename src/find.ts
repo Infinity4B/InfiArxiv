@@ -255,7 +255,11 @@ const highlights: { set(name: string, h: Highlight): void } | undefined =
 let marks: { all: Highlight; current: Highlight } | null = null;
 function markSets() {
   if (!marks && highlights) {
-    marks = { all: new Highlight(), current: new Highlight() };
+    const all = new Highlight();
+    const current = new Highlight();
+    all.priority = 10;
+    current.priority = 11;
+    marks = { all, current };
     highlights.set("find-match", marks.all);
     highlights.set("find-current", marks.current);
   }

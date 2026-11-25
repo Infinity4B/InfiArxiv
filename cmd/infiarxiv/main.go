@@ -147,6 +147,8 @@ func run(ctx context.Context, rawArgs []string, env *cliEnv) error {
 		return cmdBib(ctx, subArgs, env, resolveCtx)
 	case "notes":
 		return cmdNotes(ctx, subArgs, env, resolveCtx)
+	case "annotations":
+		return cmdAnnotations(ctx, subArgs, env, resolveCtx)
 	case "skill":
 		return cmdSkill(ctx, subArgs, env, resolveCtx)
 	default:
@@ -1118,6 +1120,117 @@ func cmdNotes(ctx context.Context, args []string, env *cliEnv, res ctxResolver) 
 	}
 }
 
+type AnnotationsExportMarkdownOutput struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Format  string `json:"format"`
+	Count   int    `json:"count"`
+	Content string `json:"content"`
+}
+
+func cmdAnnotations(ctx context.Context, args []string, env *cliEnv, res ctxResolver) error {
+	usage := `用法：
+  infiarxiv annotations list <id> [--json]
+  infiarxiv annotations export <id> [--format md|json] [--json]`
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		fmt.Fprintln(env.stdout, usage)
+		return nil
+	}
+	sub := args[0]
+	subArgs := args[1:]
+	switch sub {
+	case "list":
+		pf, err := parseArgs(subArgs)
+		if err != nil {
+			return err
+		}
+		if pf.Bool("help") {
+			fmt.Fprintln(env.stdout, "用法：infiarxiv annotations list <id> [--json]")
+			return nil
+		}
+		if len(pf.args) != 1 {
+			return errors.New("用法：infiarxiv annotations list <id>")
+		}
+		dataDir, asJSON, _, err := res(pf)
+		if err != nil {
+			return err
+		}
+		req := control.AnnotationsListRequest{Ref: pf.args[0]}
+		return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
+			var resp control.AnnotationsListResponse
+			if client != nil {
+				resp, err = client.AnnotationsList(ctx, req)
+			} else {
+				resp, err = local.AnnotationsList(ctx, req)
+			}
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writeJSON(env.stdout, resp)
+			}
+			printAnnotationsList(env.stdout, resp)
+			return nil
+		})
+	case "export":
+		pf, err := parseArgs(subArgs, flagDef{name: "format", kind: flagString})
+		if err != nil {
+			return err
+		}
+		if pf.Bool("help") {
+			fmt.Fprintln(env.stdout, "用法：infiarxiv annotations export <id> [--format md|json] [--json]")
+			return nil
+		}
+		if len(pf.args) != 1 {
+			return errors.New("用法：infiarxiv annotations export <id> [--format md|json]")
+		}
+		dataDir, asJSON, _, err := res(pf)
+		if err != nil {
+			return err
+		}
+		format := strings.ToLower(strings.TrimSpace(pf.String("format")))
+		if format == "" {
+			if asJSON {
+				format = "json"
+			} else {
+				format = "md"
+			}
+		}
+		if format != "md" && format != "json" {
+			return fmt.Errorf("不支持的导出格式：%s（可用：md、json）", format)
+		}
+		req := control.AnnotationsListRequest{Ref: pf.args[0]}
+		return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
+			var resp control.AnnotationsListResponse
+			if client != nil {
+				resp, err = client.AnnotationsList(ctx, req)
+			} else {
+				resp, err = local.AnnotationsList(ctx, req)
+			}
+			if err != nil {
+				return err
+			}
+			if format == "json" {
+				return writeJSON(env.stdout, resp)
+			}
+			md := formatAnnotationsMarkdown(resp)
+			if asJSON {
+				return writeJSON(env.stdout, AnnotationsExportMarkdownOutput{
+					ID:      resp.ID,
+					Title:   resp.Title,
+					Format:  "md",
+					Count:   resp.Count,
+					Content: md,
+				})
+			}
+			_, err = io.WriteString(env.stdout, md)
+			return err
+		})
+	default:
+		return fmt.Errorf("未知子命令：annotations %s（可用：list、export）", sub)
+	}
+}
+
 func cmdSkill(_ context.Context, args []string, env *cliEnv, res ctxResolver) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(env.stdout, "用法：\n  infiarxiv skill install [--dir ~/.claude/skills] [--json]\n  infiarxiv skill print [--json]")
@@ -1229,6 +1342,8 @@ func printUsage(w io.Writer) {
   notes path <id>      输出论文 notes.md 路径
   notes append <id>    向论文笔记末尾追加内容 [--file F | stdin]
   notes export <id>    导出笔记和引用的图片 [--out DIR]
+  annotations list <id>            列出论文的划线与批注
+  annotations export <id>          导出批注 [--format md|json]
   skill install        安装 agent skill [--dir ~/.claude/skills]
   skill print          打印 agent skill 内容
 `)

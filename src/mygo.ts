@@ -4,10 +4,40 @@ import { call, event, type Channel } from "mygo-runtime";
 
 // ---- Types ----
 
+export interface Annotation {
+  id: string;
+  kind: string;
+  color: string;
+  side: string;
+  page: number;
+  rects?: number[][];
+  segment?: string;
+  range?: number[];
+  spans?: AnnotationSpan[];
+  language?: string;
+  text: string;
+  comment?: string;
+  createdAt: string;
+  modifiedAt: string;
+  deleted: boolean;
+}
+
+/** AnnotationChangedInfo identifies which paper's annotations changed. */
+export interface AnnotationChangedInfo {
+  paperId: string;
+  source?: string;
+}
+
+export interface AnnotationSpan {
+  segment: string;
+  range: number[];
+}
+
 export interface AppearanceSettings {
   theme: string;
   translationFont: string;
   linkPreview: boolean;
+  autoNoteHighlight: boolean;
 }
 
 export interface AskSettings {
@@ -165,6 +195,7 @@ export interface LibraryPaper {
   translations: Translation[];
   tags?: string[];
   hasNotes?: boolean;
+  annotationCount?: number;
 }
 
 /**
@@ -721,6 +752,13 @@ export const LibraryService = {
     return call("LibraryService.SaveAs", id, file, name);
   },
   /**
+   * SaveBytesAs prompts the user for a destination and writes PDF bytes there.
+   * Used when exporting PDFs with embedded highlights without overwriting cached files.
+   */
+  saveBytesAs(data: string, name: string): Promise<boolean> {
+    return call("LibraryService.SaveBytesAs", data, name);
+  },
+  /**
    * SaveText stores the page texts the viewer extracted, for questions.
    * kind is "original" or "translated-<language>".
    */
@@ -983,6 +1021,22 @@ export const NotesService = {
   },
 } as const;
 
+/** AnnotationsService exposes per-paper highlights and annotations to the frontend. */
+export const AnnotationsService = {
+  /** Delete soft-deletes an annotation (sets deleted=true tombstone) in <paperID>/annotations.json. */
+  delete(paperID: string, annotationID: string): Promise<void> {
+    return call("AnnotationsService.Delete", paperID, annotationID);
+  },
+  /** List returns all non-deleted annotations for paperID sorted by page and creation time. */
+  list(paperID: string): Promise<Annotation[]> {
+    return call("AnnotationsService.List", paperID);
+  },
+  /** Save creates or updates an annotation in <paperID>/annotations.json. */
+  save(paperID: string, item: Annotation): Promise<Annotation> {
+    return call("AnnotationsService.Save", paperID, item);
+  },
+} as const;
+
 /** SyncService syncs the library folder over WebDAV. */
 export const SyncService = {
   /** Cancel stops the sync that runs; what it did so far is kept. */
@@ -1059,6 +1113,12 @@ export const events = {
   settingsOpen: event<string>("settings:open"),
   /** LibraryMoving reports how far moving the library folder got, in bytes. */
   libraryMoving: event<MoveProgress>("library:moving"),
+  /**
+   * AnnotationChanged tells the page that a paper's annotations.json changed
+   * outside the current editor (e.g. via WebDAV sync or another trigger).
+   * PaperID == "" means a sync may have changed multiple papers' annotations.
+   */
+  annotationChanged: event<AnnotationChangedInfo>("annotation:changed"),
   /**
    * CategoriesChanged is sent with the library's categories, in order,
    * whenever they or the papers in them change.

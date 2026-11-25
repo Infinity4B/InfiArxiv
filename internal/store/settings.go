@@ -89,6 +89,9 @@ type AppearanceSettings struct {
 	TranslationFont string `json:"translationFont"`
 	// LinkPreview pops up a preview of an internal link's target on hover.
 	LinkPreview bool `json:"linkPreview"`
+	// AutoNoteHighlight automatically appends newly created highlights and
+	// annotations to the paper's notes.md.
+	AutoNoteHighlight bool `json:"autoNoteHighlight"`
 }
 
 // The themes, and the fonts translations may be set in.
@@ -146,7 +149,7 @@ func defaults() Settings {
 		Sync: SyncSettings{Folder: DefaultSyncFolder, OnStart: true, OnQuit: true, Interval: 30},
 		// Songti, which suits papers, as exported PDFs were set in before
 		// the font could be chosen.
-		Appearance: AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti, LinkPreview: true},
+		Appearance: AppearanceSettings{Theme: ThemeSystem, TranslationFont: FontSongti, LinkPreview: true, AutoNoteHighlight: true},
 	}
 }
 

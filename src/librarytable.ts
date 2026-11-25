@@ -23,7 +23,8 @@ export type ColumnKey =
   | "openedAt"
   | "progress"
   | "translations"
-  | "notes";
+  | "notes"
+  | "annotations";
 
 export interface ColumnDef {
   readonly key: ColumnKey;
@@ -47,6 +48,7 @@ export const ALL_COLUMNS: readonly ColumnDef[] = [
   { key: "progress", label: "页数 / 进度", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
   { key: "translations", label: "译文", width: 52, minWidth: 48, defaultVisible: true, defaultDir: "desc" },
   { key: "notes", label: "笔记", width: 48, minWidth: 44, defaultVisible: true, defaultDir: "desc" },
+  { key: "annotations", label: "批注", width: 54, minWidth: 48, defaultVisible: true, defaultDir: "desc" },
 ];
 
 export const DEFAULT_COLUMNS: readonly ColumnKey[] = ALL_COLUMNS.filter((c) => c.defaultVisible).map((c) => c.key);
@@ -127,6 +129,7 @@ export function sidebarRowTooltip(p: LibraryPaper): string {
   if (p.arxivId) meta.push(`arXiv:${p.arxivId}${p.version ?? ""}`);
   if (readingProgress(p) !== null) meta.push(`读到第 ${p.lastPage} / ${p.pages} 页`);
   if (p.hasNotes) meta.push("有笔记");
+  if ((p.annotationCount ?? 0) > 0) meta.push(`${p.annotationCount} 条批注`);
   return meta.length ? `${title}\n${meta.join(" · ")}` : title;
 }
 
@@ -340,6 +343,12 @@ export function compareLibraryPapers(a: LibraryPaper, b: LibraryPaper, col: Colu
       const na = a.hasNotes ? 1 : 0;
       const nb = b.hasNotes ? 1 : 0;
       c = (na - nb) * mul;
+      break;
+    }
+    case "annotations": {
+      const aa = a.annotationCount ?? 0;
+      const ab = b.annotationCount ?? 0;
+      c = (aa - ab) * mul;
       break;
     }
   }

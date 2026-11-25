@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,21 +19,22 @@ import (
 // PaperSummary is the stable JSON representation used by list, search, add,
 // import, tag add/rm, and star/unstar.
 type PaperSummary struct {
-	ID           string   `json:"id"`
-	ArxivID      string   `json:"arxivId,omitempty"`
-	Version      string   `json:"version,omitempty"`
-	Title        string   `json:"title"`
-	Authors      []string `json:"authors"`
-	Categories   []string `json:"categories"`
-	Published    string   `json:"published,omitempty"`
-	Starred      bool     `json:"starred"`
-	Tags         []string `json:"tags"`
-	AddedAt      string   `json:"addedAt"`
-	OpenedAt     string   `json:"openedAt,omitempty"`
-	LastPage     int      `json:"lastPage,omitempty"`
-	Pages        int      `json:"pages,omitempty"`
-	Translations []string `json:"translations"`
-	HasNotes     bool     `json:"hasNotes,omitempty"`
+	ID              string   `json:"id"`
+	ArxivID         string   `json:"arxivId,omitempty"`
+	Version         string   `json:"version,omitempty"`
+	Title           string   `json:"title"`
+	Authors         []string `json:"authors"`
+	Categories      []string `json:"categories"`
+	Published       string   `json:"published,omitempty"`
+	Starred         bool     `json:"starred"`
+	Tags            []string `json:"tags"`
+	AddedAt         string   `json:"addedAt"`
+	OpenedAt        string   `json:"openedAt,omitempty"`
+	LastPage        int      `json:"lastPage,omitempty"`
+	Pages           int      `json:"pages,omitempty"`
+	Translations    []string `json:"translations"`
+	HasNotes        bool     `json:"hasNotes,omitempty"`
+	AnnotationCount int      `json:"annotationCount,omitempty"`
 }
 
 // TranslationDetail is one translation entry inside PaperDetail.
@@ -71,6 +73,7 @@ type PaperDetail struct {
 	Dir             string              `json:"dir"`
 	PDFPath         string              `json:"pdfPath"`
 	HasNotes        bool                `json:"hasNotes,omitempty"`
+	AnnotationCount int                 `json:"annotationCount,omitempty"`
 	Translations    []TranslationDetail `json:"translations"`
 }
 
@@ -146,21 +149,22 @@ func toSummary(p library.Paper) PaperSummary {
 		langs = append(langs, tr.Language)
 	}
 	return PaperSummary{
-		ID:           p.ID,
-		ArxivID:      p.ArxivID,
-		Version:      p.Version,
-		Title:        p.Title,
-		Authors:      nonNilStrings(p.Authors),
-		Categories:   nonNilStrings(p.Categories),
-		Published:    p.Published,
-		Starred:      p.Starred,
-		Tags:         nonNilStrings(p.Tags),
-		AddedAt:      formatTime(p.AddedAt),
-		OpenedAt:     formatTime(p.OpenedAt),
-		LastPage:     p.LastPage,
-		Pages:        p.Pages,
-		Translations: langs,
-		HasNotes:     p.HasNotes,
+		ID:              p.ID,
+		ArxivID:         p.ArxivID,
+		Version:         p.Version,
+		Title:           p.Title,
+		Authors:         nonNilStrings(p.Authors),
+		Categories:      nonNilStrings(p.Categories),
+		Published:       p.Published,
+		Starred:         p.Starred,
+		Tags:            nonNilStrings(p.Tags),
+		AddedAt:         formatTime(p.AddedAt),
+		OpenedAt:        formatTime(p.OpenedAt),
+		LastPage:        p.LastPage,
+		Pages:           p.Pages,
+		Translations:    langs,
+		HasNotes:        p.HasNotes,
+		AnnotationCount: p.AnnotationCount,
 	}
 }
 
@@ -225,6 +229,7 @@ func toDetail(p library.Paper, libraryDir string) PaperDetail {
 		Dir:             dir,
 		PDFPath:         filepath.Join(dir, filepath.Base(pdfFile)),
 		HasNotes:        p.HasNotes,
+		AnnotationCount: p.AnnotationCount,
 		Translations:    trs,
 	}
 }
@@ -308,6 +313,9 @@ func printPaperDetail(w io.Writer, d PaperDetail) {
 	}
 	fmt.Fprintf(w, "目录:     %s\n", d.Dir)
 	fmt.Fprintf(w, "PDF:      %s\n", d.PDFPath)
+	if d.AnnotationCount > 0 {
+		fmt.Fprintf(w, "批注:     %d 条\n", d.AnnotationCount)
+	}
 	if len(d.Translations) > 0 {
 		var parts []string
 		for _, tr := range d.Translations {
@@ -346,6 +354,58 @@ func printArxivResults(w io.Writer, res arxiv.SearchResult) {
 			fmt.Fprintf(w, "               %s\n", authors)
 		}
 	}
+}
+
+func printAnnotationsList(w io.Writer, resp control.AnnotationsListResponse) {
+	if len(resp.Annotations) == 0 {
+		fmt.Fprintln(w, "该论文还没有批注。")
+		return
+	}
+	fmt.Fprintf(w, "%s（%d 条批注）：\n", resp.Title, resp.Count)
+	for _, a := range resp.Annotations {
+		side := "原文"
+		if a.Side == "translation" {
+			side = "译文"
+		}
+		fmt.Fprintf(w, "\n- [%s] 第 %d 页 · %s · %s · %s\n", a.ID, a.Page, side, a.Kind, a.Color)
+		if a.Text != "" {
+			for _, line := range strings.Split(strings.TrimSpace(a.Text), "\n") {
+				fmt.Fprintf(w, "  > %s\n", line)
+			}
+		}
+		if strings.TrimSpace(a.Comment) != "" {
+			fmt.Fprintf(w, "  批注：%s\n", strings.TrimSpace(a.Comment))
+		}
+	}
+}
+
+func formatAnnotationsMarkdown(resp control.AnnotationsListResponse) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s — 批注\n", resp.Title)
+	if len(resp.Annotations) == 0 {
+		b.WriteString("\n暂无批注。\n")
+		return b.String()
+	}
+	for _, a := range resp.Annotations {
+		b.WriteString("\n")
+		text := strings.TrimSpace(a.Text)
+		if text != "" {
+			for _, line := range strings.Split(text, "\n") {
+				if strings.TrimSpace(line) == "" {
+					b.WriteString(">\n")
+				} else {
+					fmt.Fprintf(&b, "> %s\n", line)
+				}
+			}
+		}
+		link := fmt.Sprintf("infiarxiv://paper/%s?page=%d&annotation=%s",
+			url.PathEscape(resp.ID), a.Page, url.QueryEscape(a.ID))
+		fmt.Fprintf(&b, "> — [第 %d 页](%s)\n", a.Page, link)
+		if c := strings.TrimSpace(a.Comment); c != "" {
+			fmt.Fprintf(&b, "\n%s\n", c)
+		}
+	}
+	return b.String()
 }
 
 func printTask(w io.Writer, t translate.Task) {

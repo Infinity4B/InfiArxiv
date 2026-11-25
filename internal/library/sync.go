@@ -24,8 +24,9 @@ func ValidID(id string) bool { return validID(id) }
 func EncodeIndex(papers []Paper) ([]byte, error) {
 	list := slices.Clone(papers)
 	for i := range list {
-		// HasNotes is derived from notes.md on disk, not stored in library.json.
+		// HasNotes and AnnotationCount are derived from disk, not stored in library.json.
 		list[i].HasNotes = false
+		list[i].AnnotationCount = 0
 	}
 	slices.SortFunc(list, func(a, b Paper) int {
 		if c := b.AddedAt.Compare(a.AddedAt); c != 0 {
