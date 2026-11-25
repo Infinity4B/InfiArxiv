@@ -1,0 +1,233 @@
+import { describe, expect, it } from "vitest";
+import type { LibraryPaper } from "./mygo";
+import {
+  ALL_COLUMNS,
+  DEFAULT_COLUMNS,
+  defaultLibraryFilter,
+  extractArxivId,
+  filterLibraryPapers,
+  formatBibTeX,
+  loadVisibleColumns,
+  matchesTags,
+  normalizeColumns,
+  paperYear,
+  readingStatus,
+  saveVisibleColumns,
+  sidebarRowTooltip,
+  sortLibraryPapers,
+  tagColorInfo,
+  virtualRange,
+} from "./librarytable";
+
+function p(over: Partial<LibraryPaper> & { id: string }): LibraryPaper {
+  return {
+    title: `Paper ${over.id}`,
+    authors: [],
+    abstract: "",
+    categories: [],
+    file: "paper.pdf",
+    starred: false,
+    addedAt: "2025-01-01T00:00:00Z",
+    translations: [],
+    ...over,
+  };
+}
+
+describe("readingStatus", () => {
+  it("derives unread, reading, and finished from lastPage and pages", () => {
+    expect(readingStatus(p({ id: "a" }))).toBe("unread");
+    expect(readingStatus(p({ id: "a", lastPage: 0, pages: 20 }))).toBe("unread");
+    expect(readingStatus(p({ id: "a", lastPage: 1, pages: 20 }))).toBe("reading");
+    expect(readingStatus(p({ id: "a", lastPage: 5 }))).toBe("reading");
+    expect(readingStatus(p({ id: "a", lastPage: 20, pages: 20 }))).toBe("finished");
+    expect(readingStatus(p({ id: "a", lastPage: 25, pages: 20 }))).toBe("finished");
+    expect(readingStatus(p({ id: "a", lastPage: 1, pages: 1 }))).toBe("finished");
+  });
+});
+
+describe("matchesTags", () => {
+  it("supports all (AND) and any (OR) tag combination filters", () => {
+    expect(matchesTags(undefined, [], "all")).toBe(true);
+    expect(matchesTags(undefined, ["A"], "all")).toBe(false);
+    expect(matchesTags(["A", "B"], ["A", "B"], "all")).toBe(true);
+    expect(matchesTags(["A"], ["A", "B"], "all")).toBe(false);
+    expect(matchesTags(["A"], ["A", "B"], "any")).toBe(true);
+    expect(matchesTags(["C"], ["A", "B"], "any")).toBe(false);
+  });
+});
+
+describe("filterLibraryPapers", () => {
+  const papers = [
+    p({
+      id: "1",
+      title: "H$_2$O: Heavy-Hitter Oracle for KV Cache",
+      authors: ["Zhenyu Zhang", "Ying Sheng"],
+      abstract: "We study $O(n^2)$ attention eviction in LLMs.",
+      arxivId: "2306.14048",
+      version: "v2",
+      tags: ["KV Cache", "推理加速"],
+      starred: true,
+      lastPage: 10,
+      pages: 10,
+      translations: [{ language: "zh-Hans", review: false, message: "", model: "m", createdAt: "2025-01-02T00:00:00Z" }],
+    }),
+    p({
+      id: "2",
+      title: "FlashAttention: Fast and Memory-Efficient Exact Attention",
+      authors: ["Tri Dao"],
+      abstract: "IO-aware exact attention algorithm.",
+      arxivId: "2205.14135",
+      tags: ["推理加速"],
+      starred: false,
+      lastPage: 4,
+      pages: 20,
+      translations: [],
+    }),
+    p({
+      id: "local-1",
+      title: "My Local Draft",
+      authors: ["Alice"],
+      abstract: "Notes on speculative decoding.",
+      tags: ["对齐"],
+      starred: false,
+      translations: [],
+    }),
+  ];
+
+  it("filters by keyword across title (including TeX), authors, abstract, and arxivId", () => {
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "H2O" }).map((x) => x.id)).toEqual(["1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "tri dao" }).map((x) => x.id)).toEqual(["2"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "speculative" }).map((x) => x.id)).toEqual(["local-1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "2205.14135" }).map((x) => x.id)).toEqual(["2"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "o(n2)" }).map((x) => x.id)).toEqual(["1"]);
+  });
+
+  it("filters by multiple tags (all vs any), star, reading status, and translation", () => {
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, tags: ["KV Cache", "推理加速"], tagMode: "all" }).map((x) => x.id)).toEqual(["1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, tags: ["KV Cache", "对齐"], tagMode: "any" }).map((x) => x.id)).toEqual(["1", "local-1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, starred: true }).map((x) => x.id)).toEqual(["1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, reading: "unread" }).map((x) => x.id)).toEqual(["local-1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, reading: "reading" }).map((x) => x.id)).toEqual(["2"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, reading: "finished" }).map((x) => x.id)).toEqual(["1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, translation: "yes" }).map((x) => x.id)).toEqual(["1"]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, translation: "no" }).map((x) => x.id)).toEqual(["2", "local-1"]);
+  });
+});
+
+describe("sortLibraryPapers", () => {
+  const papers = [
+    p({ id: "a", title: "Beta", authors: ["Zoe"], published: "2022-05-01T00:00:00Z", arxivId: "2205.00001", addedAt: "2025-01-01T00:00:00Z", openedAt: "2025-02-01T00:00:00Z", lastPage: 2, pages: 10, categories: ["cs.LG"], tags: ["B"] }),
+    p({ id: "b", title: "Alpha", authors: ["Amy"], published: "2024", arxivId: "2401.00001", addedAt: "2025-03-01T00:00:00Z", lastPage: 8, pages: 10, categories: ["cs.CL"], tags: ["A"], translations: [{ language: "zh-Hans", review: false, message: "", model: "m", createdAt: "2025-03-02T00:00:00Z" }] }),
+    p({ id: "c", title: "Gamma", authors: [], published: "", addedAt: "2025-02-01T00:00:00Z" }),
+  ];
+
+  it("sorts by every column and keeps empty values last", () => {
+    expect(sortLibraryPapers(papers, "title", "asc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(sortLibraryPapers(papers, "title", "desc").map((x) => x.id)).toEqual(["c", "a", "b"]);
+    expect(sortLibraryPapers(papers, "authors", "asc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(sortLibraryPapers(papers, "year", "desc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(sortLibraryPapers(papers, "year", "asc").map((x) => x.id)).toEqual(["a", "b", "c"]);
+    expect(sortLibraryPapers(papers, "arxivId", "desc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(sortLibraryPapers(papers, "addedAt", "desc").map((x) => x.id)).toEqual(["b", "c", "a"]);
+    expect(sortLibraryPapers(papers, "openedAt", "desc").map((x) => x.id)).toEqual(["a", "b", "c"]);
+    expect(sortLibraryPapers(papers, "progress", "desc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(sortLibraryPapers(papers, "translations", "desc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(sortLibraryPapers(papers, "categories", "asc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+    expect(sortLibraryPapers(papers, "tags", "asc").map((x) => x.id)).toEqual(["b", "a", "c"]);
+  });
+});
+
+describe("column persistence", () => {
+  it("persists chosen columns and always keeps title in canonical order", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    expect(loadVisibleColumns(storage)).toEqual(DEFAULT_COLUMNS);
+    saveVisibleColumns(storage, ["translations", "year"]);
+    expect(loadVisibleColumns(storage)).toEqual(["title", "year", "translations"]);
+    expect(normalizeColumns(["bogus"])).toEqual(["title"]);
+    expect(ALL_COLUMNS.length).toBe(10);
+  });
+});
+
+describe("BibTeX, arXiv ID detection, tooltip, virtualRange, tagColorInfo", () => {
+  it("formats BibTeX for arXiv and local papers", () => {
+    const bib = formatBibTeX(
+      p({
+        id: "1706.03762",
+        arxivId: "1706.03762",
+        version: "v7",
+        title: "Attention Is All You Need",
+        authors: ["Ashish Vaswani", "Noam Shazeer"],
+        published: "2017-06-12T00:00:00Z",
+        categories: ["cs.CL", "cs.LG"],
+      }),
+    );
+    expect(bib).toContain("@misc{vaswani2017attention,");
+    expect(bib).toContain("eprint={1706.03762}");
+    expect(bib).toContain("archivePrefix={arXiv}");
+    expect(bib).toContain("primaryClass={cs.CL}");
+
+    const localBib = formatBibTeX(p({ id: "local-abc", title: "Local Paper", authors: ["Jane Doe"], published: "2024" }));
+    expect(localBib).toContain("@misc{doe2024local,");
+    expect(localBib).not.toContain("archivePrefix");
+  });
+
+  it("extracts arXiv ID from metadata, links, page text, or bare filename", () => {
+    expect(extractArxivId({ pageText: "arXiv:2306.14048v2 [cs.CL] 25 Jun 2023" })).toEqual({
+      id: "2306.14048",
+      version: "v2",
+      full: "2306.14048v2",
+    });
+    expect(extractArxivId({ metadata: ["Title", "arXiv:hep-th/9901001v1"] })).toEqual({
+      id: "hep-th/9901001",
+      version: "v1",
+      full: "hep-th/9901001v1",
+    });
+    expect(extractArxivId({ links: ["https://arxiv.org/abs/2401.01234"] })).toEqual({
+      id: "2401.01234",
+      version: "",
+      full: "2401.01234",
+    });
+    expect(extractArxivId({ title: "2306.14048.pdf" })).toEqual({
+      id: "2306.14048",
+      version: "",
+      full: "2306.14048",
+    });
+    expect(extractArxivId({ pageText: "Section 1.2345 on page 2024.12345" })).toBeNull();
+  });
+
+  it("builds sidebar tooltip with year, arXiv ID, and reading progress", () => {
+    expect(
+      sidebarRowTooltip(
+        p({
+          id: "1",
+          title: "H$_2$O Paper",
+          published: "2023-06-25T00:00:00Z",
+          arxivId: "2306.14048",
+          version: "v2",
+          lastPage: 5,
+          pages: 18,
+        }),
+      ),
+    ).toBe("H₂O Paper\n2023 · arXiv:2306.14048v2 · 读到第 5 / 18 页");
+    expect(paperYear(p({ id: "x", published: "2024" }))).toBe("2024");
+  });
+
+  it("computes virtual scroll range cleanly", () => {
+    expect(virtualRange(0, 440, 1000, 44, 5)).toEqual({ start: 0, end: 15, totalHeight: 44000, offsetY: 0 });
+    expect(virtualRange(4400, 440, 1000, 44, 5)).toEqual({ start: 95, end: 115, totalHeight: 44000, offsetY: 4180 });
+    expect(virtualRange(0, 440, 0, 44, 5)).toEqual({ start: 0, end: 0, totalHeight: 0, offsetY: 0 });
+  });
+
+  it("validates tag colors", () => {
+    expect(tagColorInfo("blue")).toEqual({ palette: "blue" });
+    expect(tagColorInfo("#3b82f6")).toEqual({ hex: "#3b82f6" });
+    expect(tagColorInfo("invalid")).toBeNull();
+    expect(tagColorInfo("")).toBeNull();
+  });
+});

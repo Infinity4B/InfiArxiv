@@ -2,8 +2,10 @@ import { onFileDrop } from "mygo-runtime";
 import * as pdfjs from "pdfjs-dist";
 import { AssistantPanel } from "./ask";
 import { ensureAll, forget } from "./autopdf";
-import { CategoryList, batchCategoryMenuItems, dragPapers, emptyText, inView, libraryView, paperMenuItems, starMany } from "./categories";
+import { CategoryList, batchCategoryMenuItems, dragPapers, emptyText, inView, libraryView, paperMenuItems, starMany, tagChip, tagColors } from "./categories";
 import { Discover } from "./discover";
+import { LibraryPage } from "./librarypage";
+import { sidebarRowTooltip } from "./librarytable";
 import { openLinksExternally } from "./extlinks";
 import { importReport, isFileDrag, isOutside, openPlan } from "./importing";
 import { openLayer } from "./keys";
@@ -43,6 +45,22 @@ import "./style.css";
 const assistant = new AssistantPanel();
 const reader = new Reader(assistant, () => void openSettings("translation"));
 const discover = new Discover();
+/** Which home page shows when no paper is open in the reader. */
+let homeView: "discover" | "library" = "discover";
+const libraryPage = new LibraryPage({
+  openPaper: (id) => openPaperId.set(id),
+  searchAuthor: (author) => {
+    showHome("discover");
+    discover.searchAuthor(author);
+  },
+  searchCategory: (cat) => {
+    showHome("discover");
+    discover.searchCategory(cat);
+  },
+  translateMany: (ps) => translateMany(ps),
+  deleteMany: (ps) => deleteMany(ps),
+  importPDFs: () => importPDFs(),
+});
 // Links to web pages, as in the assistant's answers, open in the browser.
 openLinksExternally();
 
@@ -67,13 +85,14 @@ const tasksBtn = h(
   { title: "翻译任务", "aria-label": "翻译任务", onclick: (e: MouseEvent) => showTasks(e.currentTarget as HTMLElement) },
   icon("tasks"),
 );
-const discoverNav = h("button.nav-item", { title: withShortcut("发现论文", "search"), onclick: () => openPaperId.set(null) }, icon("compass"), "发现论文");
+const discoverNav = h("button.nav-item", { title: withShortcut("发现论文", "search"), onclick: () => showHome("discover") }, icon("compass"), "发现论文");
+const libraryNav = h("button.nav-item", { title: "查看文献库表格与元数据", onclick: () => showHome("library") }, icon("library"), "文献库");
 const categoryList = new CategoryList();
 
 const sidebar = h(
   "aside.sidebar",
   h("div.sidebar-top", h("div.brand", h("span.logo"), "InfiArxiv")),
-  h("nav.nav", discoverNav),
+  h("nav.nav", discoverNav, libraryNav),
   h(
     "div.library-head",
     libHeading,
@@ -355,11 +374,9 @@ function drawSortButton() {
 }
 sortKey.on(drawSortButton, true);
 
-/** rowTitle is a row's tooltip: its title whole, as long ones are cut to
- * two lines, and how far it was read. */
+/** rowTitle is a row's tooltip: its full title, year, arXiv ID, and reading progress. */
 function rowTitle(p: LibraryPaper): string {
-  const title = texPlain(p.title);
-  return readingProgress(p) === null ? title : `${title}\n读到第 ${p.lastPage} / ${p.pages} 页`;
+  return sidebarRowTooltip(p);
 }
 
 function renderLibrary() {
@@ -440,6 +457,13 @@ function renderLibrary() {
                 )
               : null,
         ),
+        p.tags?.length
+          ? h(
+              "div.lib-tags",
+              p.tags.slice(0, 2).map((t) => tagChip(t, { compact: true })),
+              p.tags.length > 2 ? h("span.lib-tag-more", { title: p.tags.join("、") }, `+${p.tags.length - 2}`) : null,
+            )
+          : null,
         progress === null
           ? null
           : h("div.lib-progress", { "aria-hidden": "true" }, h("div.lib-progress-bar", { style: { width: `${Math.round(progress * 100)}%` } })),
@@ -474,10 +498,17 @@ function emptyLibrary(): HTMLElement {
   );
 }
 
+/** showHome switches to either the discover or library page. */
+function showHome(which: "discover" | "library") {
+  homeView = which;
+  if (openPaperId.value !== null) openPaperId.set(null);
+  else void showView(null);
+}
+
 /** searchArxiv goes to the discover page, ready to search. */
 function searchArxiv() {
-  if (openPaperId.value === null) discover.focus();
-  else openPaperId.set(null);
+  showHome("discover");
+  discover.focus();
 }
 
 /** libraryMenu is a paper's menu in the library, at the pointer or under
@@ -866,8 +897,9 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
 // ------------------------------------------------------------- navigation
 
 async function showView(id: string | null) {
-  discoverNav.classList.toggle("active", !id);
   const p = paperById(id);
+  discoverNav.classList.toggle("active", !p && homeView === "discover");
+  libraryNav.classList.toggle("active", !p && homeView === "library");
   // The next launch opens what shows now.
   memory.lastPaper = p ? p.id : null;
   if (!id || !p) {
@@ -876,12 +908,19 @@ async function showView(id: string | null) {
     // where it was; a paper deleted from the library goes with it.
     reader.hide();
     if (reader.paperId && !paperById(reader.paperId)) void reader.close();
-    discover.attach(main);
+    if (homeView === "library") {
+      discover.hide();
+      libraryPage.attach(main);
+    } else {
+      libraryPage.hide();
+      discover.attach(main);
+    }
     await assistant.setPaper(null);
     toggleAssistant(false);
-    discover.focus();
+    if (homeView === "discover") discover.focus();
   } else {
     discover.hide();
+    libraryPage.hide();
     // Put in again, the reader would lose where its pages are scrolled to,
     // before it keeps where the paper going was left.
     if (reader.el.parentNode !== main) clear(main, reader.el);
@@ -905,6 +944,7 @@ let booted = false;
 
 openPaperId.on((id) => void showView(id));
 papers.on(() => renderLibrary());
+tagColors.on(() => renderLibrary());
 libraryView.on(() => {
   setSelection(clearSelection());
   renderLibrary();
@@ -977,7 +1017,7 @@ function runCommand(c: Command, target: EventTarget | null): boolean {
     case "search":
       // The discover page shows at once, and its search box is focused,
       // its text selected to type over.
-      if (openPaperId.value !== null) openPaperId.set(null);
+      showHome("discover");
       discover.focus(true);
       return true;
     case "newChat":

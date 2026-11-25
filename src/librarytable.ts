@@ -1,0 +1,500 @@
+// Pure logic for the library page table, filters, sorting, reading status,
+// BibTeX export, PDF arXiv ID detection, virtual scrolling, and tag colors.
+// Kept free of DOM dependencies so every rule is unit-tested in vitest.
+
+import type { LibraryPaper } from "./mygo";
+import { readingProgress } from "./state";
+import { texPlain } from "./texmeta";
+
+export type ReadingStatus = "unread" | "reading" | "finished";
+export type ReadingFilter = "all" | ReadingStatus;
+export type TranslationFilter = "all" | "yes" | "no";
+export type TagFilterMode = "all" | "any";
+export type SortDir = "asc" | "desc";
+
+export type ColumnKey =
+  | "title"
+  | "authors"
+  | "year"
+  | "arxivId"
+  | "categories"
+  | "tags"
+  | "addedAt"
+  | "openedAt"
+  | "progress"
+  | "translations";
+
+export interface ColumnDef {
+  readonly key: ColumnKey;
+  readonly label: string;
+  readonly width: number;
+  readonly minWidth: number;
+  readonly defaultVisible: boolean;
+  readonly pinned?: boolean;
+  readonly defaultDir: SortDir;
+}
+
+export const ALL_COLUMNS: readonly ColumnDef[] = [
+  { key: "title", label: "标题", width: 214, minWidth: 164, defaultVisible: true, pinned: true, defaultDir: "asc" },
+  { key: "authors", label: "作者", width: 118, minWidth: 92, defaultVisible: true, defaultDir: "asc" },
+  { key: "year", label: "年份", width: 50, minWidth: 46, defaultVisible: true, defaultDir: "desc" },
+  { key: "arxivId", label: "arXiv 编号", width: 108, minWidth: 104, defaultVisible: true, defaultDir: "desc" },
+  { key: "categories", label: "arXiv 分类", width: 112, minWidth: 88, defaultVisible: false, defaultDir: "asc" },
+  { key: "tags", label: "标签", width: 152, minWidth: 110, defaultVisible: true, defaultDir: "asc" },
+  { key: "addedAt", label: "加入时间", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
+  { key: "openedAt", label: "最近打开", width: 78, minWidth: 72, defaultVisible: false, defaultDir: "desc" },
+  { key: "progress", label: "页数 / 进度", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
+  { key: "translations", label: "译文", width: 52, minWidth: 48, defaultVisible: true, defaultDir: "desc" },
+];
+
+export const DEFAULT_COLUMNS: readonly ColumnKey[] = ALL_COLUMNS.filter((c) => c.defaultVisible).map((c) => c.key);
+
+export const COLUMNS_STORAGE_KEY = "libraryPageColumns";
+
+const columnSet = new Set<string>(ALL_COLUMNS.map((c) => c.key));
+
+/** normalizeColumns keeps valid column keys in canonical order, always
+ * including pinned columns (title). */
+export function normalizeColumns(raw: unknown): ColumnKey[] {
+  if (!Array.isArray(raw)) return DEFAULT_COLUMNS.slice();
+  const picked = new Set<ColumnKey>(["title"]);
+  for (const item of raw) {
+    if (typeof item === "string" && columnSet.has(item)) picked.add(item as ColumnKey);
+  }
+  return ALL_COLUMNS.map((c) => c.key).filter((k) => picked.has(k));
+}
+
+export function loadVisibleColumns(storage: Pick<Storage, "getItem"> | null | undefined): ColumnKey[] {
+  try {
+    const raw = storage?.getItem(COLUMNS_STORAGE_KEY);
+    if (!raw) return DEFAULT_COLUMNS.slice();
+    return normalizeColumns(JSON.parse(raw));
+  } catch {
+    return DEFAULT_COLUMNS.slice();
+  }
+}
+
+export function saveVisibleColumns(storage: Pick<Storage, "setItem"> | null | undefined, cols: readonly ColumnKey[]) {
+  try {
+    storage?.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(normalizeColumns(cols)));
+  } catch {
+    // Storage full or unavailable.
+  }
+}
+
+// ------------------------------------------------------------------ status
+
+/** readingStatus derives unread / reading / finished from lastPage and pages. */
+export function readingStatus(p: Pick<LibraryPaper, "lastPage" | "pages">): ReadingStatus {
+  const last = p.lastPage ?? 0;
+  const pages = p.pages ?? 0;
+  if (last <= 0) return "unread";
+  if (pages > 0 && last >= pages) return "finished";
+  return "reading";
+}
+
+export function readingStatusLabel(s: ReadingStatus): string {
+  switch (s) {
+    case "unread":
+      return "未读";
+    case "reading":
+      return "在读";
+    case "finished":
+      return "读完";
+  }
+}
+
+/** paperYear extracts the 4-digit year from published, or "" when absent. */
+export function paperYear(p: Pick<LibraryPaper, "published">): string {
+  const m = /\b(\d{4})\b/.exec((p.published ?? "").trim());
+  return m ? m[1]! : "";
+}
+
+/** isLocalPaper reports whether a paper was imported from a local PDF. */
+export function isLocalPaper(p: Pick<LibraryPaper, "id">): boolean {
+  return p.id.startsWith("local-");
+}
+
+/** sidebarRowTooltip builds the hover tooltip for a sidebar library row:
+ * full plain title, followed by year, arXiv ID, and reading progress. */
+export function sidebarRowTooltip(p: LibraryPaper): string {
+  const title = texPlain(p.title);
+  const meta: string[] = [];
+  const year = paperYear(p);
+  if (year) meta.push(year);
+  if (p.arxivId) meta.push(`arXiv:${p.arxivId}${p.version ?? ""}`);
+  if (readingProgress(p) !== null) meta.push(`读到第 ${p.lastPage} / ${p.pages} 页`);
+  return meta.length ? `${title}\n${meta.join(" · ")}` : title;
+}
+
+// --------------------------------------------------------------- filtering
+
+export interface LibraryFilterState {
+  query: string;
+  tags: readonly string[];
+  tagMode: TagFilterMode;
+  starred: boolean;
+  reading: ReadingFilter;
+  translation: TranslationFilter;
+}
+
+export const defaultLibraryFilter: LibraryFilterState = {
+  query: "",
+  tags: [],
+  tagMode: "all",
+  starred: false,
+  reading: "all",
+  translation: "all",
+};
+
+/** matchesTags checks whether paperTags satisfies filterTags under mode
+ * ("all" = intersection, "any" = union). Empty filterTags matches everything. */
+export function matchesTags(
+  paperTags: readonly string[] | undefined,
+  filterTags: readonly string[],
+  mode: TagFilterMode = "all",
+): boolean {
+  if (filterTags.length === 0) return true;
+  const tags = paperTags ?? [];
+  if (tags.length === 0) return false;
+  return mode === "any" ? filterTags.some((t) => tags.includes(t)) : filterTags.every((t) => tags.includes(t));
+}
+
+interface SearchEntry {
+  titleRaw: string;
+  titleFold: string;
+  authors: string;
+  abstractRaw: string;
+  abstractFold: string;
+  arxivId: string;
+}
+
+const searchCache = new WeakMap<LibraryPaper, SearchEntry>();
+
+function fold(s: string): string {
+  return s.normalize("NFKC").toLowerCase();
+}
+
+function searchEntry(p: LibraryPaper): SearchEntry {
+  let e = searchCache.get(p);
+  if (e) return e;
+  const titleRaw = p.title.toLowerCase();
+  const titleFold = p.title.includes("$") ? fold(texPlain(p.title)) : fold(p.title);
+  const abs = p.abstract ?? "";
+  const abstractRaw = abs.toLowerCase();
+  const abstractFold = abs.includes("$") ? fold(texPlain(abs)) : "";
+  e = {
+    titleRaw,
+    titleFold,
+    authors: (p.authors ?? []).join(" ").toLowerCase(),
+    abstractRaw,
+    abstractFold,
+    arxivId: `${p.arxivId ?? ""}${p.version ?? ""}`.toLowerCase(),
+  };
+  searchCache.set(p, e);
+  return e;
+}
+
+export function matchesQuery(p: LibraryPaper, rawQuery: string): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const e = searchEntry(p);
+  if (e.titleRaw.includes(q) || e.authors.includes(q) || e.arxivId.includes(q) || e.abstractRaw.includes(q)) {
+    return true;
+  }
+  const qf = fold(q);
+  return e.titleFold.includes(qf) || (e.abstractFold !== "" && e.abstractFold.includes(qf));
+}
+
+export function filterLibraryPapers(list: readonly LibraryPaper[], f: LibraryFilterState): LibraryPaper[] {
+  const q = f.query.trim();
+  const hasTags = f.tags.length > 0;
+  const checkStar = f.starred;
+  const checkRead = f.reading !== "all";
+  const checkTr = f.translation !== "all";
+  if (!q && !hasTags && !checkStar && !checkRead && !checkTr) return list.slice();
+
+  const out: LibraryPaper[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i]!;
+    if (checkStar && !p.starred) continue;
+    if (hasTags && !matchesTags(p.tags, f.tags, f.tagMode)) continue;
+    if (checkRead && readingStatus(p) !== f.reading) continue;
+    if (checkTr) {
+      const has = (p.translations?.length ?? 0) > 0;
+      if (f.translation === "yes" ? !has : has) continue;
+    }
+    if (q && !matchesQuery(p, q)) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+// ----------------------------------------------------------------- sorting
+
+const collator = new Intl.Collator(["zh", "en"], { numeric: true, sensitivity: "base", ignorePunctuation: true });
+const plainTitleCache = new WeakMap<LibraryPaper, string>();
+
+function cachedPlainTitle(p: LibraryPaper): string {
+  let s = plainTitleCache.get(p);
+  if (s === undefined) {
+    s = texPlain(p.title);
+    plainTitleCache.set(p, s);
+  }
+  return s;
+}
+
+function parseTimeMs(iso: string | undefined): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? null : t;
+}
+
+function byId(a: LibraryPaper, b: LibraryPaper): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function compareNullableNum(a: number | null, b: number | null, mul: number): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return (a - b) * mul;
+}
+
+function compareNullableStr(a: string, b: string, mul: number): number {
+  if (a === b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  return collator.compare(a, b) * mul;
+}
+
+/** compareLibraryPapers orders two papers by any table column and direction,
+ * keeping empty values last and breaking ties deterministically by ID. */
+export function compareLibraryPapers(a: LibraryPaper, b: LibraryPaper, col: ColumnKey, dir: SortDir): number {
+  const mul = dir === "asc" ? 1 : -1;
+  let c = 0;
+  switch (col) {
+    case "title":
+      c = collator.compare(cachedPlainTitle(a), cachedPlainTitle(b)) * mul;
+      break;
+    case "authors":
+      c = compareNullableStr((a.authors ?? []).join(", "), (b.authors ?? []).join(", "), mul);
+      break;
+    case "year": {
+      const ya = paperYear(a);
+      const yb = paperYear(b);
+      const pa = parseTimeMs(a.published);
+      const pb = parseTimeMs(b.published);
+      if (ya !== yb) c = compareNullableNum(ya ? Number(ya) : null, yb ? Number(yb) : null, mul);
+      else c = compareNullableNum(pa, pb, mul);
+      break;
+    }
+    case "arxivId":
+      c = compareNullableStr(a.arxivId ?? "", b.arxivId ?? "", mul);
+      break;
+    case "categories":
+      c = compareNullableStr((a.categories ?? []).join(", "), (b.categories ?? []).join(", "), mul);
+      break;
+    case "tags":
+      c = compareNullableStr((a.tags ?? []).join(", "), (b.tags ?? []).join(", "), mul);
+      break;
+    case "addedAt":
+      c = compareNullableNum(parseTimeMs(a.addedAt), parseTimeMs(b.addedAt), mul);
+      break;
+    case "openedAt":
+      c = compareNullableNum(parseTimeMs(a.openedAt), parseTimeMs(b.openedAt), mul);
+      break;
+    case "progress": {
+      const pa = readingProgress(a);
+      const pb = readingProgress(b);
+      if (pa !== pb) c = compareNullableNum(pa, pb, mul);
+      else c = compareNullableNum(a.pages && a.pages > 0 ? a.pages : null, b.pages && b.pages > 0 ? b.pages : null, mul);
+      break;
+    }
+    case "translations": {
+      const la = a.translations?.length ?? 0;
+      const lb = b.translations?.length ?? 0;
+      if (la !== lb) c = (la - lb) * mul;
+      else c = compareNullableStr((a.translations ?? []).map((t) => t.language).join(","), (b.translations ?? []).map((t) => t.language).join(","), mul);
+      break;
+    }
+  }
+  return c || byId(a, b);
+}
+
+export function sortLibraryPapers(list: readonly LibraryPaper[], col: ColumnKey, dir: SortDir): LibraryPaper[] {
+  return list.slice().sort((a, b) => compareLibraryPapers(a, b, col, dir));
+}
+
+// ------------------------------------------------------------------ BibTeX
+
+const stopWords = new Set(["a", "an", "the", "on", "of", "for", "in", "to", "with", "and", "from", "by", "via", "towards"]);
+
+function asciiWord(s: string): string {
+  return s
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9]/g, "")
+    .toLowerCase();
+}
+
+function citeKey(p: LibraryPaper): string {
+  const firstAuthor = (p.authors ?? [])[0] ?? "";
+  const authorParts = firstAuthor.trim().split(/\s+/);
+  const last = asciiWord(authorParts[authorParts.length - 1] ?? "");
+  const year = paperYear(p);
+  const titleWords = texPlain(p.title)
+    .split(/[^A-Za-z0-9]+/)
+    .map((w) => w.toLowerCase())
+    .filter((w) => w.length > 0 && !stopWords.has(w));
+  const word = titleWords[0] ?? "";
+  const combined = `${last}${year}${word}`;
+  if (combined) return combined;
+  return `paper_${p.id.replace(/[^A-Za-z0-9_-]/g, "")}`;
+}
+
+function bibValue(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+/** formatBibTeX returns a BibTeX entry for a paper (arXiv or local PDF). */
+export function formatBibTeX(p: LibraryPaper): string {
+  const key = citeKey(p);
+  const fields: [string, string][] = [["title", `{${bibValue(p.title)}}`]];
+  if (p.authors?.length) {
+    fields.push(["author", bibValue(p.authors.join(" and "))]);
+  }
+  const year = paperYear(p);
+  if (year) {
+    fields.push(["year", year]);
+  }
+  if (p.arxivId) {
+    fields.push(["eprint", p.arxivId]);
+    fields.push(["archivePrefix", "arXiv"]);
+    if (p.categories?.[0]) {
+      fields.push(["primaryClass", p.categories[0]]);
+    }
+    const url = p.absUrl || `https://arxiv.org/abs/${p.arxivId}${p.version ?? ""}`;
+    fields.push(["url", url]);
+  }
+  const lines = fields.map(([k, v], i) => `  ${k}={${v}}${i < fields.length - 1 ? "," : ""}`);
+  return `@misc{${key},\n${lines.join("\n")}\n}`;
+}
+
+// ------------------------------------------------------ arXiv ID detection
+
+export interface DetectedArxiv {
+  id: string;
+  version: string;
+  full: string;
+}
+
+const ARXIV_PREFIX_RE = /arXiv\s*:\s*(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(v\d+)?/i;
+const ARXIV_URL_RE = /arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(v\d+)?/i;
+const BARE_ID_RE = /^(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(v\d+)?$/;
+
+function matchExplicit(text: string): DetectedArxiv | null {
+  if (!text) return null;
+  const m = ARXIV_PREFIX_RE.exec(text) ?? ARXIV_URL_RE.exec(text);
+  if (!m) return null;
+  const id = m[1]!;
+  const version = m[2] ?? "";
+  return { id, version, full: `${id}${version}` };
+}
+
+/** extractArxivId searches PDF metadata, first-page text, page links, and
+ * filename/title for an arXiv identifier, preferring explicit arXiv: stamps
+ * and arxiv.org URLs to avoid false positives. */
+export function extractArxivId(sources: {
+  metadata?: readonly string[];
+  pageText?: string;
+  links?: readonly string[];
+  title?: string;
+}): DetectedArxiv | null {
+  for (const s of sources.metadata ?? []) {
+    const found = matchExplicit(s);
+    if (found) return found;
+  }
+  for (const link of sources.links ?? []) {
+    const found = matchExplicit(link);
+    if (found) return found;
+  }
+  if (sources.pageText) {
+    const found = matchExplicit(sources.pageText);
+    if (found) return found;
+  }
+  if (sources.title) {
+    const t = sources.title.trim().replace(/\.pdf$/i, "");
+    const explicit = matchExplicit(t);
+    if (explicit) return explicit;
+    const bare = BARE_ID_RE.exec(t);
+    if (bare) {
+      const id = bare[1]!;
+      const version = bare[2] ?? "";
+      return { id, version, full: `${id}${version}` };
+    }
+  }
+  return null;
+}
+
+// --------------------------------------------------------- virtual scrolling
+
+export interface VirtualRange {
+  start: number;
+  end: number;
+  totalHeight: number;
+  offsetY: number;
+}
+
+export function virtualRange(
+  scrollTop: number,
+  viewportHeight: number,
+  totalCount: number,
+  rowHeight: number,
+  overscan = 8,
+): VirtualRange {
+  const totalHeight = totalCount * rowHeight;
+  if (totalCount === 0 || rowHeight <= 0) {
+    return { start: 0, end: 0, totalHeight: 0, offsetY: 0 };
+  }
+  const top = Math.max(0, scrollTop);
+  const vh = Math.max(rowHeight, viewportHeight);
+  const first = Math.floor(top / rowHeight);
+  const visible = Math.ceil(vh / rowHeight);
+  const start = Math.max(0, first - overscan);
+  const end = Math.min(totalCount, first + visible + overscan);
+  return { start, end, totalHeight, offsetY: start * rowHeight };
+}
+
+// -------------------------------------------------------------- tag colors
+
+export interface TagColorDef {
+  readonly id: string;
+  readonly label: string;
+  readonly swatch: string;
+}
+
+export const TAG_COLORS: readonly TagColorDef[] = [
+  { id: "", label: "默认", swatch: "#8e8e93" },
+  { id: "red", label: "红", swatch: "#dc2626" },
+  { id: "orange", label: "橙", swatch: "#ea580c" },
+  { id: "amber", label: "黄", swatch: "#d97706" },
+  { id: "green", label: "绿", swatch: "#16a34a" },
+  { id: "teal", label: "青", swatch: "#0d9488" },
+  { id: "blue", label: "蓝", swatch: "#2563eb" },
+  { id: "purple", label: "紫", swatch: "#7c3aed" },
+  { id: "pink", label: "粉", swatch: "#db2777" },
+];
+
+const paletteIds = new Set(TAG_COLORS.map((c) => c.id).filter(Boolean));
+const hexRE = /^#[0-9a-f]{6}$/i;
+
+/** tagColorInfo resolves a saved color token into either a named palette class
+ * ("red", "blue", …) or a safe custom hex color, or null for the default look. */
+export function tagColorInfo(raw: string | undefined): { palette?: string; hex?: string } | null {
+  const c = (raw ?? "").trim().toLowerCase();
+  if (!c) return null;
+  if (paletteIds.has(c)) return { palette: c };
+  if (hexRE.test(c)) return { hex: c };
+  return null;
+}

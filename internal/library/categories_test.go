@@ -215,3 +215,82 @@ func TestCategoriesWithoutListFile(t *testing.T) {
 	}
 	wantList(t, "categories", l.Categories(), "Alpha", "Zeta")
 }
+
+func TestTagColorsLifecycle(t *testing.T) {
+	root := t.TempDir()
+	l, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.TagColors()) != 0 {
+		t.Fatalf("expected empty tag colors, got %v", l.TagColors())
+	}
+	if _, err := l.CreateCategory("KV Cache"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.CreateCategory("推理加速"); err != nil {
+		t.Fatal(err)
+	}
+	colors, err := l.SetTagColor("KV Cache", "Blue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if colors["KV Cache"] != "blue" {
+		t.Fatalf("color = %q, want blue", colors["KV Cache"])
+	}
+	if _, err := l.SetTagColor("推理加速", "#3b82f6"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.SetTagColor("KV Cache", "bad color!"); err == nil {
+		t.Fatal("invalid color accepted")
+	}
+
+	// categories.json remains a plain string array for older app versions.
+	catBytes, err := os.ReadFile(filepath.Join(root, CategoriesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldCats []string
+	if err := json.Unmarshal(catBytes, &oldCats); err != nil {
+		t.Fatalf("categories.json no longer a []string: %v", err)
+	}
+
+	// Renaming carries the color over.
+	if _, err := l.RenameCategory("KV Cache", "缓存"); err != nil {
+		t.Fatal(err)
+	}
+	colors = l.TagColors()
+	if colors["缓存"] != "blue" || colors["KV Cache"] != "" {
+		t.Fatalf("after rename: %v", colors)
+	}
+
+	// Deleting removes the color entry.
+	if _, err := l.DeleteCategory("缓存"); err != nil {
+		t.Fatal(err)
+	}
+	colors = l.TagColors()
+	if _, exists := colors["缓存"]; exists {
+		t.Fatalf("after delete: %v", colors)
+	}
+
+	// Clearing a color removes it from the map.
+	colors, err = l.SetTagColor("推理加速", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(colors) != 0 {
+		t.Fatalf("after clear: %v", colors)
+	}
+
+	// Reopening tolerates missing or malformed tagcolors.json.
+	if err := os.WriteFile(filepath.Join(root, TagColorsFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l2, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l2.TagColors()) != 0 {
+		t.Fatalf("broken tagcolors.json not ignored: %v", l2.TagColors())
+	}
+}

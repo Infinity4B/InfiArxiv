@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"infiarxiv/internal/arxiv"
 )
 
 func TestOpenForgetsMissingPDFs(t *testing.T) {
@@ -108,5 +110,125 @@ func TestPageCountIndexCompatible(t *testing.T) {
 	}
 	if out, _ := json.Marshal(Paper{ID: "a"}); strings.Contains(string(out), "pages") {
 		t.Errorf("unknown page count written: %s", out)
+	}
+}
+
+func TestUpdateMetadataAndApplyArxiv(t *testing.T) {
+	root := t.TempDir()
+	l, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "local.pdf")
+	if err := os.WriteFile(src, []byte("%PDF-1.4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := l.Import(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.AddTag(p.ID, "待读"); err != nil {
+		t.Fatal(err)
+	}
+	beforeMod := p.ModifiedAt
+	time.Sleep(2 * time.Millisecond)
+
+	updated, err := l.UpdateMetadata(p.ID, Metadata{
+		Title:     "  My   Local\nPaper  ",
+		Authors:   []string{" Alice ", "", "Bob  Smith"},
+		Published: " 2024 ",
+		Abstract:  "  Some abstract  ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Title != "My Local Paper" {
+		t.Errorf("title = %q", updated.Title)
+	}
+	if !slices.Equal(updated.Authors, []string{"Alice", "Bob Smith"}) {
+		t.Errorf("authors = %q", updated.Authors)
+	}
+	if updated.Published != "2024" || updated.Abstract != "Some abstract" {
+		t.Errorf("published=%q abstract=%q", updated.Published, updated.Abstract)
+	}
+	if !updated.ModifiedAt.After(beforeMod) {
+		t.Errorf("ModifiedAt did not advance: before=%v after=%v", beforeMod, updated.ModifiedAt)
+	}
+	if _, err := l.UpdateMetadata(p.ID, Metadata{Title: "   "}); err == nil {
+		t.Fatal("blank title accepted")
+	}
+
+	// Simulate an older app build reading and re-writing library.json:
+	// no fields are lost and the new build still loads it cleanly.
+	rawData, err := os.ReadFile(filepath.Join(root, IndexFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldIndex []struct {
+		ID           string        `json:"id"`
+		ArxivID      string        `json:"arxivId,omitempty"`
+		Version      string        `json:"version,omitempty"`
+		Title        string        `json:"title"`
+		Authors      []string      `json:"authors"`
+		Abstract     string        `json:"abstract"`
+		Categories   []string      `json:"categories"`
+		Published    string        `json:"published,omitempty"`
+		AbsURL       string        `json:"absUrl,omitempty"`
+		File         string        `json:"file"`
+		Starred      bool          `json:"starred"`
+		AddedAt      time.Time     `json:"addedAt"`
+		OpenedAt     time.Time     `json:"openedAt,omitzero"`
+		ModifiedAt   time.Time     `json:"modifiedAt,omitzero"`
+		LastPage     int           `json:"lastPage,omitempty"`
+		Pages        int           `json:"pages,omitempty"`
+		Translations []Translation `json:"translations"`
+		Tags         []string      `json:"tags,omitempty"`
+	}
+	if err := json.Unmarshal(rawData, &oldIndex); err != nil {
+		t.Fatalf("old reader decode: %v", err)
+	}
+	rewritten, err := json.MarshalIndent(oldIndex, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, IndexFile), rewritten, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.Get(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "My Local Paper" || got.Published != "2024" || !slices.Equal(got.Tags, []string{"待读"}) {
+		t.Fatalf("after old round-trip: %+v", got)
+	}
+
+	// Applying arXiv metadata fills fields while preserving local ID, tags, and advancing ModifiedAt.
+	prevMod := got.ModifiedAt
+	time.Sleep(2 * time.Millisecond)
+	enriched, err := reopened.ApplyArxivMetadata(p.ID, arxiv.Paper{
+		ID:         "2401.01234",
+		Version:    "v2",
+		Title:      "Attention Is Still All You Need",
+		Authors:    []string{"Jane Doe"},
+		Abstract:   "Abstract text.",
+		Categories: []string{"cs.CL", "cs.LG"},
+		Published:  "2024-01-03T00:00:00Z",
+		AbsURL:     "https://arxiv.org/abs/2401.01234v2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enriched.ID != p.ID || enriched.ArxivID != "2401.01234" || enriched.Version != "v2" {
+		t.Errorf("enriched ids: %+v", enriched)
+	}
+	if !slices.Equal(enriched.Tags, []string{"待读"}) || !slices.Equal(enriched.Categories, []string{"cs.CL", "cs.LG"}) {
+		t.Errorf("enriched tags/cats: %+v", enriched)
+	}
+	if !enriched.ModifiedAt.After(prevMod) {
+		t.Errorf("ApplyArxivMetadata did not advance ModifiedAt")
 	}
 }

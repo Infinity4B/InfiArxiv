@@ -183,6 +183,13 @@ export interface MenuState {
   checked: string[];
 }
 
+export interface Metadata {
+  title: string;
+  authors: string[];
+  published: string;
+  abstract: string;
+}
+
 /** MoveProgress is how much of the library was copied to its new place. */
 export interface MoveProgress {
   done: number;
@@ -546,6 +553,10 @@ export const LibraryService = {
   addTag(id: string, category: string): Promise<LibraryPaper> {
     return call("LibraryService.AddTag", id, category);
   },
+  /** ApplyArxiv overwrites a paper's metadata with the confirmed arXiv entry. */
+  applyArxiv(id: string, meta: Paper): Promise<LibraryPaper> {
+    return call("LibraryService.ApplyArxiv", id, meta);
+  },
   /** Categories returns the library's categories, in order. */
   categories(): Promise<string[]> {
     return call("LibraryService.Categories");
@@ -612,6 +623,10 @@ export const LibraryService = {
   location(): Promise<LibraryLocation> {
     return call("LibraryService.Location");
   },
+  /** LookupArxiv looks up a paper's metadata on arXiv by ID or URL. */
+  lookupArxiv(query: string): Promise<Paper> {
+    return call("LibraryService.LookupArxiv", query);
+  },
   /** OpenExternal opens an http(s) link in the browser. */
   openExternal(url: string): Promise<void> {
     return call("LibraryService.OpenExternal", url);
@@ -622,6 +637,14 @@ export const LibraryService = {
    */
   opened(id: string, page: number, pages: number): Promise<void> {
     return call("LibraryService.Opened", id, page, pages);
+  },
+  /**
+   * RefreshArxiv fetches fresh metadata from arXiv for a paper that has an
+   * arXiv ID and updates the library record, keeping the existing PDF,
+   * translations, tags, and reading progress.
+   */
+  refreshArxiv(id: string): Promise<LibraryPaper> {
+    return call("LibraryService.RefreshArxiv", id);
   },
   /** Rename changes a paper's title. */
   rename(id: string, title: string): Promise<LibraryPaper> {
@@ -668,12 +691,20 @@ export const LibraryService = {
   setStarred(id: string, starred: boolean): Promise<LibraryPaper> {
     return call("LibraryService.SetStarred", id, starred);
   },
+  /** SetTagColor assigns a color to tag name, or clears it when color is "". */
+  setTagColor(name: string, color: string): Promise<Record<string, string>> {
+    return call("LibraryService.SetTagColor", name, color);
+  },
   /**
    * SetTags sets the categories a paper is in. Categories new to the
    * library are created.
    */
   setTags(id: string, tags: string[]): Promise<LibraryPaper> {
     return call("LibraryService.SetTags", id, tags);
+  },
+  /** TagColors returns the color assigned to each tag. */
+  tagColors(): Promise<Record<string, string>> {
+    return call("LibraryService.TagColors");
   },
   /**
    * TakeOpened returns what the system asked the app to open since the last
@@ -682,6 +713,13 @@ export const LibraryService = {
    */
   takeOpened(): Promise<Opened> {
     return call("LibraryService.TakeOpened");
+  },
+  /**
+   * UpdateMetadata updates a local paper's editable metadata (title, authors,
+   * published date/year, abstract).
+   */
+  updateMetadata(id: string, meta: Metadata): Promise<LibraryPaper> {
+    return call("LibraryService.UpdateMetadata", id, meta);
   },
 } as const;
 
@@ -922,6 +960,8 @@ export const events = {
    * whenever they or the papers in them change.
    */
   categoriesChanged: event<string[]>("categories:changed"),
+  /** TagColorsChanged is sent with the tag color map whenever tag colors change. */
+  tagcolorsChanged: event<Record<string, string>>("tagcolors:changed"),
   /** SyncStatus reports how syncing the library goes. */
   syncStatus: event<SyncInfo>("sync:status"),
 } as const;

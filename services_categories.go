@@ -12,8 +12,34 @@ import (
 // whenever they or the papers in them change.
 var CategoriesChanged = mygo.NewEvent[[]string]("categories:changed")
 
+// TagColorsChanged is sent with the tag color map whenever tag colors change.
+var TagColorsChanged = mygo.NewEvent[map[string]string]("tagcolors:changed")
+
 func categoriesChanged(c *core) {
 	_ = CategoriesChanged.Broadcast(c.lib.Categories())
+	_ = TagColorsChanged.Broadcast(c.lib.TagColors())
+}
+
+// TagColors returns the color assigned to each tag.
+func (*LibraryService) TagColors() (map[string]string, error) {
+	c, err := app.get()
+	if err != nil {
+		return nil, err
+	}
+	return c.lib.TagColors(), nil
+}
+
+// SetTagColor assigns a color to tag name, or clears it when color is "".
+func (*LibraryService) SetTagColor(name, color string) (map[string]string, error) {
+	c, err := app.get()
+	if err != nil {
+		return nil, err
+	}
+	colors, err := c.lib.SetTagColor(name, color)
+	if err == nil {
+		_ = TagColorsChanged.Broadcast(colors)
+	}
+	return colors, err
 }
 
 // Categories returns the library's categories, in order.
@@ -93,14 +119,14 @@ func (*LibraryService) DeleteCategory(ctx context.Context, name string) (bool, e
 			}
 		}
 	}
-	detail := "分类中没有论文。"
+	detail := "标签下还没有论文。"
 	if n > 0 {
-		detail = "分类中的论文仍保留在文献库中，只是不再属于这个分类。"
+		detail = "带有这个标签的论文仍保留在文献库中，只是会移除这个标签。"
 	}
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             mygo.CallerWindow(ctx),
 		Type:               mygo.MessageWarning,
-		Message:            "删除分类“" + name + "”？",
+		Message:            "删除标签“" + name + "”？",
 		Detail:             detail,
 		Buttons:            []string{"取消", "删除"},
 		DestructiveButtons: []int{1},

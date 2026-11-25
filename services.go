@@ -616,6 +616,71 @@ func (*LibraryService) Rename(id, title string) (library.Paper, error) {
 	return p, nil
 }
 
+// UpdateMetadata updates a local paper's editable metadata (title, authors,
+// published date/year, abstract).
+func (*LibraryService) UpdateMetadata(id string, meta library.Metadata) (library.Paper, error) {
+	c, err := app.get()
+	if err != nil {
+		return library.Paper{}, err
+	}
+	p, err := c.lib.UpdateMetadata(id, meta)
+	if err != nil {
+		return p, err
+	}
+	_ = PaperChanged.Broadcast(p)
+	return p, nil
+}
+
+// LookupArxiv looks up a paper's metadata on arXiv by ID or URL.
+func (*LibraryService) LookupArxiv(ctx context.Context, query string) (arxiv.Paper, error) {
+	id, version, ok := arxiv.ParseID(query)
+	if !ok {
+		return arxiv.Paper{}, errors.New("无法识别有效的 arXiv 编号")
+	}
+	return arxiv.Get(ctx, id+version)
+}
+
+// RefreshArxiv fetches fresh metadata from arXiv for a paper that has an
+// arXiv ID and updates the library record, keeping the existing PDF,
+// translations, tags, and reading progress.
+func (*LibraryService) RefreshArxiv(ctx context.Context, id string) (library.Paper, error) {
+	c, err := app.get()
+	if err != nil {
+		return library.Paper{}, err
+	}
+	p, err := c.lib.Get(id)
+	if err != nil {
+		return library.Paper{}, err
+	}
+	if p.ArxivID == "" {
+		return library.Paper{}, errors.New("这篇论文没有 arXiv 编号")
+	}
+	meta, err := arxiv.Get(ctx, p.ArxivID+p.Version)
+	if err != nil {
+		return library.Paper{}, err
+	}
+	updated, err := c.lib.ApplyArxivMetadata(id, meta)
+	if err != nil {
+		return library.Paper{}, err
+	}
+	_ = PaperChanged.Broadcast(updated)
+	return updated, nil
+}
+
+// ApplyArxiv overwrites a paper's metadata with the confirmed arXiv entry.
+func (*LibraryService) ApplyArxiv(id string, meta arxiv.Paper) (library.Paper, error) {
+	c, err := app.get()
+	if err != nil {
+		return library.Paper{}, err
+	}
+	updated, err := c.lib.ApplyArxivMetadata(id, meta)
+	if err != nil {
+		return library.Paper{}, err
+	}
+	_ = PaperChanged.Broadcast(updated)
+	return updated, nil
+}
+
 // renamePaper gives a paper of lib the title, its spaces and line breaks
 // folded to single spaces, as a title pasted from a PDF has them.
 func renamePaper(lib *library.Library, id, title string) (library.Paper, error) {

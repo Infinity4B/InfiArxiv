@@ -187,7 +187,8 @@ func (l *Library) Files(id string, fn func(dir string) error) error {
 
 // validID reports whether id can name a paper's folder.
 func validID(id string) bool {
-	return id != "" && id != "." && id != ".." && !unsafeID.MatchString(id) && id != IndexFile
+	return id != "" && id != "." && id != ".." && !unsafeID.MatchString(id) &&
+		id != IndexFile && id != CategoriesFile && id != TagColorsFile
 }
 
 func (l *Library) saveLocked() error {
@@ -368,6 +369,80 @@ func (l *Library) Update(id string, fn func(p *Paper)) (Paper, error) {
 	fn(p)
 	p.ModifiedAt = time.Now()
 	return clone(p), l.saveLocked()
+}
+
+// Metadata is the editable bibliographic metadata of a paper.
+type Metadata struct {
+	Title     string   `json:"title"`
+	Authors   []string `json:"authors"`
+	Published string   `json:"published"`
+	Abstract  string   `json:"abstract"`
+}
+
+// UpdateMetadata updates a paper's editable metadata (title, authors,
+// published date/year, abstract) and marks it modified so syncing merges it.
+func (l *Library) UpdateMetadata(id string, m Metadata) (Paper, error) {
+	title := strings.Join(strings.Fields(m.Title), " ")
+	if title == "" {
+		return Paper{}, errors.New("标题不能为空")
+	}
+	authors := make([]string, 0, len(m.Authors))
+	for _, a := range m.Authors {
+		a = strings.Join(strings.Fields(a), " ")
+		if a != "" {
+			authors = append(authors, a)
+		}
+	}
+	published := strings.TrimSpace(m.Published)
+	abstract := strings.TrimSpace(m.Abstract)
+	return l.Update(id, func(p *Paper) {
+		p.Title = title
+		p.Authors = authors
+		p.Published = published
+		p.Abstract = abstract
+	})
+}
+
+// ApplyArxivMetadata updates a paper's bibliographic metadata from an arXiv
+// entry, preserving its ID, PDF file, translations, tags, star, and reading
+// progress.
+func (l *Library) ApplyArxivMetadata(id string, meta arxiv.Paper) (Paper, error) {
+	title := strings.Join(strings.Fields(meta.Title), " ")
+	if title == "" {
+		return Paper{}, errors.New("arXiv 元数据缺少标题")
+	}
+	authors := make([]string, 0, len(meta.Authors))
+	for _, a := range meta.Authors {
+		a = strings.Join(strings.Fields(a), " ")
+		if a != "" {
+			authors = append(authors, a)
+		}
+	}
+	cats := make([]string, 0, len(meta.Categories))
+	for _, c := range meta.Categories {
+		c = strings.TrimSpace(c)
+		if c != "" {
+			cats = append(cats, c)
+		}
+	}
+	return l.Update(id, func(p *Paper) {
+		if meta.ID != "" {
+			p.ArxivID = meta.ID
+		}
+		if meta.Version != "" {
+			p.Version = meta.Version
+		}
+		p.Title = title
+		p.Authors = authors
+		p.Abstract = strings.TrimSpace(meta.Abstract)
+		p.Categories = cats
+		p.Published = strings.TrimSpace(meta.Published)
+		if meta.AbsURL != "" {
+			p.AbsURL = meta.AbsURL
+		} else if p.ArxivID != "" {
+			p.AbsURL = "https://arxiv.org/abs/" + p.ArxivID + p.Version
+		}
+	})
 }
 
 // MarkOpened records that a paper was opened, and on which page when page
