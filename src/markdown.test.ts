@@ -27,8 +27,12 @@ describe("markdownReady", () => {
     );
     expect(html).toContain('src="paper://localhost/2306.14048/note-0123456789ab.png"');
     expect(html).toContain('href="infiarxiv://paper/2306.14048?page=3"');
+    expect(ALLOWED_URI_REGEXP.test("https://arxiv.org/abs/2306.14048")).toBe(true);
     expect(ALLOWED_URI_REGEXP.test("infiarxiv://paper/2306.14048?page=3")).toBe(true);
     expect(ALLOWED_URI_REGEXP.test("paper://localhost/2306.14048/note-0123456789ab.png")).toBe(true);
+    expect(ALLOWED_URI_REGEXP.test("foo/bar")).toBe(true);
     expect(ALLOWED_URI_REGEXP.test("javascript:alert(1)")).toBe(false);
+    expect(ALLOWED_URI_REGEXP.test("x-apple-test:foo")).toBe(false);
+    expect(ALLOWED_URI_REGEXP.test("vbscript:msgbox(1)")).toBe(false);
   });
 });
