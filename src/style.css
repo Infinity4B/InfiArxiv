@@ -398,7 +398,7 @@ button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(
 .fit4 .task-pill { max-width: 160px; }
 .reader-toolbar.fit5 { gap: 6px; padding: 0 6px 0 12px; }
 .reader-toolbar.fit5 > .reader-nav, .reader-toolbar.fit5 > .outline-btn { display: none; }
-.fit5 .title-sub, .fit5 .review-note { display: none; }
+.fit5 .title-sub, .fit5 .review-note, .fit5 .appendix-btn { display: none; }
 .fit5 .tb-actions { gap: 4px; }
 /* The notice keeps only its first sentence in a narrow reader. */
 @container reader (max-width: 600px) {

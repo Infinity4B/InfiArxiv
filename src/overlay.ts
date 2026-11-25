@@ -46,6 +46,8 @@ export class TranslationDoc {
   /** The blocks the translation left in the original, after every try
    * (Paragraphs.failed), less those translated since. */
   readonly failed = new Set<number>();
+  /** Whether this translation includes the paper's appendix. */
+  appendix: boolean;
   /** The block a paragraph broken across blocks comes from (Block.next reversed). */
   readonly prev = new Map<number, number>();
   private listeners = new Set<Listener>();
@@ -56,6 +58,7 @@ export class TranslationDoc {
   private constructor(readonly paperId: string, readonly language: string, data: DocData) {
     this.blocks = data.blocks;
     this.pages = data.pages;
+    this.appendix = !!data.appendix;
     for (const b of data.blocks) {
       const list = this.byPage.get(b.page) ?? [];
       list.push(b);
@@ -85,7 +88,8 @@ export class TranslationDoc {
   }
 
   /** apply takes the items and failed blocks of data (see sync). */
-  apply(data: Pick<DocData, "items" | "failed">) {
+  apply(data: Pick<DocData, "items" | "failed"> & { appendix?: boolean }) {
+    if (data.appendix) this.appendix = true;
     const ids = new Set<number>();
     for (const s of data.items) {
       if (this.items.get(s.id) === s.text) continue;

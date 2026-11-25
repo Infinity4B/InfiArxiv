@@ -21,7 +21,13 @@ import { ViewStatus, type StatusAction } from "./viewstatus";
 import { FindBar, type FindScope, type FindSide } from "./find";
 import { memory, startMode, startPlace, type Mode } from "./viewmemory";
 import { jumpTop, nextUntranslated, untranslatedTitle } from "./untranslated";
-import { translating, waitable } from "./waiting";
+import {
+  canTranslateAppendix,
+  canTranslateWithAppendix,
+  effectiveAppendix,
+  hasUntranslatedOptional as docHasUntranslatedOptional,
+  translating,
+} from "./waiting";
 import { night, setKeepImages, toggleNight } from "./night";
 import { keepImages } from "./nightimages";
 import { SplitPairing } from "./pairing";
@@ -490,7 +496,15 @@ export class Reader {
     // A run of the same translation ended (补译 or 继续翻译): which
     // paragraphs it left untranslated is known now.
     if (after && before && before.createdAt === after.createdAt && (before.partial !== after.partial || before.review !== after.review)) {
-      void this.doc?.sync().catch(() => {});
+      void this.doc
+        ?.sync()
+        .then(() => {
+          if (this.paper?.id === p.id) {
+            this.showWaiting();
+            this.renderToolbar();
+          }
+        })
+        .catch(() => {});
     }
     this.renderToolbar();
     void this.checkLayout(p);
@@ -513,7 +527,10 @@ export class Reader {
       });
     this.showFailedCount();
     this.find.setScope(this.findScope());
-    if (this.paper && this.hasUntranslatedOptional()) this.renderToolbar();
+    if (this.paper) {
+      this.showWaiting();
+      if (this.hasUntranslatedOptional() || this.canTranslateAppendix() || doc?.appendix) this.renderToolbar();
+    }
   }
 
   /** showFailedCount updates the toolbar's count of the paragraphs left
@@ -853,17 +870,60 @@ export class Reader {
     this.renderToolbar();
   }
 
-  /** hasUntranslatedOptional reports whether the open translation left out
-   * references or appendix blocks that the current settings now ask to
-   * translate, so the toolbar can offer 补译 without redoing existing work. */
-  private hasUntranslatedOptional(): boolean {
-    if (!this.doc || this.outdated) return false;
-    const refs = !!settings.value?.translation.references;
-    const appendix = !!settings.value?.translation.appendix;
-    if (!refs && !appendix) return false;
-    return this.doc.blocks.some(
-      (b) => !this.doc!.items.has(b.id) && ((b.appendix && appendix) || (b.kind === "reference" && refs)) && waitable(b, refs, appendix),
+  private activeTaskFor(tr = this.translation()) {
+    const id = this.paper?.id;
+    if (!id) return undefined;
+    return tasks.value.find((t) => t.paperId === id && (!tr || t.target === tr.language) && isActive(t));
+  }
+
+  private effectiveAppendix(tr = this.translation()): boolean {
+    return effectiveAppendix({
+      globalAppendix: !!settings.value?.translation.appendix,
+      docAppendix: this.doc?.appendix,
+      taskAppendix: this.activeTaskFor(tr)?.appendix,
+    });
+  }
+
+  private canTranslateAppendix(tr = this.translation()): boolean {
+    return canTranslateAppendix({
+      hasTranslation: !!tr,
+      outdated: this.outdated,
+      globalAppendix: !!settings.value?.translation.appendix,
+      references: !!settings.value?.translation.references,
+      doc: this.doc,
+      taskAppendix: this.activeTaskFor(tr)?.appendix,
+    });
+  }
+
+  private appendixButton(tr = this.translation()): HTMLElement | null {
+    if (!this.canTranslateAppendix(tr)) return null;
+    return this.withEstimate(
+      h(
+        "button.appendix-btn",
+        {
+          title: "只翻译这篇论文的附录，保留已有译文",
+          "aria-label": "翻译附录",
+          onclick: () => void this.translate({ appendix: true }),
+        },
+        icon("languages", 14),
+        h("span.tb-label", "翻译附录"),
+      ),
+      true,
+      true,
     );
+  }
+
+  /** hasUntranslatedOptional reports whether the open translation left out
+   * references or appendix blocks that the current settings or this paper's
+   * selection ask to translate, so the toolbar can offer 补译 without redoing
+   * existing work. */
+  private hasUntranslatedOptional(): boolean {
+    return docHasUntranslatedOptional({
+      outdated: this.outdated,
+      references: !!settings.value?.translation.references,
+      appendix: this.effectiveAppendix(),
+      doc: this.doc,
+    });
   }
 
   /** showWaiting shows placeholders on the paragraphs still to be
@@ -871,9 +931,10 @@ export class Reader {
    * away once its task ends (waiting.ts). */
   private showWaiting() {
     const p = this.paper;
-    const on = !!p && !!this.doc && translating(p.id, this.translation(), tasks.value);
+    const tr = this.translation();
+    const on = !!p && !!this.doc && translating(p.id, tr, tasks.value);
     const wait = on
-      ? { references: !!settings.value?.translation.references, appendix: !!settings.value?.translation.appendix }
+      ? { references: !!settings.value?.translation.references, appendix: this.effectiveAppendix(tr) }
       : null;
     this.ovLeft.setWaiting(wait);
     this.ovRight.setWaiting(wait);
@@ -978,7 +1039,19 @@ export class Reader {
       // translate again, as the "更多" menu does once it is dismissed.
       translateArea = this.outdated
         ? null
-        : this.withEstimate(h("button", { title: withShortcut("继续翻译", "translate"), onclick: () => void this.translate(false, true) }, icon("refresh", 14), h("span.tb-label", "继续翻译")), true);
+        : h(
+            "div.row-tight.tb-actions",
+            this.withEstimate(
+              h(
+                "button",
+                { title: withShortcut("继续翻译", "translate"), onclick: () => void this.translate({ resume: true }) },
+                icon("refresh", 14),
+                h("span.tb-label", "继续翻译"),
+              ),
+              true,
+            ),
+            this.appendixButton(tr),
+          );
     } else {
       const usage = usageText(tr.usage, true);
       translateArea = h(
@@ -993,7 +1066,7 @@ export class Reader {
                   title: tr.review
                     ? `${withShortcut("补译", "translate")}：${tr.message}。只翻译缺少的段落。`
                     : `${withShortcut("补译", "translate")}：只翻译尚未翻译的段落，保留已有译文。`,
-                  onclick: () => void this.translate(false, true),
+                  onclick: () => void this.translate({ resume: true }),
                 },
                 icon("refresh", 14),
                 h("span.tb-label", "补译"),
@@ -1001,6 +1074,7 @@ export class Reader {
               true,
             )
           : null,
+        this.appendixButton(tr),
         makingPDF.value.has(p.id) && missing(tr)
           ? h("span.muted.small.row-tight.making-pdf", { title: "正在生成译文 PDF，生成后保存在文库文件夹中这篇论文的目录里" }, h("span.spinner"), h("span.tb-label", "正在生成译文 PDF"))
           : null,
@@ -1037,11 +1111,12 @@ export class Reader {
 
   /** withEstimate adds to a translate button's tooltip what translating is
    * predicted to take (TranslatorService.estimate), once the paper's
-   * paragraphs are found: all of it, or with resume what is left. */
-  private withEstimate(btn: HTMLElement, resume: boolean): HTMLElement {
+   * paragraphs are found: all of it, or with resume what is left, optionally
+   * including the appendix. */
+  private withEstimate(btn: HTMLElement, resume: boolean, appendix = false): HTMLElement {
     const id = this.paper?.id;
     if (id) {
-      void TranslatorService.estimate(id, resume)
+      void TranslatorService.estimate(id, resume, appendix)
         .then((e) => {
           const note = estimateText(e);
           if (note && this.paper?.id === id) btn.title = `${btn.title}\n${note}`;
@@ -1103,7 +1178,7 @@ export class Reader {
       this.notice,
       icon("alert", 14),
       h("span.reader-notice-text", { title: why }, h("b", "译文基于旧版段落识别。"), h("span.reader-notice-why", why)),
-      h("button", { disabled: !!this.preparing, onclick: () => void this.translate(true) }, icon("refresh", 14), "重新翻译"),
+      h("button", { disabled: !!this.preparing, onclick: () => void this.translate({ again: true }) }, icon("refresh", 14), "重新翻译"),
       iconButton("x", "不再提示（仅这篇论文；“更多”菜单中仍可重新翻译）", () => {
         dismissLayoutNotice(p.id);
         this.renderNotice();
@@ -1152,7 +1227,16 @@ export class Reader {
     }
     if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
     items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
-    if (tr) items.push(null, ["refresh", "重新翻译", () => void this.translate(true), this.preparing ? "正在准备翻译" : undefined]);
+    const active = !!this.activeTask();
+    if (tr) {
+      items.push(null);
+      if (this.canTranslateAppendix(tr) && !active && this.folded > 0) {
+        items.push(["languages", "翻译附录", () => void this.translate({ appendix: true }), this.preparing ? "正在准备翻译" : undefined]);
+      }
+      items.push(["refresh", "重新翻译", () => void this.translate({ again: true }), this.preparing ? "正在准备翻译" : undefined]);
+    } else if (canTranslateWithAppendix({ hasTranslation: false, globalAppendix: !!settings.value?.translation.appendix, hasActiveTask: active })) {
+      items.push(null, ["languages", "翻译全文（含附录）", () => void this.translate({ appendix: true }), this.preparing ? "正在准备翻译" : undefined]);
+    }
     items.push(
       null,
       ["edit", "重命名…", () => void this.rename(p)],
@@ -1222,8 +1306,10 @@ export class Reader {
   }
 
   /** translate queues a translation of the open paper; resume keeps the
-   * paragraphs an interrupted translation already has. */
-  private async translate(again = false, resume = false) {
+   * paragraphs an interrupted translation already has, and appendix forces
+   * translating the appendix while keeping any existing translations. */
+  private async translate(opts: { again?: boolean; resume?: boolean; appendix?: boolean } = {}) {
+    const { again = false, resume = false, appendix = false } = opts;
     const p = this.paper;
     if (!p) return;
     const s = settings.value;
@@ -1244,6 +1330,12 @@ export class Reader {
       // From the page the reader shows, then on round to the beginning:
       // what the user reads is translated first.
       const page = session === this.session && this.left.document ? this.left.page : 0;
+      if (appendix) {
+        const hadTranslation = !!this.translation(p);
+        const t = await run(() => TranslatorService.translateAppendix(p.id, page));
+        if (!hadTranslation && t) toast(["已加入翻译队列", estimateText(t.estimate)].filter(Boolean).join("，"));
+        return;
+      }
       // Only what the translation lacks, even with its task no longer
       // listed (TranslatorService.resume).
       if (resume) {
@@ -1470,8 +1562,8 @@ export class Reader {
     if (!p || this.activeTask() || this.preparing) return null;
     const tr = this.translation(p);
     if (!tr) return () => void this.translate();
-    if (tr.partial) return () => void this.translate(this.outdated, !this.outdated);
-    if (tr.review || this.hasUntranslatedOptional()) return () => void this.translate(false, true);
+    if (tr.partial) return () => void this.translate({ again: this.outdated, resume: !this.outdated });
+    if (tr.review || this.hasUntranslatedOptional()) return () => void this.translate({ resume: true });
     return null;
   }
 

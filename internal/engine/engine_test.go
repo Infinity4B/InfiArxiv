@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -320,6 +322,32 @@ func TestRunSkipsAppendixAndResumesLater(t *testing.T) {
 		if !strings.Contains(sent, id) {
 			t.Errorf("second run did not send appendix block %s", id)
 		}
+	}
+}
+
+func TestResultAppendixBackwardCompatible(t *testing.T) {
+	dir := t.TempDir()
+	// An older translation file without the "appendix" field must load as false.
+	oldJSON := `{"language":"zh-Hans","model":"m","layoutHash":"abc","items":{"0":"译0"},"complete":true}`
+	if err := os.WriteFile(filepath.Join(dir, ResultFile("zh-Hans")), []byte(oldJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := LoadResult(dir, "zh-Hans")
+	if loaded == nil {
+		t.Fatal("LoadResult returned nil")
+	}
+	if loaded.Appendix {
+		t.Error("old result without appendix field loaded as Appendix=true, want false")
+	}
+
+	// Saving with Appendix=true persists and reloads as true.
+	loaded.Appendix = true
+	if err := SaveResult(dir, loaded); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := LoadResult(dir, "zh-Hans")
+	if reloaded == nil || !reloaded.Appendix {
+		t.Fatalf("reloaded = %+v, want Appendix=true", reloaded)
 	}
 }
 

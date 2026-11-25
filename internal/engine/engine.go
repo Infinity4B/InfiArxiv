@@ -144,6 +144,8 @@ type Result struct {
 	// Failed lists blocks the model did not translate.
 	Failed   []int `json:"failed,omitempty"`
 	Complete bool  `json:"complete"`
+	// Appendix reports whether this translation includes the paper's appendix.
+	Appendix bool `json:"appendix,omitempty"`
 	// Usage adds up the requests of every run that built the result.
 	Usage     llm.Totals `json:"usage"`
 	UpdatedAt time.Time  `json:"updatedAt"`

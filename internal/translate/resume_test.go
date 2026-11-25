@@ -245,7 +245,7 @@ func TestResumeTranslatesOnlyAppendixWhenEnabledLater(t *testing.T) {
 	if err := f.q.settings.SaveTranslation(ts); err != nil {
 		t.Fatal(err)
 	}
-	est, err := f.q.Estimate(f.paperID, true)
+	est, err := f.q.Estimate(f.paperID, true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,5 +268,290 @@ func TestResumeTranslatesOnlyAppendixWhenEnabledLater(t *testing.T) {
 	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
 	if res == nil || len(res.Items) != 4 {
 		t.Fatalf("final items = %v, want 4", res)
+	}
+	if !res.Appendix {
+		t.Error("res.Appendix = false after translating with global Appendix=true, want true")
+	}
+}
+
+func appendixTestLayout() *engine.Layout {
+	return &engine.Layout{
+		Version: engine.LayoutVersion,
+		Pages:   []engine.Page{{W: 612, H: 792}},
+		Blocks: []engine.Block{
+			{ID: 0, Page: 1, Kind: "text", X: 72, Y: 100, W: 400, H: 60, Text: "Body paragraph zero about attention."},
+			{ID: 1, Page: 1, Kind: "text", X: 72, Y: 200, W: 400, H: 60, Text: "Body paragraph one about results."},
+			{ID: 2, Page: 1, Kind: "heading", X: 72, Y: 300, W: 400, H: 30, Text: "Appendix A", Appendix: true},
+			{ID: 3, Page: 1, Kind: "text", X: 72, Y: 350, W: 400, H: 60, Text: "Detailed proof in the appendix.", Appendix: true},
+		},
+	}
+}
+
+// TestTranslateAppendixOnlySendsAppendixAndPersistsChoice: with global
+// Appendix=false, TranslateAppendix sends only the appendix blocks, keeps
+// existing body translations untouched, writes res.Appendix=true, and later
+// Resume (with global Appendix still false) still fills failed appendix blocks.
+func TestTranslateAppendixOnlySendsAppendixAndPersistsChoice(t *testing.T) {
+	f := newResumeFixture(t)
+	layout := appendixTestLayout()
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), layout); err != nil {
+		t.Fatal(err)
+	}
+	f.q.Start()
+
+	// Step 1: initial translation with global Appendix=false.
+	t1, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t1.ID); done.Status != StatusCompleted {
+		t.Fatalf("first run status %s: %s", done.Status, done.Message)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || res.Appendix || len(res.Items) != 2 {
+		t.Fatalf("after first run: %+v", res)
+	}
+	// Mark body item 0 with sentinel to ensure TranslateAppendix does not overwrite it.
+	res.Items[0] = "保留的正文译文0"
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), res); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.asked = nil
+	f.mu.Unlock()
+
+	// Step 2: TranslateAppendix with global Appendix still false.
+	t2, err := f.q.TranslateAppendix(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !t2.Appendix {
+		t.Error("TranslateAppendix task should have Appendix=true")
+	}
+	if done := f.wait(t, t2.ID); done.Status != StatusCompleted {
+		t.Fatalf("appendix run status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.asked = nil
+	f.mu.Unlock()
+	if asked != "2,3" {
+		t.Fatalf("TranslateAppendix asked %q, want 2,3", asked)
+	}
+	res = engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || !res.Appendix || res.Items[0] != "保留的正文译文0" || len(res.Items) != 4 {
+		t.Fatalf("after TranslateAppendix: %+v", res)
+	}
+
+	// Step 3: simulate a failed appendix block (id=3) while global Appendix is false.
+	// Resume must still translate block 3 because res.Appendix is true.
+	delete(res.Items, 3)
+	res.Failed = []int{3}
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), res); err != nil {
+		t.Fatal(err)
+	}
+	t3, err := f.q.Resume(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t3.ID); done.Status != StatusCompleted {
+		t.Fatalf("resume run status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	askedResume := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if askedResume != "3" {
+		t.Fatalf("Resume after res.Appendix=true asked %q, want 3", askedResume)
+	}
+	res = engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || !res.Appendix || len(res.Items) != 4 {
+		t.Fatalf("after Resume: %+v", res)
+	}
+}
+
+// TestTranslateAppendixWithoutExistingTranslation: when a paper has no
+// translation yet, TranslateAppendix translates the whole paper including
+// its appendix and records res.Appendix=true.
+func TestTranslateAppendixWithoutExistingTranslation(t *testing.T) {
+	f := newResumeFixture(t)
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), appendixTestLayout()); err != nil {
+		t.Fatal(err)
+	}
+	f.q.Start()
+	task, err := f.q.TranslateAppendix(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !task.Appendix {
+		t.Error("task.Appendix = false, want true")
+	}
+	if done := f.wait(t, task.ID); done.Status != StatusCompleted {
+		t.Fatalf("status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "0,1,2,3" {
+		t.Fatalf("asked %q, want 0,1,2,3", asked)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || !res.Appendix || len(res.Items) != 4 {
+		t.Fatalf("result = %+v, want Appendix=true with 4 items", res)
+	}
+}
+
+// TestTranslateAppendixRetriesExistingTaskAndSetsAppendix: when a retryable
+// task exists for the paper, TranslateAppendix reuses it, sets Appendix=true,
+// and rejects a duplicate while active.
+func TestTranslateAppendixRetriesExistingTaskAndSetsAppendix(t *testing.T) {
+	f := newResumeFixture(t)
+	f.q.tasks = []*Task{
+		{ID: "interrupted", PaperID: f.paperID, Target: "zh-Hans", Status: StatusInterrupted, Appendix: false},
+	}
+	task, err := f.q.TranslateAppendix(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.ID != "interrupted" || !task.Appendix || task.Status != StatusQueued || len(f.q.tasks) != 1 || !f.q.tasks[0].resume {
+		t.Fatalf("task = %+v, tasks = %d", task, len(f.q.tasks))
+	}
+	if _, err := f.q.TranslateAppendix(f.paperID, 0); err == nil {
+		t.Error("expected error when same-language task is already active")
+	}
+}
+
+// TestRetryKeepsTaskAppendixAcrossReload: a task with Appendix=true keeps
+// Appendix=true across persistence and Retry even when global Appendix=false.
+func TestRetryKeepsTaskAppendixAcrossReload(t *testing.T) {
+	f := newResumeFixture(t)
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), appendixTestLayout()); err != nil {
+		t.Fatal(err)
+	}
+	// Persist an interrupted task that had Appendix=true, with no saved result yet.
+	f.q.tasks = []*Task{
+		{ID: "app-task", PaperID: f.paperID, Source: "auto", Target: "zh-Hans", Status: StatusInterrupted, Appendix: true},
+	}
+	f.q.mu.Lock()
+	f.q.persistLocked()
+	f.q.mu.Unlock()
+
+	reloaded, err := NewQueue(f.q.path, f.q.logs, f.q.settings, f.lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.q = reloaded
+	f.q.Start()
+	if err := f.q.Retry("app-task"); err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, "app-task"); done.Status != StatusCompleted || !done.Appendix {
+		t.Fatalf("retried task = %+v, want completed with Appendix=true", done)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "0,1,2,3" {
+		t.Fatalf("retried task asked %q, want 0,1,2,3", asked)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || !res.Appendix {
+		t.Fatalf("result = %+v, want Appendix=true", res)
+	}
+}
+
+// TestRetranslateInheritsAppendix: calling Add (重新翻译) on a paper whose
+// previous translation had Appendix=true keeps translating the appendix even
+// when global Appendix=false (including when the layout changed).
+func TestRetranslateInheritsAppendix(t *testing.T) {
+	f := newResumeFixture(t)
+	layout := appendixTestLayout()
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), layout); err != nil {
+		t.Fatal(err)
+	}
+	// Seed a previous translation with Appendix=true (even with an older layout hash).
+	old := &engine.Result{
+		Language:   "zh-Hans",
+		Model:      f.model,
+		LayoutHash: "older-layout-hash",
+		Items:      map[int]string{0: "旧译0"},
+		Complete:   true,
+		Appendix:   true,
+	}
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), old); err != nil {
+		t.Fatal(err)
+	}
+	f.q.Start()
+	task, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, task.ID); done.Status != StatusCompleted {
+		t.Fatalf("retranslate status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "0,1,2,3" {
+		t.Fatalf("retranslate asked %q, want 0,1,2,3 (inheriting Appendix=true)", asked)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || !res.Appendix || len(res.Items) != 4 {
+		t.Fatalf("retranslated result = %+v, want Appendix=true with 4 items", res)
+	}
+}
+
+// TestGlobalAppendixOnThenOffKeepsResumingAppendix: a paper translated while
+// global Appendix=true writes res.Appendix=true, so turning global Appendix
+// off later still lets Resume translate failed appendix blocks.
+func TestGlobalAppendixOnThenOffKeepsResumingAppendix(t *testing.T) {
+	f := newResumeFixture(t)
+	layout := appendixTestLayout()
+	if err := engine.SaveLayout(f.lib.Dir(f.paperID), layout); err != nil {
+		t.Fatal(err)
+	}
+	ts := f.q.settings.Get().Translation
+	ts.Appendix = true
+	if err := f.q.settings.SaveTranslation(ts); err != nil {
+		t.Fatal(err)
+	}
+	f.q.Start()
+	t1, err := f.q.Add(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t1.ID); done.Status != StatusCompleted {
+		t.Fatalf("first run status %s: %s", done.Status, done.Message)
+	}
+
+	// Turn global Appendix back off and drop one appendix block to simulate failure.
+	ts.Appendix = false
+	if err := f.q.settings.SaveTranslation(ts); err != nil {
+		t.Fatal(err)
+	}
+	res := engine.LoadResult(f.lib.Dir(f.paperID), "zh-Hans")
+	if res == nil || !res.Appendix {
+		t.Fatalf("expected res.Appendix=true, got %+v", res)
+	}
+	delete(res.Items, 2)
+	res.Failed = []int{2}
+	if err := engine.SaveResult(f.lib.Dir(f.paperID), res); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.asked = nil
+	f.mu.Unlock()
+
+	t2, err := f.q.Resume(f.paperID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.wait(t, t2.ID); done.Status != StatusCompleted {
+		t.Fatalf("resume status %s: %s", done.Status, done.Message)
+	}
+	f.mu.Lock()
+	asked := strings.Join(f.asked, ",")
+	f.mu.Unlock()
+	if asked != "2" {
+		t.Fatalf("resume asked %q, want 2", asked)
 	}
 }
