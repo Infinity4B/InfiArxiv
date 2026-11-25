@@ -71,6 +71,9 @@ export class Reader {
   /** The toolbar's count of the paragraphs left untranslated, when it
    * shows; and the block its notice last jumped to. */
   private failedCount: HTMLElement | null = null;
+  /** The toolbar's "翻译附录" button when it shows, so moreMenu only offers
+   * it when the narrowest toolbar hides it (.fit5). */
+  private appendixBtn: HTMLElement | null = null;
   private lastJump: number | undefined;
   private popover: HTMLElement;
   /** Takes the selection popover off the Esc layers while it shows. */
@@ -897,7 +900,7 @@ export class Reader {
 
   private appendixButton(tr = this.translation()): HTMLElement | null {
     if (!this.canTranslateAppendix(tr)) return null;
-    return this.withEstimate(
+    this.appendixBtn = this.withEstimate(
       h(
         "button.appendix-btn",
         {
@@ -911,6 +914,7 @@ export class Reader {
       true,
       true,
     );
+    return this.appendixBtn;
   }
 
   /** hasUntranslatedOptional reports whether the open translation left out
@@ -991,6 +995,7 @@ export class Reader {
     const p = this.paper;
     this.pill = null;
     this.failedCount = null;
+    this.appendixBtn = null;
     this.renderNotice();
     if (!this.away) document.title = p ? texPlain(p.title) || APP_TITLE : APP_TITLE;
     if (!p) {
@@ -1230,7 +1235,8 @@ export class Reader {
     const active = !!this.activeTask();
     if (tr) {
       items.push(null);
-      if (this.canTranslateAppendix(tr) && !active && this.folded > 0) {
+      const foldedAppendix = !!this.appendixBtn?.isConnected && getComputedStyle(this.appendixBtn).display === "none";
+      if (this.canTranslateAppendix(tr) && !active && foldedAppendix) {
         items.push(["languages", "翻译附录", () => void this.translate({ appendix: true }), this.preparing ? "正在准备翻译" : undefined]);
       }
       items.push(["refresh", "重新翻译", () => void this.translate({ again: true }), this.preparing ? "正在准备翻译" : undefined]);
