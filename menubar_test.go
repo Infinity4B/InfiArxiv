@@ -50,26 +50,26 @@ func TestMenuHasEveryCommand(t *testing.T) {
 func TestMenuStateTurnsCommandsOnAndOff(t *testing.T) {
 	m := menu()
 	var svc MenuService
-	svc.SetState(MenuState{Enabled: []string{"find", "viewOriginal", "viewSplit", "sidebar", "nope"}, Checked: []string{"viewSplit", "sidebar"}})
-	for id, want := range map[string]bool{"find": true, "viewOriginal": true, "viewSplit": true, "translate": false, "back": false, "sidebar": true, "search": false} {
+	svc.SetState(MenuState{Enabled: []string{"find", "viewOriginal", "viewSplit", "assistant", "quickOpen", "nope"}, Checked: []string{"viewSplit", "assistant"}})
+	for id, want := range map[string]bool{"find": true, "viewOriginal": true, "viewSplit": true, "translate": false, "back": false, "assistant": true, "quickOpen": true, "search": false} {
 		if got := m.ItemByID(id).IsEnabled(); got != want {
 			t.Errorf("%q enabled = %v, want %v", id, got, want)
 		}
 	}
-	for id, want := range map[string]bool{"viewSplit": true, "viewOriginal": false, "sidebar": true, "assistant": false} {
+	for id, want := range map[string]bool{"viewSplit": true, "viewOriginal": false, "assistant": true, "notes": false} {
 		if got := m.ItemByID(id).IsChecked(); got != want {
 			t.Errorf("%q checked = %v, want %v", id, got, want)
 		}
 	}
-	// The next state replaces it: the mode moves, the sidebar closes, and
+	// The next state replaces it: the mode moves, the assistant closes, and
 	// what no longer applies goes off.
-	svc.SetState(MenuState{Enabled: []string{"viewHover", "sidebar"}, Checked: []string{"viewHover"}})
-	for id, want := range map[string]bool{"find": false, "viewSplit": false, "viewHover": true, "sidebar": true} {
+	svc.SetState(MenuState{Enabled: []string{"viewHover", "assistant"}, Checked: []string{"viewHover"}})
+	for id, want := range map[string]bool{"find": false, "viewSplit": false, "viewHover": true, "assistant": true} {
 		if got := m.ItemByID(id).IsEnabled(); got != want {
 			t.Errorf("then %q enabled = %v, want %v", id, got, want)
 		}
 	}
-	for id, want := range map[string]bool{"viewSplit": false, "viewHover": true, "sidebar": false} {
+	for id, want := range map[string]bool{"viewSplit": false, "viewHover": true, "assistant": false} {
 		if got := m.ItemByID(id).IsChecked(); got != want {
 			t.Errorf("then %q checked = %v, want %v", id, got, want)
 		}

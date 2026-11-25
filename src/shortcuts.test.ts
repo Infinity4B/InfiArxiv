@@ -26,6 +26,7 @@ describe("shortcutKey", () => {
     expect(command({ key: "2", code: "Digit2", altKey: true })).toBe("viewTranslated");
     expect(command({ key: "3", code: "Digit3", altKey: true })).toBe("viewSplit");
     expect(command({ key: "4", code: "Digit4", altKey: true })).toBe("viewHover");
+    expect(command({ key: "p", code: "KeyP" })).toBe("quickOpen");
     expect(command({ key: "w", code: "KeyW" })).toBe("closeTab");
     expect(command({ key: "T", code: "KeyT", shiftKey: true })).toBe("reopenTab");
     expect(command({ key: "{", code: "BracketLeft", shiftKey: true })).toBe("prevTab");
@@ -33,7 +34,6 @@ describe("shortcutKey", () => {
     expect(command({ key: "Tab", code: "Tab", metaKey: false, ctrlKey: true })).toBe("nextTab");
     expect(command({ key: "Tab", code: "Tab", metaKey: false, ctrlKey: true, shiftKey: true })).toBe("prevTab");
     expect(command({ key: "Tab", code: "Tab", metaKey: false, ctrlKey: true, target: input })).toBe("nextTab");
-    expect(command({ key: "s", code: "KeyS", altKey: true })).toBe("sidebar");
     expect(command({ key: "a", code: "KeyA", altKey: true })).toBe("assistant");
     expect(command({ key: "n", code: "KeyN", altKey: true })).toBe("notes");
     expect(command({ key: "k", code: "KeyK" })).toBe("search");
@@ -73,7 +73,8 @@ describe("shortcutKey", () => {
   });
 
   it("finds the keys by place where ⌥ or the layout types other characters", () => {
-    expect(command({ key: "ß", code: "KeyS", altKey: true })).toBe("sidebar");
+    expect(command({ key: "s", code: "KeyS", altKey: true })).toBeUndefined();
+    expect(command({ key: "ß", code: "KeyS", altKey: true })).toBeUndefined();
     expect(command({ key: "å", code: "KeyA", altKey: true })).toBe("assistant");
     expect(command({ key: "а", code: "KeyF" })).toBe("find");
     expect(command({ key: "【", code: "BracketLeft" })).toBe("back");
@@ -150,7 +151,8 @@ describe("commands", () => {
 
   it("put the shortcut in a tooltip", () => {
     expect(withShortcut("查找", "find")).toBe("查找 (⌘F)");
-    expect(withShortcut("侧边栏", "sidebar")).toBe("侧边栏 (⌥⌘S)");
+    expect(withShortcut("快速打开", "quickOpen")).toBe("快速打开 (⌘P)");
+    expect(withShortcut("论文助手", "assistant")).toBe("论文助手 (⌥⌘A)");
     expect(withShortcut("目录", "outline")).toBe("目录");
   });
 });

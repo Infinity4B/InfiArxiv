@@ -21,9 +21,9 @@ export class Signal<T> {
 export const papers = new Signal<LibraryPaper[]>([]);
 export const tasks = new Signal<Task[]>([]);
 export const settings = new Signal<Settings | null>(null);
-/** The paper open in the reader, or null for the discover view. */
+/** The paper open in the reader, or null for the home view. */
 export const openPaperId = new Signal<string | null>(null);
-/** Cached note text per paper ID for synchronous keyword filtering across sidebar and library page. */
+/** Cached note text per paper ID for synchronous keyword filtering on the library page. */
 export const noteTexts = new Signal<ReadonlyMap<string, string>>(new Map());
 
 export function setAllNoteTexts(record: Record<string, string>) {

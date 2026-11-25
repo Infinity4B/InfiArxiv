@@ -3,17 +3,21 @@ import type { LibraryPaper } from "./mygo";
 import {
   ALL_COLUMNS,
   DEFAULT_COLUMNS,
+  TAGS_PANE_WIDTH,
+  clampTagsPaneWidth,
   defaultLibraryFilter,
   extractArxivId,
   filterLibraryPapers,
   formatBibTeX,
+  loadTagsPane,
   loadVisibleColumns,
   matchesTags,
   normalizeColumns,
   paperYear,
+  parseTagsPane,
   readingStatus,
+  saveTagsPane,
   saveVisibleColumns,
-  sidebarRowTooltip,
   sortLibraryPapers,
   tagColorInfo,
   virtualRange,
@@ -205,21 +209,25 @@ describe("BibTeX, arXiv ID detection, tooltip, virtualRange, tagColorInfo", () =
     expect(extractArxivId({ pageText: "Section 1.2345 on page 2024.12345" })).toBeNull();
   });
 
-  it("builds sidebar tooltip with year, arXiv ID, and reading progress", () => {
-    expect(
-      sidebarRowTooltip(
-        p({
-          id: "1",
-          title: "H$_2$O Paper",
-          published: "2023-06-25T00:00:00Z",
-          arxivId: "2306.14048",
-          version: "v2",
-          lastPage: 5,
-          pages: 18,
-        }),
-      ),
-    ).toBe("H₂O Paper\n2023 · arXiv:2306.14048v2 · 读到第 5 / 18 页");
+  it("extracts paper year and persists tags pane state and clamped widths", () => {
     expect(paperYear(p({ id: "x", published: "2024" }))).toBe("2024");
+    expect(parseTagsPane(null)).toEqual({ open: true, width: TAGS_PANE_WIDTH.initial });
+    expect(parseTagsPane("bad")).toEqual({ open: true, width: TAGS_PANE_WIDTH.initial });
+    expect(parseTagsPane(JSON.stringify({ open: false, width: 240 }))).toEqual({ open: false, width: 240 });
+    expect(parseTagsPane(JSON.stringify({ open: true, width: 999 }))).toEqual({ open: true, width: TAGS_PANE_WIDTH.initial });
+
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    saveTagsPane(storage, { open: false, width: 220 });
+    expect(loadTagsPane(storage)).toEqual({ open: false, width: 220 });
+    expect(clampTagsPaneWidth(100, 1200)).toBe(TAGS_PANE_WIDTH.min);
+    expect(clampTagsPaneWidth(500, 1200)).toBe(TAGS_PANE_WIDTH.max);
+    expect(clampTagsPaneWidth(300, 900, 348)).toBe(192);
   });
 
   it("computes virtual scroll range cleanly", () => {

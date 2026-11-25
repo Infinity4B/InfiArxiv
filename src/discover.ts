@@ -183,6 +183,11 @@ export class Discover {
     this.searchFor(categoryQuery(id), latestSort);
   }
 
+  /** searchQuery fills the search box with q and runs the search immediately. */
+  searchQuery(q: string) {
+    this.searchFor(q.trim());
+  }
+
   private renderChips(cats: Category[]) {
     clear(
       this.chips,

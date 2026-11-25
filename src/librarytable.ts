@@ -42,7 +42,7 @@ export const ALL_COLUMNS: readonly ColumnDef[] = [
   { key: "year", label: "年份", width: 50, minWidth: 46, defaultVisible: true, defaultDir: "desc" },
   { key: "arxivId", label: "arXiv 编号", width: 108, minWidth: 104, defaultVisible: true, defaultDir: "desc" },
   { key: "categories", label: "arXiv 分类", width: 112, minWidth: 88, defaultVisible: false, defaultDir: "asc" },
-  { key: "tags", label: "标签", width: 152, minWidth: 110, defaultVisible: true, defaultDir: "asc" },
+  { key: "tags", label: "标签", width: 172, minWidth: 120, defaultVisible: true, defaultDir: "asc" },
   { key: "addedAt", label: "加入时间", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
   { key: "openedAt", label: "最近打开", width: 78, minWidth: 72, defaultVisible: false, defaultDir: "desc" },
   { key: "progress", label: "页数 / 进度", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
@@ -119,18 +119,56 @@ export function isLocalPaper(p: Pick<LibraryPaper, "id">): boolean {
   return p.id.startsWith("local-");
 }
 
-/** sidebarRowTooltip builds the hover tooltip for a sidebar library row:
- * full plain title, followed by year, arXiv ID, and reading progress. */
-export function sidebarRowTooltip(p: LibraryPaper): string {
-  const title = texPlain(p.title);
-  const meta: string[] = [];
-  const year = paperYear(p);
-  if (year) meta.push(year);
-  if (p.arxivId) meta.push(`arXiv:${p.arxivId}${p.version ?? ""}`);
-  if (readingProgress(p) !== null) meta.push(`读到第 ${p.lastPage} / ${p.pages} 页`);
-  if (p.hasNotes) meta.push("有笔记");
-  if ((p.annotationCount ?? 0) > 0) meta.push(`${p.annotationCount} 条批注`);
-  return meta.length ? `${title}\n${meta.join(" · ")}` : title;
+// --------------------------------------------------------------- tags pane
+
+export const TAGS_PANE_STORAGE_KEY = "libraryTagsPane";
+export const TAGS_PANE_WIDTH = { min: 150, max: 320, initial: 196 };
+
+export interface TagsPaneState {
+  open: boolean;
+  width: number;
+}
+
+/** parseTagsPane reads the library page's left tag-pane open state and width. */
+export function parseTagsPane(raw: string | null): TagsPaneState {
+  const defaults: TagsPaneState = { open: true, width: TAGS_PANE_WIDTH.initial };
+  if (!raw) return defaults;
+  try {
+    const v = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!v || typeof v !== "object" || Array.isArray(v)) return defaults;
+    const w = typeof v.width === "number" && Number.isFinite(v.width) && v.width >= TAGS_PANE_WIDTH.min && v.width <= TAGS_PANE_WIDTH.max
+      ? Math.round(v.width)
+      : TAGS_PANE_WIDTH.initial;
+    return {
+      open: v.open !== false,
+      width: w,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function loadTagsPane(storage: Pick<Storage, "getItem"> | null | undefined): TagsPaneState {
+  try {
+    return parseTagsPane(storage?.getItem(TAGS_PANE_STORAGE_KEY) ?? null);
+  } catch {
+    return { open: true, width: TAGS_PANE_WIDTH.initial };
+  }
+}
+
+export function saveTagsPane(storage: Pick<Storage, "setItem"> | null | undefined, state: TagsPaneState) {
+  try {
+    const w = Math.round(Math.max(TAGS_PANE_WIDTH.min, Math.min(TAGS_PANE_WIDTH.max, state.width)));
+    storage?.setItem(TAGS_PANE_STORAGE_KEY, JSON.stringify({ open: state.open, width: w }));
+  } catch {
+    // Storage full or unavailable.
+  }
+}
+
+/** clampTagsPaneWidth bounds a dragged tag pane width while leaving room for the table. */
+export function clampTagsPaneWidth(width: number, containerWidth: number, detailWidth = 0, minTableRoom = 360): number {
+  const available = containerWidth > 0 ? containerWidth - detailWidth - minTableRoom : TAGS_PANE_WIDTH.max;
+  return Math.round(Math.max(TAGS_PANE_WIDTH.min, Math.min(TAGS_PANE_WIDTH.max, width, available)));
 }
 
 // --------------------------------------------------------------- filtering

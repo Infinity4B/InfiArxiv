@@ -63,18 +63,18 @@ func (msgs Messages) ReadingMenu() string {
 	return Catalog.Format(msgs.locale, "readingMenu", nil)
 }
 
-// MenuSidebar says "侧边栏"
+// MenuQuickOpen says "快速打开…"
 // in the language the app shows.
 //
-// The View menu's item that shows or hides the sidebar.
-func MenuSidebar() string { return In(i18n.Locale()).MenuSidebar() }
+// The File menu's item that opens the quick paper switcher.
+func MenuQuickOpen() string { return In(i18n.Locale()).MenuQuickOpen() }
 
-// MenuSidebar says "侧边栏"
+// MenuQuickOpen says "快速打开…"
 // in the language of msgs.
 //
-// The View menu's item that shows or hides the sidebar.
-func (msgs Messages) MenuSidebar() string {
-	return Catalog.Format(msgs.locale, "menuSidebar", nil)
+// The File menu's item that opens the quick paper switcher.
+func (msgs Messages) MenuQuickOpen() string {
+	return Catalog.Format(msgs.locale, "menuQuickOpen", nil)
 }
 
 // MenuAssistant says "论文助手"

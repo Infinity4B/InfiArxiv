@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CLOSED_HISTORY, MAX_LOADED_TABS, TABS_STORAGE_KEY, TabModel, parseTabs } from "./tabs";
+import {
+  MAX_CLOSED_HISTORY,
+  MAX_LOADED_TABS,
+  TABS_STORAGE_KEY,
+  TabModel,
+  isTabStripOverflowing,
+  parseTabs,
+  tabDropTargetIndex,
+} from "./tabs";
 import type { KeyValue } from "./viewmemory";
 
 function memStore(initial: Record<string, string> = {}): KeyValue & { data: Record<string, string> } {
@@ -226,13 +234,14 @@ describe("TabModel", () => {
 
   it("persists and restores tabs lazily (only active tab loaded), preserves homeView, and falls back to lastPaper", () => {
     // Migration fallback from legacy memory.lastPaper when openTabs is absent.
-    expect(parseTabs(null, "legacy-1")).toEqual({ tabs: ["legacy-1"], active: "legacy-1", homeView: "discover" });
-    expect(parseTabs(null, null)).toEqual({ tabs: [], active: null, homeView: "discover" });
-    expect(parseTabs("not-json")).toEqual({ tabs: [], active: null, homeView: "discover" });
+    expect(parseTabs(null, "legacy-1")).toEqual({ tabs: ["legacy-1"], active: "legacy-1", homeView: "library" });
+    expect(parseTabs(null, null)).toEqual({ tabs: [], active: null, homeView: "library" });
+    expect(parseTabs("not-json")).toEqual({ tabs: [], active: null, homeView: "library" });
 
     const store = memStore();
     const m1 = new TabModel();
-    m1.setHomeView("library");
+    expect(m1.homeView).toBe("library");
+    m1.setHomeView("discover");
     m1.open("a");
     m1.open("b");
     m1.open("c");
@@ -241,14 +250,14 @@ describe("TabModel", () => {
     m1.save(store);
 
     const parsed = parseTabs(store.getItem(TABS_STORAGE_KEY));
-    expect(parsed).toEqual({ tabs: ["a", "b", "c"], active: "b", homeView: "library", assistant: { b: true } });
+    expect(parsed).toEqual({ tabs: ["a", "b", "c"], active: "b", homeView: "discover", assistant: { b: true } });
 
     // Restore into a fresh model; "c" was deleted from library before launch.
     const m2 = new TabModel();
     m2.restore(parsed, (id) => id === "a" || id === "b");
     expect(m2.tabs.map((t) => t.paperId)).toEqual(["a", "b"]);
     expect(m2.activeId).toBe("b");
-    expect(m2.homeView).toBe("library");
+    expect(m2.homeView).toBe("discover");
     expect(m2.get("b")?.assistantOpen).toBe(true);
     // Only the active tab is loaded at startup; background tab "a" stays lazy.
     expect(m2.loadedIds).toEqual(["b"]);
@@ -322,5 +331,25 @@ describe("TabModel", () => {
     m2.restore(parsed, () => true);
     expect(m2.get("a")?.sideTab).toBe("notes");
     expect(m2.get("b")?.sideTab).toBe("assistant");
+  });
+});
+
+describe("titlebar tab layout helpers", () => {
+  it("detects horizontal tab strip overflow with sub-pixel tolerance", () => {
+    expect(isTabStripOverflowing(400, 400)).toBe(false);
+    expect(isTabStripOverflowing(401, 400)).toBe(false);
+    expect(isTabStripOverflowing(402, 400)).toBe(true);
+    expect(isTabStripOverflowing(500, 0)).toBe(false);
+  });
+
+  it("computes reorder destination index when dropping before or after a tab", () => {
+    // Moving tab 0 after tab 2 -> index 2
+    expect(tabDropTargetIndex(0, 2, false)).toBe(2);
+    // Moving tab 0 before tab 2 -> index 1
+    expect(tabDropTargetIndex(0, 2, true)).toBe(1);
+    // Moving tab 3 before tab 1 -> index 1
+    expect(tabDropTargetIndex(3, 1, true)).toBe(1);
+    // Moving tab 3 after tab 1 -> index 2
+    expect(tabDropTargetIndex(3, 1, false)).toBe(2);
   });
 });

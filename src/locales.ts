@@ -16,11 +16,11 @@ export interface Messages {
    */
   readingMenu(): string;
   /**
-   * The View menu's item that shows or hides the sidebar.
+   * The File menu's item that opens the quick paper switcher.
    *
-   * `侧边栏`
+   * `快速打开…`
    */
-  menuSidebar(): string;
+  menuQuickOpen(): string;
   /**
    * The View menu's item that shows or hides the paper assistant.
    *
@@ -170,7 +170,7 @@ const catalog = createCatalog<Messages>({
   params: {
     "settingsMenu": [],
     "readingMenu": [],
-    "menuSidebar": [],
+    "menuQuickOpen": [],
     "menuAssistant": [],
     "menuNotes": [],
     "menuSearch": [],
@@ -199,7 +199,7 @@ const catalog = createCatalog<Messages>({
     "zh-Hans": {
       "settingsMenu": "设置…",
       "readingMenu": "阅读",
-      "menuSidebar": "侧边栏",
+      "menuQuickOpen": "快速打开…",
       "menuAssistant": "论文助手",
       "menuNotes": "笔记",
       "menuSearch": "搜索论文",
