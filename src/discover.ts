@@ -137,18 +137,18 @@ export class Discover {
     if (select) this.input.select();
   }
 
-  /** hide notes where the results are scrolled to, before the view leaves
-   * the window: an element out of the document loses its scroll position. */
+  /** hide notes where the results are scrolled to and hides the view without
+   * removing sibling readers from the stage. */
   hide() {
-    if (this.el.isConnected) this.scrollTop = this.el.scrollTop;
+    if (this.el.isConnected && !this.el.hidden) this.scrollTop = this.el.scrollTop;
+    this.el.hidden = true;
   }
 
-  /** attach puts the view in parent, alone, scrolled to where it was:
-   * when it already is there, putting it there again moves it out and back
-   * in, so where it is now is noted first. */
+  /** attach puts the view in parent (without removing sibling readers), shown
+   * and scrolled to where it was. */
   attach(parent: Element) {
-    this.hide();
-    clear(parent, this.el);
+    if (this.el.parentNode !== parent) parent.appendChild(this.el);
+    this.el.hidden = false;
     if (this.el.scrollTop !== this.scrollTop) this.el.scrollTop = this.scrollTop;
     // The search of the last launch runs when the view is first shown.
     if (this.restore) {

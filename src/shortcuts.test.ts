@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COMMANDS, CommandGate, SHORTCUTS, isCommand, keyName, pageTurn, shortcutKey, withShortcut, type ShortcutEvent } from "./shortcuts";
+import { COMMANDS, CommandGate, SHORTCUTS, isCommand, keyName, pageTurn, shortcutKey, tabNumberKey, withShortcut, type ShortcutEvent } from "./shortcuts";
 
 const ev = (o: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
   key: "f",
@@ -22,10 +22,17 @@ describe("shortcutKey", () => {
     expect(command({})).toBe("find");
     expect(command({ key: "g", code: "KeyG" })).toBe("findNext");
     expect(command({ key: "G", code: "KeyG", shiftKey: true })).toBe("findPrevious");
-    expect(command({ key: "1", code: "Digit1" })).toBe("viewOriginal");
-    expect(command({ key: "2", code: "Digit2" })).toBe("viewTranslated");
-    expect(command({ key: "3", code: "Digit3" })).toBe("viewSplit");
-    expect(command({ key: "4", code: "Digit4" })).toBe("viewHover");
+    expect(command({ key: "1", code: "Digit1", altKey: true })).toBe("viewOriginal");
+    expect(command({ key: "2", code: "Digit2", altKey: true })).toBe("viewTranslated");
+    expect(command({ key: "3", code: "Digit3", altKey: true })).toBe("viewSplit");
+    expect(command({ key: "4", code: "Digit4", altKey: true })).toBe("viewHover");
+    expect(command({ key: "w", code: "KeyW" })).toBe("closeTab");
+    expect(command({ key: "T", code: "KeyT", shiftKey: true })).toBe("reopenTab");
+    expect(command({ key: "{", code: "BracketLeft", shiftKey: true })).toBe("prevTab");
+    expect(command({ key: "}", code: "BracketRight", shiftKey: true })).toBe("nextTab");
+    expect(command({ key: "Tab", code: "Tab", metaKey: false, ctrlKey: true })).toBe("nextTab");
+    expect(command({ key: "Tab", code: "Tab", metaKey: false, ctrlKey: true, shiftKey: true })).toBe("prevTab");
+    expect(command({ key: "Tab", code: "Tab", metaKey: false, ctrlKey: true, target: input })).toBe("nextTab");
     expect(command({ key: "s", code: "KeyS", altKey: true })).toBe("sidebar");
     expect(command({ key: "a", code: "KeyA", altKey: true })).toBe("assistant");
     expect(command({ key: "k", code: "KeyK" })).toBe("search");
@@ -55,9 +62,9 @@ describe("shortcutKey", () => {
     expect(command({ shiftKey: true })).toBeUndefined();
     expect(command({ altKey: true })).toBeUndefined();
     expect(command({ key: "s", code: "KeyS" })).toBeUndefined();
-    expect(command({ key: "1", code: "Digit1", altKey: true })).toBeUndefined();
+    expect(command({ key: "1", code: "Digit1" })).toBeUndefined();
     expect(command({ key: "!", code: "Digit1", shiftKey: true })).toBeUndefined();
-    expect(command({ key: "5", code: "Digit5" })).toBeUndefined();
+    expect(command({ key: "5", code: "Digit5", altKey: true })).toBeUndefined();
     expect(command({ key: "PageDown", code: "PageDown" })).toBeUndefined();
     expect(command({ key: "PageDown", code: "PageDown", metaKey: false, shiftKey: true })).toBeUndefined();
     expect(command({ key: "PageDown", code: "PageDown", metaKey: false, ctrlKey: true })).toBeUndefined();
@@ -70,9 +77,22 @@ describe("shortcutKey", () => {
     expect(command({ key: "а", code: "KeyF" })).toBe("find");
     expect(command({ key: "【", code: "BracketLeft" })).toBe("back");
     expect(command({ key: "】", code: "BracketRight" })).toBe("forward");
-    expect(command({ key: "&", code: "Digit1" })).toBe("viewOriginal");
+    expect(command({ key: "¡", code: "Digit1", altKey: true })).toBe("viewOriginal");
+    expect(command({ key: "【", code: "BracketLeft", shiftKey: true })).toBe("prevTab");
+    expect(command({ key: "】", code: "BracketRight", shiftKey: true })).toBe("nextTab");
     // A layout's own letter there is its key.
     expect(command({ key: "ü", code: "BracketLeft" })).toBeUndefined();
+  });
+
+  it("maps ⌘1..⌘9 via tabNumberKey without conflicting with ⌥⌘1..4", () => {
+    expect(tabNumberKey(ev({ key: "1", code: "Digit1" }))).toEqual({ index: 1, run: true, keep: true });
+    expect(tabNumberKey(ev({ key: "9", code: "Digit9" }))).toEqual({ index: 9, run: true, keep: true });
+    expect(tabNumberKey(ev({ key: "&", code: "Digit1" }))).toEqual({ index: 1, run: true, keep: true });
+    expect(tabNumberKey(ev({ key: "0", code: "Digit0" }))).toBeUndefined();
+    expect(tabNumberKey(ev({ key: "1", code: "Digit1", altKey: true }))).toBeUndefined();
+    expect(tabNumberKey(ev({ key: "1", code: "Digit1", shiftKey: true }))).toBeUndefined();
+    expect(tabNumberKey(ev({ key: "1", code: "Digit1", metaKey: false }))).toBeUndefined();
+    expect(tabNumberKey(ev({ key: "1", code: "Digit1", isComposing: true }))).toEqual({ index: 1, run: false, keep: true });
   });
 
   it("runs nothing for an input method's keys", () => {

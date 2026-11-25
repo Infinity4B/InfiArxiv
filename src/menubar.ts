@@ -3,12 +3,14 @@
 // what the page can do now.
 
 import { MenuService, events } from "./mygo";
-import { CommandGate, isCommand, shortcutKey, type Command } from "./shortcuts";
+import { CommandGate, isCommand, shortcutKey, tabNumberKey, type Command } from "./shortcuts";
 
 interface CommandHost {
   /** run carries out command, if it applies now, and reports whether it
    * did. target is where its key went; null for the menu's click. */
   run(command: Command, target: EventTarget | null): boolean;
+  /** tab jumps to the 1-based visual tab (⌘1…⌘9), reporting whether it did. */
+  tab?(n: number): boolean;
   /** state is which commands apply now, and which of their items are
    * checked. */
   state(): { enabled: Command[]; checked: Command[] };
@@ -48,10 +50,17 @@ export function listenCommands(h: CommandHost) {
     // A key something in the page took is its own.
     if (e.defaultPrevented) return;
     const action = shortcutKey(e);
-    if (!action) return;
-    gate.key(action.command, performance.now());
-    const ran = action.run && h.run(action.command, e.target);
-    if (action.keep || ran) e.preventDefault();
+    if (action) {
+      gate.key(action.command, performance.now());
+      const ran = action.run && h.run(action.command, e.target);
+      if (action.keep || ran) e.preventDefault();
+      if (ran) menuChanged();
+      return;
+    }
+    const tab = tabNumberKey(e);
+    if (!tab) return;
+    const ran = tab.run && !!h.tab?.(tab.index);
+    if (tab.keep || ran) e.preventDefault();
     if (ran) menuChanged();
   });
   events.menuCommand.on((name) => {

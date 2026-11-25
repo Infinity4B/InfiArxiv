@@ -7,18 +7,20 @@ import { Discover } from "./discover";
 import { LibraryPage } from "./librarypage";
 import { sidebarRowTooltip } from "./librarytable";
 import { openLinksExternally } from "./extlinks";
-import { importReport, isFileDrag, isOutside, openPlan } from "./importing";
+import { importReport, isFileDrag, isOutside } from "./importing";
 import { openLayer } from "./keys";
 import { listenCommands, menuChanged } from "./menubar";
 import { night, toggleNight } from "./night";
 import { withShortcut, type Command } from "./shortcuts";
 import { LAYOUT_VERSION } from "./layout";
 import { listAction, rovingRow } from "./listnav";
-import { LibraryService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
+import { LibraryService, MenuService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
 import { extractLayout } from "./overlay";
 import { renamePaper } from "./prompt";
 import { Reader, popupMenu, type MenuItem } from "./reader";
 import { openSettings } from "./opensettings";
+import { TabBar } from "./tabbar";
+import { MAX_LOADED_TABS, TABS_STORAGE_KEY, TabModel, parseTabs, type HomeView } from "./tabs";
 import {
   anchorAt,
   batchTranslateSummary,
@@ -43,12 +45,19 @@ import { ASSISTANT_WIDTH, CHROME_KEY, SIDEBAR_WIDTH, clampWidth, memory, parseCh
 import "./style.css";
 
 const assistant = new AssistantPanel();
-const reader = new Reader(assistant, () => void openSettings("translation"));
 const discover = new Discover();
-/** Which home page shows when no paper is open in the reader. */
-let homeView: "discover" | "library" = "discover";
+const tabs = new TabModel(MAX_LOADED_TABS);
+/** Live Reader instances keyed by paperId, capped at MAX_LOADED_TABS. */
+const readers = new Map<string, Reader>();
+let activeReader: Reader | null = null;
+let assistantPaperId: string | null | undefined = undefined;
+let syncingOpenPaper = false;
+let viewSeq = 0;
 const libraryPage = new LibraryPage({
-  openPaper: (id) => openPaperId.set(id),
+  openPaper: (id) => openTab(id),
+  openPaperInBackground: (id) => openTab(id, { background: true }),
+  openManyInBackground: (ids) => openManyTabs(ids),
+  isPaperInTab: (id) => tabs.has(id),
   searchAuthor: (author) => {
     showHome("discover");
     discover.searchAuthor(author);
@@ -104,7 +113,20 @@ const sidebar = h(
   h("div.sidebar-foot", { hidden: true }),
 );
 
-const main = h("main.main");
+const tabBar = new TabBar({
+  activate: (id) => activateTab(id),
+  close: (id) => closeTab(id),
+  closeOthers: (id) => closeOtherTabs(id),
+  closeRight: (id) => closeRightTabs(id),
+  closeAll: () => closeAllTabs(),
+  move: (id, toIndex) => moveTab(id, toIndex),
+  reveal: (id) => void run(() => LibraryService.reveal(id, "")),
+  copyArxivLink: (id) => copyArxivLink(id),
+  paper: (id) => paperById(id),
+  isLoaded: (id) => readers.has(id),
+});
+const mainStage = h("div.main-stage");
+const main = h("main.main", tabBar.el, mainStage);
 
 // The side panels come back as the user left them, before anything shows.
 const stored = (key: string) => {
@@ -118,8 +140,8 @@ const chrome = parseChrome(stored(CHROME_KEY), stored("askWidth"));
 document.body.classList.toggle("no-sidebar", !chrome.sidebar);
 sidebar.style.width = `${chrome.sidebarWidth}px`;
 assistant.el.style.width = `${chrome.assistantWidth}px`;
-/** The paper the app was left reading, which it opens again (see boot). */
-const bootPaper = memory.lastPaper;
+/** Tabs remembered from the last session, falling back to legacy memory.lastPaper. */
+const bootTabs = parseTabs(stored(TABS_STORAGE_KEY), memory.lastPaper);
 
 /** saveChrome remembers the side panels: open or not, and their widths. */
 function saveChrome() {
@@ -137,21 +159,38 @@ function saveChrome() {
 }
 
 // The assistant panel starts hidden; it opens from the title bar or when a
-// question about a selection begins, and stays as the user left it while
-// reading other papers, and across launches. The discover page hides it.
+// question about a selection begins. Each paper tab remembers its own open/closed
+// state, falling back to assistantWanted when not explicitly set.
 let assistantWanted = chrome.assistant;
 const assistantToggle = iconButton("panel", withShortcut("论文助手", "assistant"), () => {
-  assistantWanted = document.body.classList.contains("no-assistant");
-  toggleAssistant(assistantWanted);
-  saveChrome();
+  const next = document.body.classList.contains("no-assistant");
+  toggleAssistant(next);
+  if (tabs.activeId !== null) {
+    tabs.setAssistant(tabs.activeId, next);
+    tabs.save(globalThis.localStorage);
+    assistantWanted = next;
+    saveChrome();
+  }
 });
 assistant.onShow = () => {
-  assistantWanted = true;
   toggleAssistant(true);
-  saveChrome();
+  if (tabs.activeId !== null) {
+    tabs.setAssistant(tabs.activeId, true);
+    tabs.save(globalThis.localStorage);
+    assistantWanted = true;
+    saveChrome();
+  }
 };
 // A conversation's selection card goes back to its page in the reader.
-assistant.onJump = (paperId, page) => reader.showPage(paperId, page);
+assistant.onJump = (paperId, page) => {
+  if (activeReader?.paperId === paperId) {
+    activeReader.showPage(paperId, page);
+    return;
+  }
+  if (!paperById(paperId)) return;
+  openTab(paperId);
+  void syncActiveView().then(() => readers.get(paperId)?.showPage(paperId, page));
+};
 // The discover page, where the panel starts hidden, leads to the
 // conversations of deleted papers.
 assistant.onOrphans = (n) => discover.setOrphans(n);
@@ -218,9 +257,9 @@ app.append(
     assistant.el,
   ),
 );
-// Until the library is read, the assistant shows only if the paper the app
-// opens again will show it.
-toggleAssistant(!!bootPaper && assistantWanted);
+// Until the library is read, the assistant shows only if the active restored
+// tab will show it.
+toggleAssistant(bootTabs.active !== null && (bootTabs.assistant?.[bootTabs.active] ?? assistantWanted));
 
 function toggleAssistant(show?: boolean) {
   const hidden = show === undefined ? !document.body.classList.contains("no-assistant") : !show;
@@ -342,7 +381,7 @@ libraryList.addEventListener("keydown", (e) => {
     return;
   } else if (act === "open") {
     setSelection(anchorAt(p.id));
-    openPaperId.set(p.id);
+    openTab(p.id);
   } else if (act === "menu") {
     const sel = selectedPapers();
     if (sel.length > 1 && selection.ids.has(p.id)) {
@@ -404,7 +443,8 @@ function renderLibrary() {
     list.map((p, i) => {
       const progress = readingProgress(p);
       const sel = selection.ids.has(p.id);
-      const cls = [p.id === current ? "active" : "", sel ? "selected" : ""].filter(Boolean).join(" ");
+      const inTab = tabs.has(p.id);
+      const cls = [p.id === current ? "active" : "", inTab ? "in-tab" : "", sel ? "selected" : ""].filter(Boolean).join(" ");
       return h(
         "div.lib-item",
         {
@@ -418,6 +458,14 @@ function renderLibrary() {
           title: rowTitle(p),
           draggable: "true",
           ondragstart: (e: DragEvent) => dragPapers(e, dragTargets(selection, ids, p.id)),
+          onmousedown: (e: MouseEvent) => {
+            if (e.button === 1) e.preventDefault();
+          },
+          onauxclick: (e: MouseEvent) => {
+            if (e.button !== 1) return;
+            e.preventDefault();
+            openTab(p.id, { background: true });
+          },
           onclick: (e: MouseEvent) => {
             if (e.button !== 0) return;
             const mod = e.metaKey || e.ctrlKey;
@@ -430,7 +478,7 @@ function renderLibrary() {
               return;
             }
             setSelection(anchorAt(p.id));
-            openPaperId.set(p.id);
+            openTab(p.id);
           },
           oncontextmenu: (e: MouseEvent) => {
             e.preventDefault();
@@ -498,11 +546,10 @@ function emptyLibrary(): HTMLElement {
   );
 }
 
-/** showHome switches to either the discover or library page. */
-function showHome(which: "discover" | "library") {
-  homeView = which;
-  if (openPaperId.value !== null) openPaperId.set(null);
-  else void showView(null);
+/** showHome activates the pinned Home tab on either the discover or library page. */
+function showHome(which: HomeView) {
+  tabs.setHomeView(which);
+  activateTab(null);
 }
 
 /** searchArxiv goes to the discover page, ready to search. */
@@ -515,7 +562,8 @@ function searchArxiv() {
  * its row, in groups, the destructive item last and apart. */
 function libraryMenu(at: HTMLElement | { x: number; y: number }, p: LibraryPaper) {
   const items: MenuItem[] = [
-    ["book", "打开", () => openPaperId.set(p.id)],
+    ["book", "打开", () => openTab(p.id)],
+    ["plus", "在新标签页中打开", () => openTab(p.id, { background: true }), tabs.has(p.id) ? "已在标签页中打开" : undefined],
     null,
     ["edit", "重命名…", () => void renameFromList(p)],
     ["star", p.starred ? "取消星标" : "加星标", () => void run(async () => upsertPaper(await LibraryService.setStarred(p.id, !p.starred)))],
@@ -531,11 +579,19 @@ function libraryMenu(at: HTMLElement | { x: number; y: number }, p: LibraryPaper
 }
 
 /** libraryBatchMenu is the context menu when several papers are selected:
- * star, category, translate (queued in order), and delete (one confirmation). */
+ * open in background tabs, star, category, translate (queued in order), and delete. */
 function libraryBatchMenu(at: HTMLElement | { x: number; y: number }, ps: LibraryPaper[]) {
   const allStarred = ps.every((p) => p.starred);
+  const unopened = ps.filter((p) => !tabs.has(p.id));
   const targetName = languageNames[settings.value?.translation.targetLanguage ?? ""] ?? "译文";
   const items: MenuItem[] = [
+    [
+      "plus",
+      `在新标签页中打开所选（${ps.length} 篇）`,
+      () => openManyTabs(ps.map((p) => p.id)),
+      unopened.length === 0 ? "均已在标签页中打开" : undefined,
+    ],
+    null,
     ["star", allStarred ? `取消星标（${ps.length} 篇）` : `加星标（${ps.length} 篇）`, () => void starMany(ps, !allStarred)],
     ...batchCategoryMenuItems(ps),
     ["languages", `翻译为${targetName}（${ps.length} 篇）`, () => translateMany(ps)],
@@ -683,7 +739,7 @@ async function importPDFs(paths?: string[]): Promise<boolean> {
   const report = importReport(res);
   if (report) toast(report.message, report.kind, report.ms);
   if (!res.imported.length) return false;
-  openPaperId.set(res.imported[0]!.id);
+  openTab(res.imported[0]!.id);
   return true;
 }
 
@@ -698,12 +754,13 @@ function takeOpened(atStart: boolean): Promise<void> {
   opening = opening
     .then(async () => {
       const opened = await LibraryService.takeOpened().catch(() => null);
-      const plan = openPlan(opened, atStart ? bootPaper : null, (id) => !!paperById(id));
-      if (plan.files.length && (await importPDFs(plan.files))) return;
-      if (plan.paper) {
-        pendingOpenPage = plan.page > 0 ? { id: plan.paper, page: plan.page } : null;
-        openPaperId.set(plan.paper);
-      } else if (atStart) await showView(null);
+      if (opened?.files.length && (await importPDFs(opened.files))) return;
+      if (opened?.paper && paperById(opened.paper)) {
+        pendingOpenPage = opened.page && opened.page > 0 ? { id: opened.paper, page: opened.page } : null;
+        openTab(opened.paper);
+        return;
+      }
+      if (atStart) await syncActiveView();
     })
     .catch((err) => console.error("open:", err));
   return opening;
@@ -865,7 +922,7 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
   const el = h(
     "div.task-row",
     { class: t.status },
-    h("div.task-title", { onclick: () => paperById(t.paperId) && (closeTasks?.(), openPaperId.set(t.paperId)) }, texNode(t.title)),
+    h("div.task-title", { onclick: () => paperById(t.paperId) && (closeTasks?.(), openTab(t.paperId)) }, texNode(t.title)),
     msg,
     usage,
     estimate,
@@ -896,44 +953,232 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
 
 // ------------------------------------------------------------- navigation
 
-async function showView(id: string | null) {
+function renderTabs() {
+  tabBar.render(tabs.tabs, tabs.activeId, tasks.value, tabs.homeView);
+}
+
+function copyArxivLink(paperId: string) {
+  const p = paperById(paperId);
+  if (!p?.absUrl) return;
+  void navigator.clipboard.writeText(p.absUrl).then(
+    () => toast("已复制 arXiv 链接", "success", 1500),
+    (err) => toast(`复制失败：${errorMessage(err)}`, "error", 6000),
+  );
+}
+
+function disposeReader(paperId: string, saveSnapshot = false) {
+  const r = readers.get(paperId);
+  if (!r) return;
+  if (saveSnapshot) tabs.setSnapshot(paperId, r.snapshot());
+  readers.delete(paperId);
+  if (activeReader === r) activeReader = null;
+  void r.dispose();
+}
+
+function evictReaders(ids: readonly string[]) {
+  for (const id of ids) disposeReader(id, true);
+}
+
+function openTab(paperId: string, opts?: { background?: boolean }) {
+  if (!paperById(paperId)) return;
+  const res = tabs.open(paperId, opts);
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  if (res.activated) {
+    void syncActiveView();
+  } else {
+    renderTabs();
+    renderLibrary();
+    menuChanged();
+  }
+}
+
+function openManyTabs(paperIds: readonly string[]) {
+  const valid = paperIds.filter((id) => !!paperById(id));
+  if (tabs.openMany(valid).length === 0) return;
+  tabs.save(globalThis.localStorage);
+  renderTabs();
+  renderLibrary();
+  menuChanged();
+}
+
+function activateTab(paperId: string | null) {
+  if (paperId !== null && !tabs.has(paperId)) {
+    openTab(paperId);
+    return;
+  }
+  const res = tabs.activate(paperId);
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+}
+
+function closeTab(paperId: string) {
+  const r = readers.get(paperId);
+  if (r) tabs.setSnapshot(paperId, r.snapshot());
+  const res = tabs.close(paperId);
+  for (const id of res.closed) disposeReader(id, false);
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+}
+
+function closeOtherTabs(paperId: string) {
+  for (const t of tabs.tabs) {
+    if (t.paperId === paperId) continue;
+    const r = readers.get(t.paperId);
+    if (r) tabs.setSnapshot(t.paperId, r.snapshot());
+  }
+  const res = tabs.closeOthers(paperId);
+  for (const id of res.closed) disposeReader(id, false);
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+}
+
+function closeRightTabs(paperId: string) {
+  const idx = tabs.indexOf(paperId);
+  if (idx >= 0) {
+    for (let i = idx + 1; i < tabs.tabs.length; i++) {
+      const id = tabs.tabs[i]!.paperId;
+      const r = readers.get(id);
+      if (r) tabs.setSnapshot(id, r.snapshot());
+    }
+  }
+  const res = tabs.closeRight(paperId);
+  for (const id of res.closed) disposeReader(id, false);
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+}
+
+function closeAllTabs() {
+  for (const t of tabs.tabs.slice()) {
+    const r = readers.get(t.paperId);
+    if (r) tabs.setSnapshot(t.paperId, r.snapshot());
+    const res = tabs.close(t.paperId);
+    for (const id of res.closed) disposeReader(id, false);
+    evictReaders(res.evicted);
+  }
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+}
+
+function moveTab(paperId: string, toIndex: number) {
+  if (!tabs.move(paperId, toIndex)) return;
+  tabs.save(globalThis.localStorage);
+  renderTabs();
+}
+
+function reopenTab(): boolean {
+  const res = tabs.reopen((id) => !!paperById(id));
+  if (!res) return false;
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+  return true;
+}
+
+function stepTab(dir: 1 | -1): boolean {
+  const res = tabs.step(dir);
+  if (!res.changed) return false;
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+  return true;
+}
+
+function activateTabByNumber(n: number): boolean {
+  const res = tabs.activateByNumber(n);
+  if (!res) return false;
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
+  void syncActiveView();
+  return true;
+}
+
+async function syncActiveView() {
+  const seq = ++viewSeq;
+  const id = tabs.activeId;
   const p = paperById(id);
-  discoverNav.classList.toggle("active", !p && homeView === "discover");
-  libraryNav.classList.toggle("active", !p && homeView === "library");
-  // The next launch opens what shows now.
-  memory.lastPaper = p ? p.id : null;
-  if (!id || !p) {
+  const effectiveId = id && p ? id : null;
+  if (id !== null && !p) {
+    const pruned = tabs.removePaper(id);
+    for (const rid of pruned.removed) disposeReader(rid, false);
+    evictReaders(pruned.evicted);
+    tabs.save(globalThis.localStorage);
+    if (tabs.activeId !== null) {
+      await syncActiveView();
+      return;
+    }
+  }
+
+  if (openPaperId.value !== effectiveId) {
+    syncingOpenPaper = true;
+    openPaperId.set(effectiveId);
+    syncingOpenPaper = false;
+  }
+  discoverNav.classList.toggle("active", !effectiveId && tabs.homeView === "discover");
+  libraryNav.classList.toggle("active", !effectiveId && tabs.homeView === "library");
+
+  if (activeReader && activeReader.paperId !== effectiveId) {
+    activeReader.hide();
+    activeReader = null;
+  }
+
+  if (!effectiveId || !p) {
     pendingOpenPage = null;
-    // The reader keeps its paper while away, to show it again at once
-    // where it was; a paper deleted from the library goes with it.
-    reader.hide();
-    if (reader.paperId && !paperById(reader.paperId)) void reader.close();
-    if (homeView === "library") {
+    if (tabs.homeView === "library") {
       discover.hide();
-      libraryPage.attach(main);
+      libraryPage.attach(mainStage);
     } else {
       libraryPage.hide();
-      discover.attach(main);
+      discover.attach(mainStage);
     }
-    await assistant.setPaper(null);
+    document.title = "InfiArxiv";
     toggleAssistant(false);
-    if (homeView === "discover") discover.focus();
+    renderTabs();
+    renderLibrary();
+    menuChanged();
+    if (assistantPaperId !== null) {
+      assistantPaperId = null;
+      await assistant.setPaper(null);
+      if (seq !== viewSeq) return;
+    }
+    if (tabs.homeView === "discover") discover.focus();
   } else {
     discover.hide();
     libraryPage.hide();
-    // Put in again, the reader would lose where its pages are scrolled to,
-    // before it keeps where the paper going was left.
-    if (reader.el.parentNode !== main) clear(main, reader.el);
-    toggleAssistant(assistantWanted);
-    void assistant.setPaper(p.id);
-    await reader.open(p);
+    const tab = tabs.get(p.id);
+    const showAsk = tab?.assistantOpen ?? assistantWanted;
+    toggleAssistant(showAsk);
+    if (assistantPaperId !== p.id) {
+      assistantPaperId = p.id;
+      void assistant.setPaper(p.id);
+    }
+    let r = readers.get(p.id);
+    let fresh = false;
+    if (!r) {
+      fresh = true;
+      r = new Reader(assistant, () => void openSettings("translation"));
+      r.onState = () => {
+        if (activeReader === r) menuChanged();
+      };
+      readers.set(p.id, r);
+      mainStage.appendChild(r.el);
+    }
+    activeReader = r;
+    renderTabs();
+    renderLibrary();
+    await r.open(p, fresh ? tab?.snapshot : undefined);
+    if (seq !== viewSeq) return;
     if (pendingOpenPage && pendingOpenPage.id === p.id) {
       const page = pendingOpenPage.page;
       pendingOpenPage = null;
-      reader.goToPage(page);
+      r.goToPage(page);
     }
+    menuChanged();
   }
-  renderLibrary();
 }
 
 /** The prompt to go on with the tasks interrupted when the app last quit. */
@@ -942,8 +1187,24 @@ let interruptedToast: Toast | null = null;
  * then waits for the start. */
 let booted = false;
 
-openPaperId.on((id) => void showView(id));
-papers.on(() => renderLibrary());
+openPaperId.on((id) => {
+  if (syncingOpenPaper) return;
+  if (id === null) activateTab(null);
+  else openTab(id);
+});
+papers.on(() => {
+  if (booted) {
+    const res = tabs.prune((id) => !!paperById(id));
+    if (res.removed.length > 0) {
+      for (const id of res.removed) disposeReader(id, false);
+      evictReaders(res.evicted);
+      tabs.save(globalThis.localStorage);
+      if (res.activeChanged) void syncActiveView();
+    }
+  }
+  renderTabs();
+  renderLibrary();
+});
 tagColors.on(() => renderLibrary());
 libraryView.on(() => {
   setSelection(clearSelection());
@@ -951,6 +1212,7 @@ libraryView.on(() => {
 });
 tasks.on((list) => {
   renderTasksBadge();
+  tabBar.updateTasks(list);
   if (busyPapers(list) !== libraryBusy) renderLibrary();
   // The prompt to go on with interrupted tasks goes once none are left,
   // as when they were retried or removed from the tasks.
@@ -974,8 +1236,8 @@ events.taskChanged.on((t) => {
     return;
   }
   // The paper on show needs no button to open it.
-  const shown = openPaperId.value === t.paperId;
-  const open = shown || !paperById(t.paperId) ? undefined : { label: "打开", run: () => openPaperId.set(t.paperId) };
+  const shown = tabs.activeId === t.paperId;
+  const open = shown || !paperById(t.paperId) ? undefined : { label: "打开", run: () => openTab(t.paperId) };
   // Missed while away, it waits for the user's return.
   toast(note.message, note.kind, away ? Infinity : t.usage ? 8000 : 5000, open);
 });
@@ -1000,11 +1262,27 @@ events.openRequested.on(() => {
   if (booted) void takeOpened(false);
 });
 // The menu bar's commands, from its items and their shortcuts
-// (menubar.ts): the panels, the discover page's search and new
-// conversations here, the rest the reader's. Under a dialog none applies.
+// (menubar.ts): tabs, the panels, the discover page's search and new
+// conversations here, the rest the active reader's. Under a dialog none applies.
 function runCommand(c: Command, target: EventTarget | null): boolean {
   if (document.querySelector(".overlay")) return false;
   switch (c) {
+    case "closeTab":
+      if (tabs.activeId !== null) {
+        closeTab(tabs.activeId);
+        return true;
+      }
+      if (tabs.count === 0) {
+        void MenuService.closeWindow();
+        return true;
+      }
+      return false;
+    case "reopenTab":
+      return reopenTab();
+    case "prevTab":
+      return stepTab(-1);
+    case "nextTab":
+      return stepTab(1);
     case "sidebar":
       sidebarToggle.click();
       return true;
@@ -1021,23 +1299,29 @@ function runCommand(c: Command, target: EventTarget | null): boolean {
       discover.focus(true);
       return true;
     case "newChat":
-      if (!reader.active) return false;
+      if (!activeReader?.active) return false;
       assistant.onShow?.();
       void assistant.newThread();
       return true;
     default:
-      return reader.command(c, target);
+      return activeReader ? activeReader.command(c, target) : false;
   }
 }
-reader.onState = () => menuChanged();
 night.on(() => menuChanged());
 listenCommands({
   run: runCommand,
+  tab: (n) => {
+    if (document.querySelector(".overlay")) return false;
+    return activateTabByNumber(n);
+  },
   state: () => {
     if (document.querySelector(".overlay")) return { enabled: [], checked: [] };
-    const { enabled, checked } = reader.commandState();
+    const { enabled, checked } = activeReader ? activeReader.commandState() : { enabled: [], checked: [] };
     enabled.push("sidebar", "assistant", "search", "night");
-    if (reader.active) enabled.push("newChat");
+    if (tabs.activeId !== null) enabled.push("closeTab");
+    if (tabs.canReopen) enabled.push("reopenTab");
+    if (tabs.count > 0) enabled.push("prevTab", "nextTab");
+    if (activeReader?.active) enabled.push("newChat");
     if (!document.body.classList.contains("no-sidebar")) checked.push("sidebar");
     if (!document.body.classList.contains("no-assistant")) checked.push("assistant");
     if (night.value.on) checked.push("night");
@@ -1056,19 +1340,28 @@ document.addEventListener("keydown", (e) => {
 
 events.paperChanged.on((p) => {
   upsertPaper(p);
-  void reader.refresh(p);
+  renderTabs();
+  const r = readers.get(p.id);
+  if (r) void r.refresh(p);
   // A finished translation gets its PDF, whether the paper is open or not.
   ensureAll(p);
 });
 events.paperRemoved.on((id) => {
   forget(id);
   memory.forget(id);
+  disposeReader(id, false);
+  const res = tabs.removePaper(id);
+  evictReaders(res.evicted);
+  tabs.save(globalThis.localStorage);
   papers.set(papers.value.filter((p) => p.id !== id));
-  // The reader may keep the paper while hidden.
-  if (reader.paperId === id) void reader.close();
-  if (openPaperId.value === id) openPaperId.set(null);
+  if (res.activeChanged) void syncActiveView();
+  else {
+    renderTabs();
+    renderLibrary();
+    menuChanged();
+  }
   // Conversations kept when their paper was deleted are listed at once.
-  else assistant.refreshOrphans();
+  if (tabs.activeId === null) assistant.refreshOrphans();
 });
 
 // ------------------------------------------------------------------- sync
@@ -1098,7 +1391,6 @@ events.syncStatus.on((s) => {
 
 async function refreshLibrary() {
   setPapers(await LibraryService.list());
-  if (openPaperId.value && !paperById(openPaperId.value)) openPaperId.set(null);
 }
 
 // The sync indicator at the sidebar's foot shows when syncing is on: a click
@@ -1166,10 +1458,12 @@ void SyncService.status().then((s) => {
   settings.set(s);
   setPapers(list);
   tasks.set(ts);
+  // Restore persisted tabs (only the active one loads immediately).
+  tabs.restore(bootTabs, (id) => !!paperById(id));
+  tabs.save(globalThis.localStorage);
   // PDFs the app was launched with are imported and the first opens; else
-  // the paper of the notification clicked to launch it, or the one the app
-  // was left reading, if it is still in the library; otherwise the
-  // discover page shows.
+  // the paper of the notification clicked to launch it, or the restored
+  // active tab; otherwise the discover page shows.
   booted = true;
   await takeOpened(true);
   offerResume();

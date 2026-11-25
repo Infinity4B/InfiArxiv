@@ -44,6 +44,11 @@ export class SelectPress<V> {
     this.view = null;
     return view;
   }
+
+  /** reset clears any in-progress press (e.g. when a tab hides). */
+  reset() {
+    this.view = null;
+  }
 }
 
 /** popoverPlace puts the popover, of size (w, h), above the middle of the

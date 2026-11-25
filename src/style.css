@@ -122,7 +122,65 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 /* The reader keeps room for its toolbar (see .reader-toolbar): with the
    window at its narrowest and both side panels open, the assistant panel
    gives up width instead, down to its own minimum. */
-.main { flex: 1; min-width: 340px; display: flex; flex-direction: column; background: var(--bg); }
+.main { flex: 1; min-width: 340px; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
+.main-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+/* --------------------------------------------------------------- tabbar */
+.tabbar {
+  height: 34px; flex: none; display: flex; align-items: stretch; gap: 0;
+  padding: 0 4px; background: var(--sidebar); border-bottom: 1px solid var(--border);
+  user-select: none; -webkit-user-select: none; min-width: 0;
+}
+.tabbar-sep {
+  width: 1px; flex: none; margin: 7px 4px; background: var(--border-strong); opacity: 0.65;
+}
+.tabbar-strip {
+  flex: 1; min-width: 0; display: flex; align-items: stretch; gap: 2px;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 3px 0 0;
+}
+.tabbar-strip::-webkit-scrollbar { display: none; }
+.tab {
+  position: relative; display: inline-flex; align-items: center; gap: 6px;
+  height: 100%; padding: 0 8px 0 10px; border: 1px solid transparent; border-bottom: 0;
+  border-radius: 6px 6px 0 0; background: transparent; color: var(--muted);
+  font-size: 12px; font-weight: 450; cursor: default; flex: 0 1 188px; min-width: 96px; max-width: 210px;
+}
+.tab:hover { background: light-dark(rgba(0,0,0,0.045), rgba(255,255,255,0.05)); color: var(--text); }
+.tab.active {
+  background: var(--panel); color: var(--text); font-weight: 500;
+  border-color: var(--border); margin-bottom: -1px; padding-bottom: 1px;
+}
+.tab.tab-home {
+  flex: none; min-width: 0; max-width: none; margin-top: 3px; height: calc(100% - 3px);
+  padding: 0 10px; gap: 5px;
+}
+.tab-home-icon { display: inline-flex; align-items: center; flex: none; }
+.tab.tab-home.active { background: var(--bg); }
+.tab.dragging { opacity: 0.45; }
+.tab.drop-before::before, .tab.drop-after::after {
+  content: ""; position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 1px;
+  background: var(--accent); pointer-events: none; z-index: 2;
+}
+.tab.drop-before::before { left: -2px; }
+.tab.drop-after::after { right: -2px; }
+.tab:focus { outline: none; }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.tab-spinner { width: 10px; height: 10px; border-width: 1.6px; color: var(--progress); }
+.tab-close {
+  flex: none; width: 18px; height: 18px; padding: 0; justify-content: center;
+  border: 0; border-radius: 4px; background: transparent; color: var(--faint);
+  opacity: 0; transition: opacity 0.1s;
+}
+.tab:hover .tab-close, .tab.active .tab-close, .tab-close:focus-visible { opacity: 1; }
+.tab-close:hover { background: light-dark(rgba(0,0,0,0.08), rgba(255,255,255,0.1)) !important; color: var(--text); }
+.tab-progress {
+  position: absolute; left: 6px; right: 6px; bottom: 2px; height: 2px;
+  border-radius: 1px; background: light-dark(rgba(0,0,0,0.08), rgba(255,255,255,0.1)); overflow: hidden;
+}
+.tab-progress-fill { height: 100%; background: var(--accent); transition: width 0.3s; }
+.tab-progress.indeterminate .tab-progress-fill { width: 40% !important; animation: slide 1.2s ease-in-out infinite; }
+.tabbar-overflow { flex: none; align-self: center; width: 26px; height: 26px; margin-left: 2px; }
 
 .sidebar {
   width: 264px; flex: none; display: flex; flex-direction: column;
@@ -167,7 +225,12 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .library-list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
 .lib-item { padding: 8px 10px; border-radius: 6px; margin-bottom: 1px; }
 .lib-item:hover { background: light-dark(rgba(0,0,0,0.04), rgba(255,255,255,0.04)); }
+.lib-item.in-tab::before {
+  content: ""; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px;
+  border-radius: 2px; background: color-mix(in srgb, var(--accent) 42%, var(--faint));
+}
 .lib-item.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.lib-item.active.in-tab::before { background: var(--accent); }
 .lib-item.selected {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
@@ -1092,17 +1155,17 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   --side: repeating-linear-gradient(to bottom, var(--link-color) 0 var(--link-dash, 3px), transparent 0 calc(2 * var(--link-dash, 3px)));
 }
 .tr-link.boxed.underline { --top: none; --side: none; }
-body.peek-original .tr-layer { visibility: hidden; }
+:is(body, .reader).peek-original .tr-layer { visibility: hidden; }
 /* A page drawn with its translated paragraphs' glyphs stripped (#138) keeps
    its translations until the original is drawn for the peek, so it never
    shows blank paragraphs in between. */
-body.peek-original .page.peek-wait .tr-layer { visibility: visible; }
+:is(body, .reader).peek-original .page.peek-wait .tr-layer { visibility: visible; }
 /* The original's link boxes and text layer words in a stripped block go with
    its glyphs (Overlay.syncCovered), until ⌥ shows the original again. */
 :is(.annotationLayer .linkAnnotation, .textLayer span).tr-covered { visibility: hidden; }
 .textLayer span.tr-covered { -webkit-user-select: none; user-select: none; }
-body.peek-original :is(.annotationLayer .linkAnnotation, .textLayer span).tr-covered { visibility: visible; }
-body.peek-original .textLayer span.tr-covered { -webkit-user-select: text; user-select: text; }
+:is(body, .reader).peek-original :is(.annotationLayer .linkAnnotation, .textLayer span).tr-covered { visibility: visible; }
+:is(body, .reader).peek-original .textLayer span.tr-covered { -webkit-user-select: text; user-select: text; }
 /* Temporary unstripped canvases shown on ⌥ peek-original (#138); as direct
    children of .canvasWrapper they inherit night mode's invert filter and sit
    under .night-images (z-index: 1). */

@@ -129,6 +129,30 @@ export interface Messages {
    * `新对话`
    */
   menuNewChat(): string;
+  /**
+   * The File menu's item that closes the active paper tab.
+   *
+   * `关闭标签页`
+   */
+  menuCloseTab(): string;
+  /**
+   * The File menu's item that reopens the most recently closed paper tab.
+   *
+   * `重新打开关闭的标签页`
+   */
+  menuReopenTab(): string;
+  /**
+   * The Window menu's item that switches to the previous tab.
+   *
+   * `显示上一个标签页`
+   */
+  menuPrevTab(): string;
+  /**
+   * The Window menu's item that switches to the next tab.
+   *
+   * `显示下一个标签页`
+   */
+  menuNextTab(): string;
 }
 
 const catalog = createCatalog<Messages>({
@@ -159,6 +183,10 @@ const catalog = createCatalog<Messages>({
     "menuOutline": [],
     "menuTranslate": [],
     "menuNewChat": [],
+    "menuCloseTab": [],
+    "menuReopenTab": [],
+    "menuPrevTab": [],
+    "menuNextTab": [],
   },
   messages: {
     "zh-Hans": {
@@ -183,6 +211,10 @@ const catalog = createCatalog<Messages>({
       "menuOutline": "目录",
       "menuTranslate": "翻译当前论文",
       "menuNewChat": "新对话",
+      "menuCloseTab": "关闭标签页",
+      "menuReopenTab": "重新打开关闭的标签页",
+      "menuPrevTab": "显示上一个标签页",
+      "menuNextTab": "显示下一个标签页",
     },
   },
 });

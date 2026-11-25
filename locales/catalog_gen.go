@@ -334,3 +334,59 @@ func MenuNewChat() string { return In(i18n.Locale()).MenuNewChat() }
 func (msgs Messages) MenuNewChat() string {
 	return Catalog.Format(msgs.locale, "menuNewChat", nil)
 }
+
+// MenuCloseTab says "关闭标签页"
+// in the language the app shows.
+//
+// The File menu's item that closes the active paper tab.
+func MenuCloseTab() string { return In(i18n.Locale()).MenuCloseTab() }
+
+// MenuCloseTab says "关闭标签页"
+// in the language of msgs.
+//
+// The File menu's item that closes the active paper tab.
+func (msgs Messages) MenuCloseTab() string {
+	return Catalog.Format(msgs.locale, "menuCloseTab", nil)
+}
+
+// MenuReopenTab says "重新打开关闭的标签页"
+// in the language the app shows.
+//
+// The File menu's item that reopens the most recently closed paper tab.
+func MenuReopenTab() string { return In(i18n.Locale()).MenuReopenTab() }
+
+// MenuReopenTab says "重新打开关闭的标签页"
+// in the language of msgs.
+//
+// The File menu's item that reopens the most recently closed paper tab.
+func (msgs Messages) MenuReopenTab() string {
+	return Catalog.Format(msgs.locale, "menuReopenTab", nil)
+}
+
+// MenuPrevTab says "显示上一个标签页"
+// in the language the app shows.
+//
+// The Window menu's item that switches to the previous tab.
+func MenuPrevTab() string { return In(i18n.Locale()).MenuPrevTab() }
+
+// MenuPrevTab says "显示上一个标签页"
+// in the language of msgs.
+//
+// The Window menu's item that switches to the previous tab.
+func (msgs Messages) MenuPrevTab() string {
+	return Catalog.Format(msgs.locale, "menuPrevTab", nil)
+}
+
+// MenuNextTab says "显示下一个标签页"
+// in the language the app shows.
+//
+// The Window menu's item that switches to the next tab.
+func MenuNextTab() string { return In(i18n.Locale()).MenuNextTab() }
+
+// MenuNextTab says "显示下一个标签页"
+// in the language of msgs.
+//
+// The Window menu's item that switches to the next tab.
+func (msgs Messages) MenuNextTab() string {
+	return Catalog.Format(msgs.locale, "menuNextTab", nil)
+}

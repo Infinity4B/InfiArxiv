@@ -28,13 +28,17 @@ type menuCommand struct {
 // menuCommands are the menu bar's commands. Their names are those of
 // Command in src/shortcuts.ts, and their shortcuts those of SHORTCUTS there.
 var menuCommands = []menuCommand{
+	{ID: "closeTab", Accelerator: "CmdOrCtrl+W"},
+	{ID: "reopenTab", Accelerator: "Shift+CmdOrCtrl+T"},
+	{ID: "prevTab", Accelerator: "Shift+CmdOrCtrl+["},
+	{ID: "nextTab", Accelerator: "Shift+CmdOrCtrl+]"},
 	{ID: "sidebar", Accelerator: "Alt+CmdOrCtrl+S", Type: mygo.MenuItemCheckbox},
 	{ID: "assistant", Accelerator: "Alt+CmdOrCtrl+A", Type: mygo.MenuItemCheckbox},
 	{ID: "search", Accelerator: "CmdOrCtrl+K"},
-	{ID: "viewOriginal", Accelerator: "CmdOrCtrl+1", Type: mygo.MenuItemRadio},
-	{ID: "viewTranslated", Accelerator: "CmdOrCtrl+2", Type: mygo.MenuItemRadio},
-	{ID: "viewSplit", Accelerator: "CmdOrCtrl+3", Type: mygo.MenuItemRadio},
-	{ID: "viewHover", Accelerator: "CmdOrCtrl+4", Type: mygo.MenuItemRadio},
+	{ID: "viewOriginal", Accelerator: "Alt+CmdOrCtrl+1", Type: mygo.MenuItemRadio},
+	{ID: "viewTranslated", Accelerator: "Alt+CmdOrCtrl+2", Type: mygo.MenuItemRadio},
+	{ID: "viewSplit", Accelerator: "Alt+CmdOrCtrl+3", Type: mygo.MenuItemRadio},
+	{ID: "viewHover", Accelerator: "Alt+CmdOrCtrl+4", Type: mygo.MenuItemRadio},
 	{ID: "night", Type: mygo.MenuItemCheckbox},
 	{ID: "find", Accelerator: "CmdOrCtrl+F"},
 	{ID: "findNext", Accelerator: "CmdOrCtrl+G"},
@@ -52,6 +56,10 @@ var menuCommands = []menuCommand{
 // commandLabels are the menu items' labels, in the language the app shows.
 func commandLabels() map[string]string {
 	return map[string]string{
+		"closeTab":       locales.MenuCloseTab(),
+		"reopenTab":      locales.MenuReopenTab(),
+		"prevTab":        locales.MenuPrevTab(),
+		"nextTab":        locales.MenuNextTab(),
 		"sidebar":        locales.MenuSidebar(),
 		"assistant":      locales.MenuAssistant(),
 		"search":         locales.MenuSearch(),
@@ -127,7 +135,12 @@ func menu() *mygo.Menu {
 			mygo.Separator(),
 			{Role: mygo.RoleQuit},
 		}},
-		{Role: mygo.RoleFileMenu},
+		{Role: mygo.RoleFileMenu, Submenu: []*mygo.MenuItem{
+			cmd("closeTab"),
+			cmd("reopenTab"),
+			mygo.Separator(),
+			{Role: mygo.RoleClose, Accelerator: "Shift+CmdOrCtrl+W"},
+		}},
 		{Role: mygo.RoleEditMenu},
 		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
 			cmd("sidebar"),
@@ -167,7 +180,15 @@ func menu() *mygo.Menu {
 			cmd("translate"),
 			cmd("newChat"),
 		}},
-		{Role: mygo.RoleWindowMenu},
+		{Role: mygo.RoleWindowMenu, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleMinimize},
+			{Role: mygo.RoleZoom},
+			mygo.Separator(),
+			cmd("prevTab"),
+			cmd("nextTab"),
+			mygo.Separator(),
+			{Role: mygo.RoleFront},
+		}},
 	})
 	appMenu.Lock()
 	appMenu.menu = m
@@ -214,5 +235,15 @@ func (MenuService) SetState(s MenuState) {
 				it.SetChecked(checked)
 			}
 		}
+	}
+}
+
+// CloseWindow closes the main window, used when ⌘W is pressed with no paper tabs open.
+func (MenuService) CloseWindow() {
+	notifier.mu.Lock()
+	win := notifier.win
+	notifier.mu.Unlock()
+	if win != nil {
+		win.Close()
 	}
 }

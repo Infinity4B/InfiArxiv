@@ -111,6 +111,24 @@ export class OutlinePanel {
     this.host.onToggle?.(false);
   }
 
+  /** suspend detaches the Esc layer when this tab goes to the background,
+   * leaving the panel open for when the user switches back. */
+  suspend() {
+    const off = this.offLayer;
+    this.offLayer = null;
+    off?.();
+  }
+
+  /** resume re-registers the Esc layer when this tab becomes active again. */
+  resume(returnFocus?: HTMLElement | null) {
+    if (!this.isOpen || this.offLayer) return;
+    this.offLayer = openLayer(this.el, () => this.close(), returnFocus);
+  }
+
+  dispose() {
+    this.close();
+  }
+
   toggle(here?: PagePlace | null, returnFocus?: HTMLElement | null) {
     if (this.isOpen) this.close();
     else this.open(here, returnFocus);

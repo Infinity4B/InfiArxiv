@@ -86,6 +86,33 @@ export class FindBar {
     return !this.el.hidden;
   }
 
+  get currentQuery(): string {
+    return this.input.value;
+  }
+
+  /** suspend detaches transient Esc layers and global CSS.highlights when this
+   * tab moves to the background, while keeping the bar open and its query/hits intact. */
+  suspend() {
+    if (!this.isOpen) return;
+    if (this.el.contains(document.activeElement)) this.input.blur();
+    this.offLayer?.();
+    this.offLayer = null;
+    this.tr.suspend();
+  }
+
+  /** resume re-registers the Esc layer and global CSS.highlights when this tab
+   * returns to the foreground. */
+  resume() {
+    if (!this.isOpen) return;
+    this.offLayer ??= openLayer(this.el, () => this.close());
+    this.tr.resume();
+  }
+
+  /** dispose closes the bar and releases all listeners and highlight ranges. */
+  dispose() {
+    this.close();
+  }
+
   /** open shows the bar searching scope, the query in it selected to type
    * over, or the text given in its place; open already, it takes the scope,
    * which may have changed side. */
@@ -266,6 +293,9 @@ class TranslationFind {
    * exactly once it is (mark). */
   private revealing: Hit | null = null;
   private recount: ReturnType<typeof setTimeout> | undefined;
+  /** True while this tab is hidden in the background: own ranges stay out of
+   * the shared CSS.highlights sets until resume() re-applies them. */
+  private suspended = false;
 
   attach(view: PdfView, overlay: Overlay, doc: TranslationDoc | null, moved: () => void) {
     this.detach();
@@ -380,6 +410,38 @@ class TranslationFind {
     return true;
   }
 
+  /** suspend removes this instance's ranges from CSS.highlights while keeping
+   * them stored so resume() can restore them on tab switch. */
+  suspend() {
+    if (this.suspended) return;
+    this.suspended = true;
+    const sets = markSets();
+    if (!sets) return;
+    for (const list of this.ranges.values()) {
+      for (const r of list) {
+        sets.all.delete(r);
+        sets.current.delete(r);
+      }
+    }
+  }
+
+  /** resume re-applies this instance's ranges to CSS.highlights when its tab
+   * becomes active again. */
+  resume() {
+    if (!this.suspended) return;
+    this.suspended = false;
+    const sets = markSets();
+    if (!sets) return;
+    const hit = this.hits[this.current];
+    for (const [id, list] of this.ranges) {
+      const on = hit?.id === id;
+      list.forEach((r, k) => {
+        if (on && k === hit.k) sets.current.add(r);
+        else sets.all.add(r);
+      });
+    }
+  }
+
   /** mark marks the matches a block's element shows, again: its content
    * may be new, or have been out of the document, which collapses marks. */
   private mark(id: number) {
@@ -390,8 +452,9 @@ class TranslationFind {
     if (!el) return;
     const found = blockMatches(el, this.query);
     if (found.length) this.ranges.set(id, found);
-    if (sets) for (const r of found) sets.all.add(r);
-    else this.setClass(el, "find-hit", found.length > 0);
+    if (sets) {
+      if (!this.suspended) for (const r of found) sets.all.add(r);
+    } else this.setClass(el, "find-hit", found.length > 0);
     this.paintCurrent(id);
     const r = this.revealing;
     if (r?.id === id && el.isConnected && this.hits[this.current] === r) {
@@ -407,7 +470,7 @@ class TranslationFind {
     const hit = this.hits[this.current];
     const on = hit?.id === id;
     const sets = markSets();
-    if (sets) {
+    if (sets && !this.suspended) {
       (this.ranges.get(id) ?? []).forEach((r, k) => {
         const cur = on && k === hit.k;
         sets.current[cur ? "add" : "delete"](r);
@@ -427,11 +490,17 @@ class TranslationFind {
     if (on) this.classed.add(el);
   }
 
-  /** clear takes every mark away. */
+  /** clear takes every mark of this instance away (without wiping other tabs' highlights). */
   private clear() {
     const sets = markSets();
-    sets?.all.clear();
-    sets?.current.clear();
+    if (sets) {
+      for (const list of this.ranges.values()) {
+        for (const r of list) {
+          sets.all.delete(r);
+          sets.current.delete(r);
+        }
+      }
+    }
     this.ranges.clear();
     for (const el of this.classed) el.classList.remove("find-hit", "find-current", "find-clipped");
     this.classed.clear();

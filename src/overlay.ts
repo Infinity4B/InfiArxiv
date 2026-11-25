@@ -219,6 +219,7 @@ export class Overlay {
   private pressed = false;
   private hoverFrame = 0;
   private container: HTMLElement | null = null;
+  private trackCleanups: (() => void)[] = [];
   /** The links of each page, once read, and the links each block's
    * translation goes on, by block. */
   private links = new Map<number, PageLink[]>();
@@ -322,17 +323,23 @@ export class Overlay {
       this.pressed = true;
       this.hideNow();
     });
-    document.addEventListener("mouseup", () => {
+    const onMouseUp = () => {
       if (!this.pressed) return;
       this.pressed = false;
       this.rehover();
-    });
+    };
+    document.addEventListener("mouseup", onMouseUp);
     // Scrolling and zooming move the pages under a pointer that stays.
     container.addEventListener("scroll", () => this.rehover(), { passive: true });
-    window.addEventListener("blur", () => {
+    const onBlur = () => {
       this.point = null;
       this.hideNow();
-    });
+    };
+    window.addEventListener("blur", onBlur);
+    this.trackCleanups.push(
+      () => document.removeEventListener("mouseup", onMouseUp),
+      () => window.removeEventListener("blur", onBlur),
+    );
   }
 
   /** setHover switches hover mode on or off. Hover mode keeps the original
@@ -1049,7 +1056,7 @@ export class Overlay {
     };
   }
 
-  private closeMagnifier() {
+  closeMagnifier() {
     const off = this.popOff;
     this.popOff = null;
     this.popId = null;
@@ -1247,8 +1254,13 @@ export class Overlay {
   dispose() {
     this.setDoc(null);
     this.cancelSampling(true);
+    this.closeMagnifier();
+    this.hideNow();
+    this.sizes?.disconnect();
     this.scroller?.removeEventListener("scroll", this.onScrollBound);
     this.scroller = null;
+    for (const fn of this.trackCleanups) fn();
+    this.trackCleanups = [];
     cancelAnimationFrame(this.frame);
     cancelAnimationFrame(this.hoverFrame);
     clearTimeout(this.holdTimer);
