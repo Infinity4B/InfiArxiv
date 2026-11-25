@@ -662,14 +662,17 @@ async function importPDFs(paths?: string[]): Promise<boolean> {
 // says more came. Takes go one after another, so what comes during the
 // start opens after it.
 let opening: Promise<void> = Promise.resolve();
+let pendingOpenPage: { id: string; page: number } | null = null;
 function takeOpened(atStart: boolean): Promise<void> {
   opening = opening
     .then(async () => {
       const opened = await LibraryService.takeOpened().catch(() => null);
       const plan = openPlan(opened, atStart ? bootPaper : null, (id) => !!paperById(id));
       if (plan.files.length && (await importPDFs(plan.files))) return;
-      if (plan.paper) openPaperId.set(plan.paper);
-      else if (atStart) await showView(null);
+      if (plan.paper) {
+        pendingOpenPage = plan.page > 0 ? { id: plan.paper, page: plan.page } : null;
+        openPaperId.set(plan.paper);
+      } else if (atStart) await showView(null);
     })
     .catch((err) => console.error("open:", err));
   return opening;
@@ -868,6 +871,7 @@ async function showView(id: string | null) {
   // The next launch opens what shows now.
   memory.lastPaper = p ? p.id : null;
   if (!id || !p) {
+    pendingOpenPage = null;
     // The reader keeps its paper while away, to show it again at once
     // where it was; a paper deleted from the library goes with it.
     reader.hide();
@@ -884,6 +888,11 @@ async function showView(id: string | null) {
     toggleAssistant(assistantWanted);
     void assistant.setPaper(p.id);
     await reader.open(p);
+    if (pendingOpenPage && pendingOpenPage.id === p.id) {
+      const page = pendingOpenPage.page;
+      pendingOpenPage = null;
+      reader.goToPage(page);
+    }
   }
   renderLibrary();
 }

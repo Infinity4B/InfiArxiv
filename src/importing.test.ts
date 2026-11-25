@@ -84,11 +84,16 @@ describe("openPlan", () => {
   const has = (id: string) => ["a", "b"].includes(id);
 
   it("imports the files opened with the app", () => {
-    expect(openPlan({ files: ["/x/one.pdf", "/x/two.pdf"], paper: "" }, "a", has)).toEqual({ files: ["/x/one.pdf", "/x/two.pdf"], paper: "a" });
+    expect(openPlan({ files: ["/x/one.pdf", "/x/two.pdf"], paper: "" }, "a", has)).toEqual({ files: ["/x/one.pdf", "/x/two.pdf"], paper: "a", page: 0 });
   });
 
   it("opens the paper of a clicked notification before the one last read", () => {
-    expect(openPlan({ files: [], paper: "b" }, "a", has)).toEqual({ files: [], paper: "b" });
+    expect(openPlan({ files: [], paper: "b" }, "a", has)).toEqual({ files: [], paper: "b", page: 0 });
+  });
+
+  it("keeps the requested page when opening a paper from the CLI", () => {
+    expect(openPlan({ files: [], paper: "b", page: 5 }, "a", has)).toEqual({ files: [], paper: "b", page: 5 });
+    expect(openPlan({ files: [], paper: "gone", page: 5 }, "a", has)).toEqual({ files: [], paper: "a", page: 0 });
   });
 
   it("passes over papers no longer in the library", () => {
@@ -97,7 +102,7 @@ describe("openPlan", () => {
   });
 
   it("falls back when nothing could be taken", () => {
-    expect(openPlan(null, "b", has)).toEqual({ files: [], paper: "b" });
-    expect(openPlan(undefined, null, has)).toEqual({ files: [], paper: null });
+    expect(openPlan(null, "b", has)).toEqual({ files: [], paper: "b", page: 0 });
+    expect(openPlan(undefined, null, has)).toEqual({ files: [], paper: null, page: 0 });
   });
 });

@@ -56,6 +56,8 @@ interface OpenPlan {
   files: string[];
   /** The paper to open otherwise, null for none. */
   paper: string | null;
+  /** 1-based page to jump to when opening paper, 0 for default. */
+  page: number;
 }
 
 /**
@@ -65,6 +67,8 @@ interface OpenPlan {
  * passed over.
  */
 export function openPlan(opened: Opened | null | undefined, fallback: string | null, has: (id: string) => boolean): OpenPlan {
-  const paper = [opened?.paper, fallback].find((id): id is string => !!id && has(id)) ?? null;
-  return { files: opened?.files ?? [], paper };
+  const fromOpened = !!opened?.paper && has(opened.paper);
+  const paper = fromOpened ? opened!.paper : fallback && has(fallback) ? fallback : null;
+  const page = fromOpened && opened?.page && opened.page > 0 ? Math.floor(opened.page) : 0;
+  return { files: opened?.files ?? [], paper, page };
 }

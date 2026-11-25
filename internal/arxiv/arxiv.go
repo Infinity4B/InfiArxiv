@@ -40,7 +40,37 @@ type SearchResult struct {
 	Papers []Paper `json:"papers"`
 }
 
-var client = &http.Client{Timeout: 90 * time.Second}
+var (
+	client        = &http.Client{Timeout: 90 * time.Second}
+	apiBase       = "https://export.arxiv.org"
+	webBase       = "https://arxiv.org"
+	paceGap       = 3 * time.Second
+	allowTestHost = ""
+)
+
+// SetEndpointsForTest redirects arXiv API, abstract page, and PDF requests
+// to base (e.g. an httptest.Server URL) and disables request pacing. Call
+// the returned function to restore production settings.
+func SetEndpointsForTest(base string) func() {
+	u, err := url.Parse(base)
+	if err != nil {
+		panic(err)
+	}
+	prevAPI, prevWeb, prevGap, prevHost := apiBase, webBase, paceGap, allowTestHost
+	apiBase = strings.TrimRight(base, "/")
+	webBase = strings.TrimRight(base, "/")
+	paceGap = 0
+	allowTestHost = u.Host
+	paceMu.Lock()
+	lastCall = time.Time{}
+	paceMu.Unlock()
+	return func() {
+		apiBase, webBase, paceGap, allowTestHost = prevAPI, prevWeb, prevGap, prevHost
+		paceMu.Lock()
+		lastCall = time.Time{}
+		paceMu.Unlock()
+	}
+}
 
 // userAgent identifies the app to arXiv, as its API terms ask.
 const userAgent = "InfiArxiv/0.1 (desktop paper reader)"
@@ -111,8 +141,8 @@ func (e atomEntry) paper() (Paper, bool) {
 		Abstract:  clean(e.Summary),
 		Published: e.Published, Updated: e.Updated,
 		Comment: clean(e.Comment),
-		AbsURL:  "https://arxiv.org/abs/" + id + version,
-		PDFURL:  "https://arxiv.org/pdf/" + id + version,
+		AbsURL:  webBase + "/abs/" + id + version,
+		PDFURL:  webBase + "/pdf/" + id + version,
 	}
 	for _, a := range e.Authors {
 		p.Authors = append(p.Authors, clean(a.Name))
@@ -122,6 +152,14 @@ func (e atomEntry) paper() (Paper, bool) {
 	}
 	for _, l := range e.Links {
 		if l.Title == "pdf" && strings.HasPrefix(l.Href, "http") {
+			if allowTestHost != "" {
+				if lu, err := url.Parse(l.Href); err == nil && (lu.Host == "arxiv.org" || lu.Host == "export.arxiv.org" || lu.Host == "www.arxiv.org") {
+					p.PDFURL = webBase + lu.Path
+					continue
+				}
+				p.PDFURL = l.Href
+				continue
+			}
 			p.PDFURL = strings.Replace(l.Href, "http://", "https://", 1)
 		}
 	}
@@ -137,7 +175,10 @@ var (
 func pace(ctx context.Context) error {
 	paceMu.Lock()
 	defer paceMu.Unlock()
-	if wait := time.Until(lastCall.Add(3 * time.Second)); wait > 0 {
+	if paceGap <= 0 {
+		return nil
+	}
+	if wait := time.Until(lastCall.Add(paceGap)); wait > 0 {
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -154,7 +195,7 @@ func query(ctx context.Context, params url.Values) (SearchResult, error) {
 		if err := pace(ctx); err != nil {
 			return SearchResult{}, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://export.arxiv.org/api/query?"+params.Encode(), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/api/query?"+params.Encode(), nil)
 		if err != nil {
 			return SearchResult{}, err
 		}
@@ -265,7 +306,7 @@ var metaRE = regexp.MustCompile(`<meta\s+(?:name|property)="(citation_title|cita
 
 // getFromAbs reads the citation metadata of a paper's abstract page.
 func getFromAbs(ctx context.Context, id string) (Paper, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://arxiv.org/abs/"+id, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, webBase+"/abs/"+id, nil)
 	if err != nil {
 		return Paper{}, err
 	}
@@ -307,8 +348,8 @@ func getFromAbs(ctx context.Context, id string) (Paper, error) {
 	if m := regexp.MustCompile(`primary-subject">[^(]*\(([^)]+)\)`).FindSubmatch(body); m != nil {
 		p.Categories = []string{string(m[1])}
 	}
-	p.AbsURL = "https://arxiv.org/abs/" + bare + version
-	p.PDFURL = "https://arxiv.org/pdf/" + bare + version
+	p.AbsURL = webBase + "/abs/" + bare + version
+	p.PDFURL = webBase + "/pdf/" + bare + version
 	return p, nil
 }
 
@@ -316,7 +357,9 @@ func getFromAbs(ctx context.Context, id string) (Paper, error) {
 // received and the total (0 when unknown).
 func Download(ctx context.Context, pdfURL, dest string, progress func(done, total int64)) error {
 	u, err := url.Parse(pdfURL)
-	if err != nil || u.Scheme != "https" || (u.Host != "arxiv.org" && u.Host != "export.arxiv.org" && u.Host != "www.arxiv.org") {
+	allowedHost := err == nil && ((u.Scheme == "https" && (u.Host == "arxiv.org" || u.Host == "export.arxiv.org" || u.Host == "www.arxiv.org")) ||
+		(allowTestHost != "" && u.Host == allowTestHost && (u.Scheme == "http" || u.Scheme == "https")))
+	if !allowedHost {
 		return errors.New("只能从 arxiv.org 下载 PDF")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pdfURL, nil)

@@ -8,6 +8,7 @@
     "generate": "mygo generate",
     "dev:web": "vite",
     "build:web": "node scripts/copy-pdfjs-assets.mjs && tsc --noEmit && vite build",
+    "build:cli": "node scripts/build-cli.mjs",
     "typecheck": "tsc --noEmit",
     "postinstall": "node scripts/copy-pdfjs-assets.mjs",
     "test": "vitest run --dir src",

@@ -10,6 +10,54 @@
 - **划线提问**：在原文或译文上划选文字，点击浮出的「解释 / 翻译 / 公式 / 总结 / 提问…」，助手会带着组织好的上下文作答，支持追问和历史对话。
 - **模型配置**：可添加任意数量的服务，每个服务选择 **OpenAI 格式**（`{base}/chat/completions`）或 **Anthropic 格式**（`{base}/v1/messages`），填 Base URL 和 API Key；**翻译和提问分别选择服务与模型**。
 - **同步**：通过 WebDAV（坚果云、Nextcloud、群晖等）在多台电脑之间同步文库文件夹（论文、译文 PDF、文献索引和分类），可在启动时、退出前或定时自动同步。对话记录和设置不同步。
+- **命令行与 Agent Skill**：提供 `infiarxiv` 命令行工具与内嵌的 `SKILL.md`，可在终端或由 Claude Code 等 AI Agent 检索、下载、打标签、查看元数据、导出 BibTeX 及在应用中打开论文。
+
+## 命令行
+
+应用打包时会将 `infiarxiv` 一并内置到 `InfiArxiv.app/Contents/Resources/bin/infiarxiv`，可在应用「设置 → 文库 → 安装命令行工具」中创建 `~/.local/bin/infiarxiv` 软链接；也可以直接从源码构建：
+
+```sh
+go build ./cmd/infiarxiv       # 在当前目录生成 infiarxiv
+npm run build:cli              # 构建到 resources/bin/infiarxiv
+```
+
+### 数据目录与并发
+
+- 数据目录规则与桌面应用一致：正式版 `~/Library/Application Support/InfiArxiv`，加 `--dev` 使用 `InfiArxiv Dev`，也可通过 `--data-dir <dir>` 或环境变量 `INFIARXIV_DATA_DIR` 指定。文库位置自动从 `settings.json` 读取。
+- **应用运行时**：CLI 通过数据目录下的本地 Unix socket（`control.sock`，权限 `0600`，不监听 TCP）将操作交给应用执行，界面实时更新。
+- **应用未运行时**：CLI 持有数据目录里的文件锁（`lock`）直接读写文库文件夹；应用启动时获取同一把锁，不会冲突。读操作（`list` / `show` / `search`）在两种模式下结果一致。
+
+### 常用命令
+
+所有命令均支持 `--json` 输出稳定的 JSON 结构（详见 `infiarxiv skill print`），错误信息以中文输出到 `stderr` 并返回非零退出码；`<id>` 参数支持库内 ID、带或不带版本的 arXiv 编号或 arXiv 链接。
+
+```sh
+infiarxiv list [--tag T]... [--starred] [--sort added|opened|title|published] [--limit N]
+infiarxiv show <id|arxivId>
+infiarxiv search <query>
+infiarxiv arxiv search <query> [--max N]
+infiarxiv add <arxivId|url>... [--tag T]...
+infiarxiv import <pdf>... [--tag T]...
+infiarxiv tags
+infiarxiv tag add|rm <id> <tag>...
+infiarxiv tag rename <old> <new>
+infiarxiv star|unstar <id>
+infiarxiv rm <id>... [--yes]
+infiarxiv open <id> [--page N]
+infiarxiv translate <id> [--appendix]
+infiarxiv path <id> [--pdf|--dir]
+infiarxiv bib <id>...
+```
+
+### Agent Skill
+
+`infiarxiv` 内嵌了 `skills/infiarxiv/SKILL.md`，可一键安装给 Claude Code 等支持 skill 的 Agent：
+
+```sh
+infiarxiv skill install                       # 默认安装到 ~/.claude/skills/infiarxiv/SKILL.md
+infiarxiv skill install --dir /path/to/skills # 安装到指定目录
+infiarxiv skill print                         # 打印 SKILL.md 内容
+```
 
 ## 开发
 
