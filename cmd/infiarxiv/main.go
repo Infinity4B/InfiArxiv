@@ -145,6 +145,8 @@ func run(ctx context.Context, rawArgs []string, env *cliEnv) error {
 		return cmdPath(ctx, subArgs, env, resolveCtx)
 	case "bib":
 		return cmdBib(ctx, subArgs, env, resolveCtx)
+	case "notes":
+		return cmdNotes(ctx, subArgs, env, resolveCtx)
 	case "skill":
 		return cmdSkill(ctx, subArgs, env, resolveCtx)
 	default:
@@ -925,6 +927,197 @@ func cmdBib(ctx context.Context, args []string, env *cliEnv, res ctxResolver) er
 	})
 }
 
+func cmdNotes(ctx context.Context, args []string, env *cliEnv, res ctxResolver) error {
+	usage := `用法：
+  infiarxiv notes show <id> [--json]
+  infiarxiv notes path <id> [--json]
+  infiarxiv notes append <id> [--file F] [--json]
+  infiarxiv notes export <id> --out DIR [--json]`
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		fmt.Fprintln(env.stdout, usage)
+		return nil
+	}
+	sub := args[0]
+	subArgs := args[1:]
+	switch sub {
+	case "show":
+		pf, err := parseArgs(subArgs)
+		if err != nil {
+			return err
+		}
+		if pf.Bool("help") {
+			fmt.Fprintln(env.stdout, "用法：infiarxiv notes show <id> [--json]")
+			return nil
+		}
+		if len(pf.args) != 1 {
+			return errors.New("用法：infiarxiv notes show <id>")
+		}
+		dataDir, asJSON, _, err := res(pf)
+		if err != nil {
+			return err
+		}
+		req := control.NoteShowRequest{Ref: pf.args[0]}
+		return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
+			var resp control.NoteShowResponse
+			if client != nil {
+				resp, err = client.NoteShow(ctx, req)
+			} else {
+				resp, err = local.NoteShow(ctx, req)
+			}
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writeJSON(env.stdout, resp)
+			}
+			if !resp.Exists {
+				fmt.Fprintln(env.stdout, "该论文还没有笔记。")
+				return nil
+			}
+			_, err = io.WriteString(env.stdout, resp.Text)
+			if err == nil && len(resp.Text) > 0 && !strings.HasSuffix(resp.Text, "\n") {
+				_, err = fmt.Fprintln(env.stdout)
+			}
+			return err
+		})
+	case "path":
+		pf, err := parseArgs(subArgs)
+		if err != nil {
+			return err
+		}
+		if pf.Bool("help") {
+			fmt.Fprintln(env.stdout, "用法：infiarxiv notes path <id> [--json]")
+			return nil
+		}
+		if len(pf.args) != 1 {
+			return errors.New("用法：infiarxiv notes path <id>")
+		}
+		dataDir, asJSON, _, err := res(pf)
+		if err != nil {
+			return err
+		}
+		req := control.NoteShowRequest{Ref: pf.args[0]}
+		return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
+			var resp control.NoteShowResponse
+			if client != nil {
+				resp, err = client.NoteShow(ctx, req)
+			} else {
+				resp, err = local.NoteShow(ctx, req)
+			}
+			if err != nil {
+				return err
+			}
+			out := NotePathOutput{
+				ID:     resp.ID,
+				Dir:    filepath.Dir(resp.Path),
+				Path:   resp.Path,
+				Exists: resp.Exists,
+			}
+			if asJSON {
+				return writeJSON(env.stdout, out)
+			}
+			fmt.Fprintln(env.stdout, out.Path)
+			return nil
+		})
+	case "append":
+		pf, err := parseArgs(subArgs, flagDef{name: "file", kind: flagString})
+		if err != nil {
+			return err
+		}
+		if pf.Bool("help") {
+			fmt.Fprintln(env.stdout, "用法：infiarxiv notes append <id> [--file F] [--json]（未指定 --file 时从 stdin 读取）")
+			return nil
+		}
+		if len(pf.args) != 1 {
+			return errors.New("用法：infiarxiv notes append <id> [--file F]")
+		}
+		dataDir, asJSON, _, err := res(pf)
+		if err != nil {
+			return err
+		}
+		var raw []byte
+		if filePath := pf.String("file"); filePath != "" {
+			raw, err = os.ReadFile(filePath)
+			if err != nil {
+				return fmt.Errorf("读取文件失败：%w", err)
+			}
+		} else {
+			raw, err = io.ReadAll(env.stdin)
+			if err != nil {
+				return fmt.Errorf("读取标准输入失败：%w", err)
+			}
+		}
+		text := string(raw)
+		if strings.TrimSpace(text) == "" {
+			return errors.New("追加的笔记内容不能为空")
+		}
+		req := control.NoteAppendRequest{Ref: pf.args[0], Text: text}
+		return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
+			var resp control.NoteAppendResponse
+			if client != nil {
+				resp, err = client.NoteAppend(ctx, req)
+			} else {
+				resp, err = local.NoteAppend(ctx, req)
+			}
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writeJSON(env.stdout, resp)
+			}
+			fmt.Fprintf(env.stdout, "已追加到 %s 的笔记：%s\n", resp.ID, resp.Path)
+			return nil
+		})
+	case "export":
+		pf, err := parseArgs(subArgs, flagDef{name: "out", kind: flagString})
+		if err != nil {
+			return err
+		}
+		if pf.Bool("help") {
+			fmt.Fprintln(env.stdout, "用法：infiarxiv notes export <id> --out DIR [--json]")
+			return nil
+		}
+		if len(pf.args) != 1 {
+			return errors.New("用法：infiarxiv notes export <id> --out DIR")
+		}
+		outDir := pf.String("out")
+		if strings.TrimSpace(outDir) == "" {
+			return errors.New("请指定导出目录：--out DIR")
+		}
+		absOut, err := filepath.Abs(outDir)
+		if err != nil {
+			return err
+		}
+		dataDir, asJSON, _, err := res(pf)
+		if err != nil {
+			return err
+		}
+		req := control.NoteExportRequest{Ref: pf.args[0], OutDir: absOut}
+		return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
+			var resp control.NoteExportResponse
+			if client != nil {
+				resp, err = client.NoteExport(ctx, req)
+			} else {
+				resp, err = local.NoteExport(ctx, req)
+			}
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return writeJSON(env.stdout, resp)
+			}
+			if len(resp.Images) > 0 {
+				fmt.Fprintf(env.stdout, "已导出笔记到 %s（含 %d 张图片）\n", resp.MarkdownPath, len(resp.Images))
+			} else {
+				fmt.Fprintf(env.stdout, "已导出笔记到 %s\n", resp.MarkdownPath)
+			}
+			return nil
+		})
+	default:
+		return fmt.Errorf("未知子命令：notes %s（可用：show、path、append、export）", sub)
+	}
+}
+
 func cmdSkill(_ context.Context, args []string, env *cliEnv, res ctxResolver) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(env.stdout, "用法：\n  infiarxiv skill install [--dir ~/.claude/skills] [--json]\n  infiarxiv skill print [--json]")
@@ -1032,6 +1225,10 @@ func printUsage(w io.Writer) {
   translate <id>       提交到 InfiArxiv 翻译队列 [--appendix]
   path <id>            输出论文 PDF 或目录路径 [--pdf|--dir]
   bib <id>...          输出 BibTeX 引用
+  notes show <id>      输出论文的 Markdown 笔记
+  notes path <id>      输出论文 notes.md 路径
+  notes append <id>    向论文笔记末尾追加内容 [--file F | stdin]
+  notes export <id>    导出笔记和引用的图片 [--out DIR]
   skill install        安装 agent skill [--dir ~/.claude/skills]
   skill print          打印 agent skill 内容
 `)

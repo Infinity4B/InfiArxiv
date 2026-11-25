@@ -91,6 +91,20 @@ func (msgs Messages) MenuAssistant() string {
 	return Catalog.Format(msgs.locale, "menuAssistant", nil)
 }
 
+// MenuNotes says "笔记"
+// in the language the app shows.
+//
+// The View menu's item that shows or hides the paper notes panel.
+func MenuNotes() string { return In(i18n.Locale()).MenuNotes() }
+
+// MenuNotes says "笔记"
+// in the language of msgs.
+//
+// The View menu's item that shows or hides the paper notes panel.
+func (msgs Messages) MenuNotes() string {
+	return Catalog.Format(msgs.locale, "menuNotes", nil)
+}
+
 // MenuSearch says "搜索论文"
 // in the language the app shows.
 //

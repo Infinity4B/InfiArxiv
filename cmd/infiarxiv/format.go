@@ -32,6 +32,7 @@ type PaperSummary struct {
 	LastPage     int      `json:"lastPage,omitempty"`
 	Pages        int      `json:"pages,omitempty"`
 	Translations []string `json:"translations"`
+	HasNotes     bool     `json:"hasNotes,omitempty"`
 }
 
 // TranslationDetail is one translation entry inside PaperDetail.
@@ -69,6 +70,7 @@ type PaperDetail struct {
 	File            string              `json:"file"`
 	Dir             string              `json:"dir"`
 	PDFPath         string              `json:"pdfPath"`
+	HasNotes        bool                `json:"hasNotes,omitempty"`
 	Translations    []TranslationDetail `json:"translations"`
 }
 
@@ -99,6 +101,13 @@ type PathOutput struct {
 	ID  string `json:"id"`
 	Dir string `json:"dir"`
 	PDF string `json:"pdf"`
+}
+
+type NotePathOutput struct {
+	ID     string `json:"id"`
+	Dir    string `json:"dir"`
+	Path   string `json:"path"`
+	Exists bool   `json:"exists"`
 }
 
 type BibEntry struct {
@@ -151,6 +160,7 @@ func toSummary(p library.Paper) PaperSummary {
 		LastPage:     p.LastPage,
 		Pages:        p.Pages,
 		Translations: langs,
+		HasNotes:     p.HasNotes,
 	}
 }
 
@@ -214,6 +224,7 @@ func toDetail(p library.Paper, libraryDir string) PaperDetail {
 		File:            pdfFile,
 		Dir:             dir,
 		PDFPath:         filepath.Join(dir, filepath.Base(pdfFile)),
+		HasNotes:        p.HasNotes,
 		Translations:    trs,
 	}
 }

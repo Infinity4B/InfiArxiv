@@ -44,4 +44,6 @@ export default defineConfig({
   i18n: { dir: "locales", source: "zh-Hans" },
   // PDFs opened with the app reach mygo.App.OnOpenFile, which imports them.
   fileAssociations: [{ ext: ["pdf"], name: "PDF 文稿", mimeType: "application/pdf", role: "Viewer" }],
+  // Custom URL scheme infiarxiv://paper/<id>?page=<N> opens the paper in the app.
+  urlSchemes: ["infiarxiv"],
 });

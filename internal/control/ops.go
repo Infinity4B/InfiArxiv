@@ -34,6 +34,7 @@ type LocalHandler struct {
 	OnCategoriesChanged func()
 	OnOpen              func(id string, page int) error
 	OnTranslate         func(id string, appendix bool) (TranslateResponse, error)
+	OnNoteChanged       func(id, hash string)
 }
 
 func (h *LocalHandler) Ping(context.Context) (PingResponse, error) {
@@ -347,4 +348,77 @@ func (h *LocalHandler) Translate(_ context.Context, req TranslateRequest) (Trans
 		return TranslateResponse{}, fmt.Errorf("InfiArxiv 未运行，无法提交翻译任务。请先打开 InfiArxiv 后再试。")
 	}
 	return h.OnTranslate(p.ID, req.Appendix)
+}
+
+func (h *LocalHandler) NoteShow(_ context.Context, req NoteShowRequest) (NoteShowResponse, error) {
+	p, err := ResolvePaper(h.Lib.List(), req.Ref)
+	if err != nil {
+		return NoteShowResponse{}, err
+	}
+	n, err := h.Lib.Note(p.ID)
+	if err != nil {
+		return NoteShowResponse{}, err
+	}
+	imgs := library.ExtractNoteImages(n.Text)
+	if imgs == nil {
+		imgs = []string{}
+	}
+	return NoteShowResponse{
+		ID:     p.ID,
+		Title:  p.Title,
+		Path:   h.Lib.NotePath(p.ID),
+		Exists: n.Exists,
+		Text:   n.Text,
+		Hash:   n.Hash,
+		Images: imgs,
+	}, nil
+}
+
+func (h *LocalHandler) NoteAppend(_ context.Context, req NoteAppendRequest) (NoteAppendResponse, error) {
+	p, err := ResolvePaper(h.Lib.List(), req.Ref)
+	if err != nil {
+		return NoteAppendResponse{}, err
+	}
+	hadBefore := h.Lib.HasNotes(p.ID)
+	n, err := h.Lib.AppendNote(p.ID, req.Text)
+	if err != nil {
+		return NoteAppendResponse{}, err
+	}
+	if hadBefore != h.Lib.HasNotes(p.ID) && h.OnPaperChanged != nil {
+		if updated, gerr := h.Lib.Get(p.ID); gerr == nil {
+			h.OnPaperChanged(updated)
+		}
+	}
+	if h.OnNoteChanged != nil {
+		h.OnNoteChanged(p.ID, n.Hash)
+	}
+	return NoteAppendResponse{
+		ID:            p.ID,
+		Title:         p.Title,
+		Path:          h.Lib.NotePath(p.ID),
+		Hash:          n.Hash,
+		AppendedBytes: len(req.Text),
+	}, nil
+}
+
+func (h *LocalHandler) NoteExport(_ context.Context, req NoteExportRequest) (NoteExportResponse, error) {
+	p, err := ResolvePaper(h.Lib.List(), req.Ref)
+	if err != nil {
+		return NoteExportResponse{}, err
+	}
+	res, err := h.Lib.ExportNote(p.ID, req.OutDir)
+	if err != nil {
+		return NoteExportResponse{}, err
+	}
+	imgs := res.Images
+	if imgs == nil {
+		imgs = []string{}
+	}
+	return NoteExportResponse{
+		ID:           p.ID,
+		Title:        p.Title,
+		OutDir:       req.OutDir,
+		MarkdownPath: res.MarkdownPath,
+		Images:       imgs,
+	}, nil
 }

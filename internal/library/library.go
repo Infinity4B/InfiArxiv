@@ -72,6 +72,9 @@ type Paper struct {
 	Translations []Translation `json:"translations"`
 	// Tags are the library categories the paper is in, in no set order.
 	Tags []string `json:"tags,omitempty"`
+	// HasNotes reports whether the paper currently has a notes.md file.
+	// It is computed from disk on read and omitted when writing library.json.
+	HasNotes bool `json:"hasNotes,omitempty"`
 }
 
 // TranslationFor returns the translation into language, if any.
@@ -97,6 +100,8 @@ type Library struct {
 
 	mu     sync.Mutex
 	papers map[string]*Paper
+	// noteMu serializes note saves, appends, and image cleanups.
+	noteMu sync.Mutex
 }
 
 // Open loads the library in the folder root, creating it when absent.
@@ -216,6 +221,12 @@ func clone(p *Paper) Paper {
 	return c
 }
 
+func (l *Library) clonePaper(p *Paper) Paper {
+	c := clone(p)
+	c.HasNotes = l.hasNotes(p.ID)
+	return c
+}
+
 // List returns the papers, most recently opened or added first, and of
 // papers as recent, by ID. This is the app's default order, "最近阅读";
 // the sidebar orders the papers itself, by the key the user chose
@@ -226,7 +237,7 @@ func (l *Library) List() []Paper {
 	defer l.mu.Unlock()
 	out := make([]Paper, 0, len(l.papers))
 	for _, p := range l.papers {
-		out = append(out, clone(p))
+		out = append(out, l.clonePaper(p))
 	}
 	recent := func(p Paper) time.Time {
 		if p.OpenedAt.After(p.AddedAt) {
@@ -251,7 +262,7 @@ func (l *Library) Get(id string) (Paper, error) {
 	if !ok {
 		return Paper{}, errors.New("文献库中没有这篇论文")
 	}
-	return clone(p), nil
+	return l.clonePaper(p), nil
 }
 
 var unsafeID = regexp.MustCompile(`[^A-Za-z0-9._-]`)
@@ -335,7 +346,7 @@ func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
 	}
 	p.ModifiedAt = time.Now()
 	l.papers[p.ID] = p
-	return clone(p), l.saveLocked()
+	return l.clonePaper(p), l.saveLocked()
 }
 
 func copyFile(src, dest string) error {
@@ -368,7 +379,7 @@ func (l *Library) Update(id string, fn func(p *Paper)) (Paper, error) {
 	}
 	fn(p)
 	p.ModifiedAt = time.Now()
-	return clone(p), l.saveLocked()
+	return l.clonePaper(p), l.saveLocked()
 }
 
 // Metadata is the editable bibliographic metadata of a paper.
@@ -577,7 +588,7 @@ func (l *Library) SetPDFs(id, language string, createdAt time.Time, file, biling
 		}
 		t.File, t.Bilingual, t.PDFFont = file, bilingual, font
 		p.ModifiedAt = time.Now()
-		return clone(p), l.saveLocked()
+		return l.clonePaper(p), l.saveLocked()
 	}
 	return Paper{}, ErrStale
 }

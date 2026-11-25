@@ -23,6 +23,25 @@ export const tasks = new Signal<Task[]>([]);
 export const settings = new Signal<Settings | null>(null);
 /** The paper open in the reader, or null for the discover view. */
 export const openPaperId = new Signal<string | null>(null);
+/** Cached note text per paper ID for synchronous keyword filtering across sidebar and library page. */
+export const noteTexts = new Signal<ReadonlyMap<string, string>>(new Map());
+
+export function setAllNoteTexts(record: Record<string, string>) {
+  const next = new Map<string, string>();
+  for (const [id, text] of Object.entries(record)) {
+    if (text) next.set(id, text);
+  }
+  noteTexts.set(next);
+}
+
+export function setNoteText(paperId: string, text: string) {
+  const cur = noteTexts.value.get(paperId) ?? "";
+  if (cur === text) return;
+  const next = new Map(noteTexts.value);
+  if (text) next.set(paperId, text);
+  else next.delete(paperId);
+  noteTexts.set(next);
+}
 
 export function paperById(id: string | null): LibraryPaper | undefined {
   return papers.value.find((p) => p.id === id);

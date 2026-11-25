@@ -111,6 +111,24 @@ func (c *Client) Translate(ctx context.Context, req TranslateRequest) (Translate
 	return out, err
 }
 
+func (c *Client) NoteShow(ctx context.Context, req NoteShowRequest) (NoteShowResponse, error) {
+	var out NoteShowResponse
+	err := c.do(ctx, c.http, http.MethodPost, "/v1/notes/show", req, &out)
+	return out, err
+}
+
+func (c *Client) NoteAppend(ctx context.Context, req NoteAppendRequest) (NoteAppendResponse, error) {
+	var out NoteAppendResponse
+	err := c.do(ctx, c.http, http.MethodPost, "/v1/notes/append", req, &out)
+	return out, err
+}
+
+func (c *Client) NoteExport(ctx context.Context, req NoteExportRequest) (NoteExportResponse, error) {
+	var out NoteExportResponse
+	err := c.do(ctx, c.http, http.MethodPost, "/v1/notes/export", req, &out)
+	return out, err
+}
+
 func (c *Client) do(ctx context.Context, hc *http.Client, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {

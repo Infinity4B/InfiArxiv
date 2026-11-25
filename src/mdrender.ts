@@ -14,7 +14,10 @@ export function parse(src: string): string {
   return md.parse(src, { async: false }) as string;
 }
 
+/** Allow standard safe schemes plus InfiArxiv's own paper:// (note images) and infiarxiv:// (backlinks). */
+export const ALLOWED_URI_REGEXP = /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|paper|infiarxiv):|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i;
+
 /** sanitize makes html safe to show. */
 export function sanitize(html: string): string {
-  return DOMPurify.sanitize(html, { ADD_ATTR: ["target"] });
+  return DOMPurify.sanitize(html, { ADD_ATTR: ["target"], ALLOWED_URI_REGEXP });
 }

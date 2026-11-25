@@ -35,6 +35,7 @@ describe("shortcutKey", () => {
     expect(command({ key: "Tab", code: "Tab", metaKey: false, ctrlKey: true, target: input })).toBe("nextTab");
     expect(command({ key: "s", code: "KeyS", altKey: true })).toBe("sidebar");
     expect(command({ key: "a", code: "KeyA", altKey: true })).toBe("assistant");
+    expect(command({ key: "n", code: "KeyN", altKey: true })).toBe("notes");
     expect(command({ key: "k", code: "KeyK" })).toBe("search");
     expect(command({ key: "n", code: "KeyN" })).toBe("newChat");
     expect(command({ key: "t", code: "KeyT" })).toBe("translate");

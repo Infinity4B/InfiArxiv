@@ -91,6 +91,13 @@ export interface ExportFonts {
   symbols: string;
 }
 
+/** ExportNoteResponse is returned by NotesService.Export. */
+export interface ExportNoteResponse {
+  cancelled: boolean;
+  markdownPath?: string;
+  images: string[];
+}
+
 export type Format = string;
 
 /** ImportFailure is a PDF that could not be imported. */
@@ -157,6 +164,7 @@ export interface LibraryPaper {
   pages?: number;
   translations: Translation[];
   tags?: string[];
+  hasNotes?: boolean;
 }
 
 /**
@@ -196,6 +204,27 @@ export interface MoveProgress {
   total: number;
 }
 
+/** NoteChangedInfo identifies which paper's note changed. */
+export interface NoteChangedInfo {
+  paperId: string;
+  hash?: string;
+  source?: string;
+}
+
+export interface NoteConflict {
+  name: string;
+  modifiedAt: string;
+  text: string;
+}
+
+export interface NoteData {
+  text: string;
+  hash: string;
+  exists: boolean;
+  modifiedAt?: string;
+  conflicts: NoteConflict[];
+}
+
 /**
  * Opened is what the system asked the app to open since the page last
  * took it.
@@ -212,10 +241,12 @@ export interface Opened {
    */
   paper: string;
   /**
-   * Page is the 1-based page to jump to when opening Paper (e.g. from the CLI),
+   * Page is the 1-based page to jump to when opening Paper (e.g. from the CLI or deep link),
    * 0 to restore the last viewed position.
    */
   page?: number;
+  /** Annotation is the optional annotation ID from an infiarxiv:// deep link (reserved for #181). */
+  annotation?: string;
 }
 
 export interface Page {
@@ -299,6 +330,15 @@ export interface Request {
   providerId?: string;
   model?: string;
   retry?: boolean;
+}
+
+/**
+ * SaveNoteResponse is returned by NotesService.Save. When Conflict is true,
+ * the file on disk changed since baseHash and Note holds the current disk state.
+ */
+export interface SaveNoteResponse {
+  note: NoteData;
+  conflict: boolean;
 }
 
 export interface SearchResult {
@@ -883,6 +923,66 @@ export const AssistantService = {
   },
 } as const;
 
+/** NotesService exposes per-paper Markdown notes and note images to the frontend. */
+export const NotesService = {
+  /** AddImage stores raw image bytes in the paper's folder as note-<hash>.<ext>. */
+  addImage(paperID: string, data: string, mime: string): Promise<string> {
+    return call("NotesService.AddImage", paperID, data, mime);
+  },
+  /** AddImageFromPath imports an image file from disk into the paper's folder. */
+  addImageFromPath(paperID: string, path: string): Promise<string> {
+    return call("NotesService.AddImageFromPath", paperID, path);
+  },
+  /** Append appends a Markdown block to the end of <paperID>/notes.md. */
+  append(paperID: string, text: string): Promise<NoteData> {
+    return call("NotesService.Append", paperID, text);
+  },
+  /**
+   * CaptureRegion captures a screenshot of the current WebView, crops the CSS
+   * rectangle (x, y, w, h) relative to viewport (viewportW, viewportH) at full
+   * native Retina resolution, and saves it as a note PNG image.
+   */
+  captureRegion(paperID: string, x: number, y: number, w: number, h: number, viewportW: number, viewportH: number): Promise<string> {
+    return call("NotesService.CaptureRegion", paperID, x, y, w, h, viewportW, viewportH);
+  },
+  /** CleanUnusedImages deletes note images in the paper folder not referenced by notes.md. */
+  cleanUnusedImages(paperID: string): Promise<string[]> {
+    return call("NotesService.CleanUnusedImages", paperID);
+  },
+  /**
+   * DeleteConflict deletes a WebDAV sync conflict copy of notes.md and returns
+   * the updated NoteData.
+   */
+  deleteConflict(paperID: string, name: string): Promise<NoteData> {
+    return call("NotesService.DeleteConflict", paperID, name);
+  },
+  /**
+   * Export asks the user to choose a destination folder and exports <title>.md
+   * alongside all referenced note images.
+   */
+  export(paperID: string): Promise<ExportNoteResponse> {
+    return call("NotesService.Export", paperID);
+  },
+  /** Get returns a paper's current Markdown note, hash, and any WebDAV conflict copies. */
+  get(paperID: string): Promise<NoteData> {
+    return call("NotesService.Get", paperID);
+  },
+  /**
+   * NoteTexts returns a map of paperID -> notes.md text for keyword search across
+   * the sidebar and library page.
+   */
+  noteTexts(): Promise<Record<string, string>> {
+    return call("NotesService.NoteTexts");
+  },
+  /**
+   * Save saves text to <paperID>/notes.md if its current SHA-256 matches baseHash.
+   * On conflict, it returns Conflict: true with the latest on-disk NoteData.
+   */
+  save(paperID: string, text: string, baseHash: string): Promise<SaveNoteResponse> {
+    return call("NotesService.Save", paperID, text, baseHash);
+  },
+} as const;
+
 /** SyncService syncs the library folder over WebDAV. */
 export const SyncService = {
   /** Cancel stops the sync that runs; what it did so far is kept. */
@@ -966,6 +1066,12 @@ export const events = {
   categoriesChanged: event<string[]>("categories:changed"),
   /** TagColorsChanged is sent with the tag color map whenever tag colors change. */
   tagcolorsChanged: event<Record<string, string>>("tagcolors:changed"),
+  /**
+   * NoteChanged tells the page that a paper's notes.md changed outside the
+   * editor (e.g. via CLI, assistant save, or WebDAV sync). PaperID == "" means
+   * a sync may have changed multiple papers' notes.
+   */
+  noteChanged: event<NoteChangedInfo>("note:changed"),
   /** SyncStatus reports how syncing the library goes. */
   syncStatus: event<SyncInfo>("sync:status"),
 } as const;

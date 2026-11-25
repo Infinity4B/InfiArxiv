@@ -1,7 +1,10 @@
 package main
 
 import (
+	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,9 +27,11 @@ type Opened struct {
 	// Paper is the ID of the paper whose notification was clicked last,
 	// "" for none.
 	Paper string `json:"paper"`
-	// Page is the 1-based page to jump to when opening Paper (e.g. from the CLI),
+	// Page is the 1-based page to jump to when opening Paper (e.g. from the CLI or deep link),
 	// 0 to restore the last viewed position.
 	Page int `json:"page,omitempty"`
+	// Annotation is the optional annotation ID from an infiarxiv:// deep link (reserved for #181).
+	Annotation string `json:"annotation,omitempty"`
 }
 
 // openBatch is how long the inbox waits after a file before it tells the
@@ -36,11 +41,12 @@ const openBatch = 150 * time.Millisecond
 // inbox keeps what the system asked the app to open until the page takes
 // it: when the app is launched that way, it comes before the page exists.
 type inbox struct {
-	mu      sync.Mutex
-	files   []string
-	paper   string
-	page    int
-	waiting bool // a nudge is on its way
+	mu         sync.Mutex
+	files      []string
+	paper      string
+	page       int
+	annotation string
+	waiting    bool // a nudge is on its way
 	// delay is how long nudges of files wait, nudge what tells the page.
 	delay time.Duration
 	nudge func()
@@ -78,12 +84,19 @@ func (b *inbox) openPaper(id string) {
 // openPaperAt notes a paper to open at page (1-based, 0 for default),
 // replacing any earlier pending paper, and tells the page at once.
 func (b *inbox) openPaperAt(id string, page int) {
+	b.openPaperTarget(id, page, "")
+}
+
+// openPaperTarget notes a paper to open at page (1-based, 0 for default) and
+// optional annotation ID, replacing any earlier pending paper.
+func (b *inbox) openPaperTarget(id string, page int, annotation string) {
 	if page < 0 {
 		page = 0
 	}
 	b.mu.Lock()
 	b.paper = id
 	b.page = page
+	b.annotation = annotation
 	b.mu.Unlock()
 	b.nudge()
 }
@@ -92,12 +105,48 @@ func (b *inbox) openPaperAt(id string, page int) {
 func (b *inbox) take() Opened {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	o := Opened{Files: b.files, Paper: b.paper, Page: b.page}
+	o := Opened{Files: b.files, Paper: b.paper, Page: b.page, Annotation: b.annotation}
 	if o.Files == nil {
 		o.Files = []string{}
 	}
-	b.files, b.paper, b.page = nil, "", 0
+	b.files, b.paper, b.page, b.annotation = nil, "", 0, ""
 	return o
+}
+
+// parseDeepLink parses an infiarxiv://paper/<id>?page=<N>&annotation=<annId> URL.
+func parseDeepLink(rawURL string) (paperID string, page int, annotation string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "infiarxiv") {
+		return "", 0, "", false
+	}
+	if !strings.EqualFold(u.Host, "paper") {
+		return "", 0, "", false
+	}
+	id := strings.Trim(u.Path, "/")
+	if id == "" {
+		return "", 0, "", false
+	}
+	if unescaped, err := url.PathUnescape(id); err == nil && unescaped != "" {
+		id = unescaped
+	}
+	q := u.Query()
+	if ps := strings.TrimSpace(q.Get("page")); ps != "" {
+		if n, err := strconv.Atoi(ps); err == nil && n > 0 {
+			page = n
+		}
+	}
+	annotation = strings.TrimSpace(q.Get("annotation"))
+	return id, page, annotation, true
+}
+
+// openURL handles infiarxiv:// deep links opened from external editors or the OS.
+func openURL(rawURL string) {
+	id, page, ann, ok := parseDeepLink(rawURL)
+	if !ok {
+		return
+	}
+	opened.openPaperTarget(id, page, ann)
+	bringForward()
 }
 
 // TakeOpened returns what the system asked the app to open since the last

@@ -1,6 +1,6 @@
 ---
 name: infiarxiv
-description: 使用 infiarxiv 命令行工具检索、添加、导入、打标签、查看元数据、导出 BibTeX、提交翻译并在 InfiArxiv 桌面应用中打开 arXiv 论文。当用户要求管理本地论文文献库、搜索或下载 arXiv 论文、按标签筛选未读论文、定位论文 PDF 路径或在阅读器中跳转到指定页时使用。
+description: 使用 infiarxiv 命令行工具检索、添加、导入、打标签、查看元数据、读写和导出论文 Markdown 笔记、导出 BibTeX、提交翻译并在 InfiArxiv 桌面应用中打开 arXiv 论文。当用户要求管理本地论文文献库、搜索或下载 arXiv 论文、按标签筛选未读论文、读取论文笔记或把阅读总结追加到论文笔记、定位论文 PDF 路径或在阅读器中跳转到指定页时使用。
 ---
 
 # InfiArxiv 命令行文献库管理
@@ -18,6 +18,7 @@ description: 使用 infiarxiv 命令行工具检索、添加、导入、打标�
 - 给论文打标签、移除标签、重命名标签、星标/取消星标
 - 在 InfiArxiv 阅读器中打开指定论文并跳转到第 N 页
 - 导出 BibTeX 引用
+- 读取论文的 Markdown 笔记、把阅读总结追加到笔记，或导出笔记与插图
 - 将论文提交给正在运行的 InfiArxiv 翻译队列
 
 ## 通用参数与 ID 规则
@@ -69,14 +70,21 @@ infiarxiv translate <id> [--appendix] --json
 # 获取文件路径与 BibTeX
 infiarxiv path <id> [--pdf|--dir] --json
 infiarxiv bib <id>... --json
+
+# 读写与导出论文 Markdown 笔记（App 运行时走控制接口并实时刷新面板）
+infiarxiv notes show <id> --json
+infiarxiv notes path <id> --json
+infiarxiv notes append <id> --file summary.md --json
+printf "## 阅读总结\n\n要点...\n" | infiarxiv notes append <id> --json
+infiarxiv notes export <id> --out /path/to/dir --json
 ```
 
 ## `--json` 输出字段速查
 
 - **`list` / `search`**：`PaperSummary[]`
-  - `id`、`arxivId`、`version`、`title`、`authors`（数组）、`categories`（数组）、`published`、`starred`、`tags`（数组）、`addedAt`、`openedAt`（未打开时省略）、`lastPage`、`pages`、`translations`（译文语言数组，如 `["zh-Hans"]`）
+  - `id`、`arxivId`、`version`、`title`、`authors`（数组）、`categories`（数组）、`published`、`starred`、`tags`（数组）、`addedAt`、`openedAt`（未打开时省略）、`lastPage`、`pages`、`translations`（译文语言数组，如 `["zh-Hans"]`）、`hasNotes`（有笔记时为 `true`）
 - **`show`**：`PaperDetail`
-  - 包含上述字段及 `abstract`、`absUrl`、`modifiedAt`、`readingProgress`（0~1 浮点，未知时省略）、`file`、`dir`、`pdfPath`、`translations`（对象数组，含 `language`、`partial`、`review`、`model`、`createdAt`、`file`、`filePath`、`bilingual`、`bilingualPath`）
+  - 包含上述字段及 `abstract`、`absUrl`、`modifiedAt`、`readingProgress`（0~1 浮点，未知时省略）、`file`、`dir`、`pdfPath`、`hasNotes`、`translations`（对象数组，含 `language`、`partial`、`review`、`model`、`createdAt`、`file`、`filePath`、`bilingual`、`bilingualPath`）
 - **`arxiv search`**：`{ total, start, papers: [{ id, version, title, authors, abstract, categories, published, updated, comment, pdfUrl, absUrl }] }`
 - **`add`**：`{ added: PaperSummary[], skipped: PaperSummary[], failed: [{ ref, error }] }`
 - **`import`**：`{ imported: PaperSummary[], failed: [{ path, error }] }`
@@ -88,6 +96,10 @@ infiarxiv bib <id>... --json
 - **`translate`**：`Task`（`id`、`paperId`、`title`、`source`、`target`、`status`、`message`、`percent`、`model`、`appendix` 等）
 - **`path`**：`{ id, dir, pdf }`
 - **`bib`**：`[{ id, key, bibtex }]`
+- **`notes show`**：`{ id, title, path, exists, text, hash, images }`
+- **`notes path`**：`{ id, dir, path, exists }`
+- **`notes append`**：`{ id, title, path, hash, appendedBytes }`
+- **`notes export`**：`{ id, title, outDir, markdownPath, images }`
 
 ## 典型流程
 
@@ -127,6 +139,24 @@ infiarxiv open 1706.03762 --page 5 --json
 ```sh
 infiarxiv path 2306.14048 --pdf --json
 infiarxiv bib 2306.14048 1706.03762
+```
+
+### 5. 读取已有笔记并把总结追加到笔记
+
+```sh
+# 1) 查看论文当前笔记（了解已有内容，避免重复）
+infiarxiv notes show 2306.14048 --json
+
+# 2) 将整理好的 Markdown 总结追加到 notes.md 末尾（App 打开着该笔记会自动刷新）
+cat <<'EOF' | infiarxiv notes append 2306.14048 --json
+## 核心贡献
+
+- 提出 ...
+- 参考 [第 3 页](infiarxiv://paper/2306.14048?page=3)
+EOF
+
+# 3) 需要给用户打包分享时，连同插图一起导出到目录
+infiarxiv notes export 2306.14048 --out ./exported-notes --json
 ```
 
 ## 注意事项

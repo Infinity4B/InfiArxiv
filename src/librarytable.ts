@@ -22,7 +22,8 @@ export type ColumnKey =
   | "addedAt"
   | "openedAt"
   | "progress"
-  | "translations";
+  | "translations"
+  | "notes";
 
 export interface ColumnDef {
   readonly key: ColumnKey;
@@ -45,6 +46,7 @@ export const ALL_COLUMNS: readonly ColumnDef[] = [
   { key: "openedAt", label: "最近打开", width: 78, minWidth: 72, defaultVisible: false, defaultDir: "desc" },
   { key: "progress", label: "页数 / 进度", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
   { key: "translations", label: "译文", width: 52, minWidth: 48, defaultVisible: true, defaultDir: "desc" },
+  { key: "notes", label: "笔记", width: 48, minWidth: 44, defaultVisible: true, defaultDir: "desc" },
 ];
 
 export const DEFAULT_COLUMNS: readonly ColumnKey[] = ALL_COLUMNS.filter((c) => c.defaultVisible).map((c) => c.key);
@@ -124,6 +126,7 @@ export function sidebarRowTooltip(p: LibraryPaper): string {
   if (year) meta.push(year);
   if (p.arxivId) meta.push(`arXiv:${p.arxivId}${p.version ?? ""}`);
   if (readingProgress(p) !== null) meta.push(`读到第 ${p.lastPage} / ${p.pages} 页`);
+  if (p.hasNotes) meta.push("有笔记");
   return meta.length ? `${title}\n${meta.join(" · ")}` : title;
 }
 
@@ -195,7 +198,7 @@ function searchEntry(p: LibraryPaper): SearchEntry {
   return e;
 }
 
-export function matchesQuery(p: LibraryPaper, rawQuery: string): boolean {
+export function matchesQuery(p: LibraryPaper, rawQuery: string, noteText?: string): boolean {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
   const e = searchEntry(p);
@@ -203,16 +206,31 @@ export function matchesQuery(p: LibraryPaper, rawQuery: string): boolean {
     return true;
   }
   const qf = fold(q);
-  return e.titleFold.includes(qf) || (e.abstractFold !== "" && e.abstractFold.includes(qf));
+  if (e.titleFold.includes(qf) || (e.abstractFold !== "" && e.abstractFold.includes(qf))) {
+    return true;
+  }
+  if (noteText) {
+    if (noteText.toLowerCase().includes(q) || fold(noteText).includes(qf)) return true;
+  }
+  return false;
 }
 
-export function filterLibraryPapers(list: readonly LibraryPaper[], f: LibraryFilterState): LibraryPaper[] {
+export function filterLibraryPapers(
+  list: readonly LibraryPaper[],
+  f: LibraryFilterState,
+  noteTexts?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): LibraryPaper[] {
   const q = f.query.trim();
   const hasTags = f.tags.length > 0;
   const checkStar = f.starred;
   const checkRead = f.reading !== "all";
   const checkTr = f.translation !== "all";
   if (!q && !hasTags && !checkStar && !checkRead && !checkTr) return list.slice();
+
+  const noteOf = (id: string): string | undefined => {
+    if (!noteTexts) return undefined;
+    return noteTexts instanceof Map ? noteTexts.get(id) : (noteTexts as Record<string, string>)[id];
+  };
 
   const out: LibraryPaper[] = [];
   for (let i = 0; i < list.length; i++) {
@@ -224,7 +242,7 @@ export function filterLibraryPapers(list: readonly LibraryPaper[], f: LibraryFil
       const has = (p.translations?.length ?? 0) > 0;
       if (f.translation === "yes" ? !has : has) continue;
     }
-    if (q && !matchesQuery(p, q)) continue;
+    if (q && !matchesQuery(p, q, noteOf(p.id))) continue;
     out.push(p);
   }
   return out;
@@ -316,6 +334,12 @@ export function compareLibraryPapers(a: LibraryPaper, b: LibraryPaper, col: Colu
       const lb = b.translations?.length ?? 0;
       if (la !== lb) c = (la - lb) * mul;
       else c = compareNullableStr((a.translations ?? []).map((t) => t.language).join(","), (b.translations ?? []).map((t) => t.language).join(","), mul);
+      break;
+    }
+    case "notes": {
+      const na = a.hasNotes ? 1 : 0;
+      const nb = b.hasNotes ? 1 : 0;
+      c = (na - nb) * mul;
       break;
     }
   }

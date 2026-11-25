@@ -35,6 +35,7 @@ type cliFixture struct {
 	mu           sync.Mutex
 	paperChanged []string
 	paperRemoved []string
+	noteChanged  []string
 	catChanges   int
 	openedID     string
 	openedPage   int
@@ -137,6 +138,11 @@ func (f *cliFixture) startServer() {
 					Appendix: appendix,
 				},
 			}, nil
+		},
+		OnNoteChanged: func(id, _ string) {
+			f.mu.Lock()
+			f.noteChanged = append(f.noteChanged, id)
+			f.mu.Unlock()
 		},
 	}
 	srv, err := control.StartServer(control.SocketPath(f.dataDir), h)
@@ -694,5 +700,114 @@ func TestJSONSchemaSnapshots(t *testing.T) {
 `
 	if filepath.Separator == '/' && buf.String() != wantDetail {
 		t.Errorf("PaperDetail JSON snapshot mismatch:\ngot:\n%s\nwant:\n%s", buf.String(), wantDetail)
+	}
+}
+
+func TestNotesCommandsDirectAndAppMode(t *testing.T) {
+	for _, appMode := range []bool{false, true} {
+		modeName := "direct"
+		if appMode {
+			modeName = "app"
+		}
+		t.Run(modeName, func(t *testing.T) {
+			f := newFixture(t, false, "")
+			pdf := filepath.Join(t.TempDir(), "Notes Paper.pdf")
+			if err := os.WriteFile(pdf, []byte("%PDF-1.7\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.runCLI("import", pdf, "--json"); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			f.lib, err = library.Open(f.libDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := f.lib.List()[0].ID
+			imgName, err := f.lib.AddNoteImage(id, []byte("\x89PNG\r\n\x1a\ncli-test-img"), "image/png")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if appMode {
+				f.startServer()
+			}
+
+			// notes path before note exists
+			out, _, err := f.runCLI("notes", "path", id, "--json")
+			if err != nil {
+				t.Fatalf("notes path: %v", err)
+			}
+			var np NotePathOutput
+			if err := json.Unmarshal([]byte(out), &np); err != nil || np.Exists || filepath.Base(np.Path) != "notes.md" {
+				t.Fatalf("notes path json = %s", out)
+			}
+
+			// notes show before note exists
+			out, _, err = f.runCLI("notes", "show", id, "--json")
+			if err != nil {
+				t.Fatalf("notes show empty: %v", err)
+			}
+			var ns control.NoteShowResponse
+			if err := json.Unmarshal([]byte(out), &ns); err != nil || ns.Exists || ns.Text != "" {
+				t.Fatalf("notes show empty = %s", out)
+			}
+
+			// notes append via stdin
+			out, _, err = f.runCLIWithEnv(func(e *cliEnv) {
+				e.stdin = strings.NewReader("# 标题\n\n![](" + imgName + ")\n")
+			}, "notes", "append", id, "--json")
+			if err != nil {
+				t.Fatalf("notes append stdin: %v", err)
+			}
+			var na control.NoteAppendResponse
+			if err := json.Unmarshal([]byte(out), &na); err != nil || na.Hash == "" {
+				t.Fatalf("notes append json = %s", out)
+			}
+			if appMode && (len(f.noteChanged) != 1 || f.noteChanged[0] != id) {
+				t.Fatalf("app mode noteChanged = %v, want [%s]", f.noteChanged, id)
+			}
+
+			// notes append via --file
+			extraFile := filepath.Join(t.TempDir(), "more.md")
+			if err := os.WriteFile(extraFile, []byte("第二段总结"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.runCLI("notes", "append", id, "--file", extraFile, "--json"); err != nil {
+				t.Fatalf("notes append --file: %v", err)
+			}
+
+			// notes show plain text & json
+			plain, _, err := f.runCLI("notes", "show", id)
+			if err != nil {
+				t.Fatalf("notes show plain: %v", err)
+			}
+			if !strings.Contains(plain, imgName) || !strings.Contains(plain, "第二段总结") {
+				t.Fatalf("notes show plain = %q", plain)
+			}
+			out, _, err = f.runCLI("notes", "show", id, "--json")
+			if err != nil {
+				t.Fatalf("notes show json: %v", err)
+			}
+			if err := json.Unmarshal([]byte(out), &ns); err != nil || !ns.Exists || len(ns.Images) != 1 || ns.Images[0] != imgName {
+				t.Fatalf("notes show json = %s", out)
+			}
+
+			// notes export --out DIR
+			outDir := filepath.Join(t.TempDir(), "exp")
+			out, _, err = f.runCLI("notes", "export", id, "--out", outDir, "--json")
+			if err != nil {
+				t.Fatalf("notes export: %v", err)
+			}
+			var ne control.NoteExportResponse
+			if err := json.Unmarshal([]byte(out), &ne); err != nil || len(ne.Images) != 1 || ne.Images[0] != imgName {
+				t.Fatalf("notes export json = %s", out)
+			}
+			if _, err := os.Stat(ne.MarkdownPath); err != nil {
+				t.Fatalf("exported md missing: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(outDir, imgName)); err != nil {
+				t.Fatalf("exported image missing: %v", err)
+			}
+		})
 	}
 }

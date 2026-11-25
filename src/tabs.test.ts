@@ -299,4 +299,28 @@ describe("TabModel", () => {
     expect(m.tabs).toEqual([]);
     expect(m.activeId).toBeNull();
   });
+
+  it("tracks and persists per-tab sideTab state independently", () => {
+    const m = new TabModel();
+    m.open("a");
+    m.open("b");
+    m.setSideTab("a", "notes");
+    m.setSideTab("b", "assistant");
+
+    expect(m.get("a")?.sideTab).toBe("notes");
+    expect(m.get("b")?.sideTab).toBe("assistant");
+
+    // Reopen preserves sideTab.
+    m.close("a");
+    m.reopen();
+    expect(m.get("a")?.sideTab).toBe("notes");
+
+    // Persistence round-trip.
+    const raw = JSON.stringify(m.toPersisted());
+    const parsed = parseTabs(raw);
+    const m2 = new TabModel();
+    m2.restore(parsed, () => true);
+    expect(m2.get("a")?.sideTab).toBe("notes");
+    expect(m2.get("b")?.sideTab).toBe("assistant");
+  });
 });

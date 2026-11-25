@@ -23,6 +23,10 @@ func ValidID(id string) bool { return validID(id) }
 // equal bytes.
 func EncodeIndex(papers []Paper) ([]byte, error) {
 	list := slices.Clone(papers)
+	for i := range list {
+		// HasNotes is derived from notes.md on disk, not stored in library.json.
+		list[i].HasNotes = false
+	}
 	slices.SortFunc(list, func(a, b Paper) int {
 		if c := b.AddedAt.Compare(a.AddedAt); c != 0 {
 			return c
@@ -209,7 +213,7 @@ func (l *Library) Commit(next func(root string, current []Paper) (papers []Paper
 		}
 	}
 	for _, p := range papers {
-		after = append(after, clone(p))
+		after = append(after, l.clonePaper(p))
 	}
 	return before, after, errors.Join(errs...)
 }

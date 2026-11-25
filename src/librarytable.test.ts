@@ -94,12 +94,14 @@ describe("filterLibraryPapers", () => {
     }),
   ];
 
-  it("filters by keyword across title (including TeX), authors, abstract, and arxivId", () => {
+  it("filters by keyword across title (including TeX), authors, abstract, arxivId, and note text", () => {
     expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "H2O" }).map((x) => x.id)).toEqual(["1"]);
     expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "tri dao" }).map((x) => x.id)).toEqual(["2"]);
     expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "speculative" }).map((x) => x.id)).toEqual(["local-1"]);
     expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "2205.14135" }).map((x) => x.id)).toEqual(["2"]);
     expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "o(n2)" }).map((x) => x.id)).toEqual(["1"]);
+    const notes = new Map([["2", "## 我的读书笔记\n这里讨论了 SRAM 分块策略。"]]);
+    expect(filterLibraryPapers(papers, { ...defaultLibraryFilter, query: "sram 分块" }, notes).map((x) => x.id)).toEqual(["2"]);
   });
 
   it("filters by multiple tags (all vs any), star, reading status, and translation", () => {
@@ -150,7 +152,7 @@ describe("column persistence", () => {
     saveVisibleColumns(storage, ["translations", "year"]);
     expect(loadVisibleColumns(storage)).toEqual(["title", "year", "translations"]);
     expect(normalizeColumns(["bogus"])).toEqual(["title"]);
-    expect(ALL_COLUMNS.length).toBe(10);
+    expect(ALL_COLUMNS.length).toBe(11);
   });
 });
 

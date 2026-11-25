@@ -34,6 +34,7 @@ var menuCommands = []menuCommand{
 	{ID: "nextTab", Accelerator: "Shift+CmdOrCtrl+]"},
 	{ID: "sidebar", Accelerator: "Alt+CmdOrCtrl+S", Type: mygo.MenuItemCheckbox},
 	{ID: "assistant", Accelerator: "Alt+CmdOrCtrl+A", Type: mygo.MenuItemCheckbox},
+	{ID: "notes", Accelerator: "Alt+CmdOrCtrl+N", Type: mygo.MenuItemCheckbox},
 	{ID: "search", Accelerator: "CmdOrCtrl+K"},
 	{ID: "viewOriginal", Accelerator: "Alt+CmdOrCtrl+1", Type: mygo.MenuItemRadio},
 	{ID: "viewTranslated", Accelerator: "Alt+CmdOrCtrl+2", Type: mygo.MenuItemRadio},
@@ -62,6 +63,7 @@ func commandLabels() map[string]string {
 		"nextTab":        locales.MenuNextTab(),
 		"sidebar":        locales.MenuSidebar(),
 		"assistant":      locales.MenuAssistant(),
+		"notes":          locales.MenuNotes(),
 		"search":         locales.MenuSearch(),
 		"viewOriginal":   locales.MenuViewOriginal(),
 		"viewTranslated": locales.MenuViewTranslated(),
@@ -145,6 +147,7 @@ func menu() *mygo.Menu {
 		{Role: mygo.RoleViewMenu, Submenu: []*mygo.MenuItem{
 			cmd("sidebar"),
 			cmd("assistant"),
+			cmd("notes"),
 			cmd("search"),
 			mygo.Separator(),
 			cmd("viewOriginal"),

@@ -33,6 +33,7 @@ import { keepImages } from "./nightimages";
 import { SplitPairing } from "./pairing";
 import { SplitDivider } from "./splitdivider";
 import { SplitScrollSync } from "./splitsync";
+import { capturePageClientRect, startRegionSnip, type SnipResult } from "./snip";
 import { SelectPress, inSight, popoverPlace, pressedView } from "./selpopover";
 import { LinkPreviewer } from "./linkpreviewer";
 import type { TabSnapshot } from "./tabs";
@@ -171,6 +172,7 @@ export class Reader {
   private press = new SelectPress<PdfView>();
   private cleanups: (() => void)[] = [];
   private disposed = false;
+  private cancelSnip: (() => void) | null = null;
   /** The toolbar's pill of the paper's active task, which its progress
    * updates in place; null when the toolbar has none. */
   private pill: { id: string; update: (t: Task) => void } | null = null;
@@ -376,6 +378,7 @@ export class Reader {
       () => window.removeEventListener("blur", onPeekBlur),
       () => document.removeEventListener("visibilitychange", onPeekVis),
       () => toolbarObs.disconnect(),
+      () => this.cancelSnip?.(),
       () => window.removeEventListener("pagehide", onPageHide),
       () => document.removeEventListener("visibilitychange", onSaveVis),
       offTasks,
@@ -1695,6 +1698,56 @@ export class Reader {
     return true;
   }
 
+  /** startCapture enters interactive region-snip mode on the visible PDF stage. */
+  startCapture(): Promise<SnipResult | null> {
+    if (!this.paper || !this.left.document) return Promise.resolve(null);
+    this.cancelSnip?.();
+    const paperId = this.paper.id;
+    const { promise, cancel } = startRegionSnip({
+      paperId,
+      stage: this.stage,
+      getDoc: () => this.left.document,
+      isTranslatedPage: (pageEl) => {
+        if (this.mode === "translated") return true;
+        if (this.mode === "split") return this.right.el.contains(pageEl);
+        return false;
+      },
+    });
+    this.cancelSnip = cancel;
+    return promise.finally(() => {
+      if (this.cancelSnip === cancel) this.cancelSnip = null;
+    });
+  }
+
+  /** capturePageRect captures a specific client rect on pageNum without manual dragging
+   * (used by tests and programmatic tooling). */
+  async capturePageRect(
+    pageNum: number,
+    frac: { x0: number; y0: number; x1: number; y1: number },
+    side: "left" | "right" = "left",
+  ): Promise<SnipResult> {
+    if (!this.paper || !this.left.document) throw new Error("论文尚未加载");
+    const container = side === "right" && this.mode === "split" ? this.right.el : this.left.el;
+    const pageEl = container.querySelector<HTMLElement>(`.page[data-page-number="${pageNum}"]`);
+    if (!pageEl) throw new Error(`第 ${pageNum} 页未渲染`);
+    const pr = pageEl.getBoundingClientRect();
+    return capturePageClientRect(
+      {
+        paperId: this.paper.id,
+        stage: this.stage,
+        getDoc: () => this.left.document,
+        isTranslatedPage: (el) => this.mode === "translated" || (this.mode === "split" && this.right.el.contains(el)),
+      },
+      pageEl,
+      {
+        left: pr.left + frac.x0 * pr.width,
+        top: pr.top + frac.y0 * pr.height,
+        right: pr.left + frac.x1 * pr.width,
+        bottom: pr.top + frac.y1 * pr.height,
+      },
+    );
+  }
+
   /** goToPage jumps to page n (1-based), pushing the current view state onto
    * the navigation history, and syncing the translation view in split mode. */
   goToPage(n: number): boolean {
@@ -1886,6 +1939,7 @@ export class Reader {
    * suspending Esc layers, CSS highlights, and global interactions. */
   hide() {
     if (this.away) return;
+    this.cancelSnip?.();
     // Persist the current place while the views are still laid out.
     this.flushSave();
     if (this.paper && this.placed) this.keepView(this.paper.id);
