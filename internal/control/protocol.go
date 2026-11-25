@@ -181,6 +181,20 @@ type NoteExportResponse struct {
 	Images       []string `json:"images"`
 }
 
+// AnnotationsListRequest asks for a paper's non-deleted highlights and annotations.
+type AnnotationsListRequest struct {
+	Ref string `json:"ref"`
+}
+
+// AnnotationsListResponse returns a paper's active annotations and metadata.
+type AnnotationsListResponse struct {
+	ID          string               `json:"id"`
+	Title       string               `json:"title"`
+	Path        string               `json:"path"`
+	Count       int                  `json:"count"`
+	Annotations []library.Annotation `json:"annotations"`
+}
+
 // ErrorResponse is returned on non-2xx responses from the control socket.
 type ErrorResponse struct {
 	Error string `json:"error"`

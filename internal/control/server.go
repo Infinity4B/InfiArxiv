@@ -32,6 +32,7 @@ type Handler interface {
 	NoteShow(ctx context.Context, req NoteShowRequest) (NoteShowResponse, error)
 	NoteAppend(ctx context.Context, req NoteAppendRequest) (NoteAppendResponse, error)
 	NoteExport(ctx context.Context, req NoteExportRequest) (NoteExportResponse, error)
+	AnnotationsList(ctx context.Context, req AnnotationsListRequest) (AnnotationsListResponse, error)
 }
 
 // Server serves the JSON control API strictly over a local Unix domain socket.
@@ -107,6 +108,9 @@ func StartServer(sockPath string, h Handler) (*Server, error) {
 	}))
 	mux.HandleFunc("POST /v1/notes/export", handleJSON(func(ctx context.Context, req NoteExportRequest) (any, error) {
 		return h.NoteExport(ctx, req)
+	}))
+	mux.HandleFunc("POST /v1/annotations/list", handleJSON(func(ctx context.Context, req AnnotationsListRequest) (any, error) {
+		return h.AnnotationsList(ctx, req)
 	}))
 
 	s := &Server{

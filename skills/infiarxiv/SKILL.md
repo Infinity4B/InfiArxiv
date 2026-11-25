@@ -1,6 +1,6 @@
 ---
 name: infiarxiv
-description: 使用 infiarxiv 命令行工具检索、添加、导入、打标签、查看元数据、读写和导出论文 Markdown 笔记、导出 BibTeX、提交翻译并在 InfiArxiv 桌面应用中打开 arXiv 论文。当用户要求管理本地论文文献库、搜索或下载 arXiv 论文、按标签筛选未读论文、读取论文笔记或把阅读总结追加到论文笔记、定位论文 PDF 路径或在阅读器中跳转到指定页时使用。
+description: 使用 infiarxiv 命令行工具检索、添加、导入、打标签、查看元数据、读写和导出论文 Markdown 笔记、读取和导出论文划线批注、导出 BibTeX、提交翻译并在 InfiArxiv 桌面应用中打开 arXiv 论文。当用户要求管理本地论文文献库、搜索或下载 arXiv 论文、按标签筛选未读论文、读取论文笔记或划线批注并整理总结追加到笔记、定位论文 PDF 路径或在阅读器中跳转到指定页时使用。
 ---
 
 # InfiArxiv 命令行文献库管理
@@ -19,6 +19,7 @@ description: 使用 infiarxiv 命令行工具检索、添加、导入、打标�
 - 在 InfiArxiv 阅读器中打开指定论文并跳转到第 N 页
 - 导出 BibTeX 引用
 - 读取论文的 Markdown 笔记、把阅读总结追加到笔记，或导出笔记与插图
+- 读取并导出论文上的划线摘录与批注，整理成结构化读书笔记
 - 将论文提交给正在运行的 InfiArxiv 翻译队列
 
 ## 通用参数与 ID 规则
@@ -77,14 +78,19 @@ infiarxiv notes path <id> --json
 infiarxiv notes append <id> --file summary.md --json
 printf "## 阅读总结\n\n要点...\n" | infiarxiv notes append <id> --json
 infiarxiv notes export <id> --out /path/to/dir --json
+
+# 读取与导出论文的划线和批注
+infiarxiv annotations list <id> --json
+infiarxiv annotations export <id> --format md
+infiarxiv annotations export <id> --format json
 ```
 
 ## `--json` 输出字段速查
 
 - **`list` / `search`**：`PaperSummary[]`
-  - `id`、`arxivId`、`version`、`title`、`authors`（数组）、`categories`（数组）、`published`、`starred`、`tags`（数组）、`addedAt`、`openedAt`（未打开时省略）、`lastPage`、`pages`、`translations`（译文语言数组，如 `["zh-Hans"]`）、`hasNotes`（有笔记时为 `true`）
+  - `id`、`arxivId`、`version`、`title`、`authors`（数组）、`categories`（数组）、`published`、`starred`、`tags`（数组）、`addedAt`、`openedAt`（未打开时省略）、`lastPage`、`pages`、`translations`（译文语言数组，如 `["zh-Hans"]`）、`hasNotes`（有笔记时为 `true`）、`annotationCount`（有批注时为整数）
 - **`show`**：`PaperDetail`
-  - 包含上述字段及 `abstract`、`absUrl`、`modifiedAt`、`readingProgress`（0~1 浮点，未知时省略）、`file`、`dir`、`pdfPath`、`hasNotes`、`translations`（对象数组，含 `language`、`partial`、`review`、`model`、`createdAt`、`file`、`filePath`、`bilingual`、`bilingualPath`）
+  - 包含上述字段及 `abstract`、`absUrl`、`modifiedAt`、`readingProgress`（0~1 浮点，未知时省略）、`file`、`dir`、`pdfPath`、`hasNotes`、`annotationCount`、`translations`（对象数组，含 `language`、`partial`、`review`、`model`、`createdAt`、`file`、`filePath`、`bilingual`、`bilingualPath`）
 - **`arxiv search`**：`{ total, start, papers: [{ id, version, title, authors, abstract, categories, published, updated, comment, pdfUrl, absUrl }] }`
 - **`add`**：`{ added: PaperSummary[], skipped: PaperSummary[], failed: [{ ref, error }] }`
 - **`import`**：`{ imported: PaperSummary[], failed: [{ path, error }] }`
@@ -100,6 +106,7 @@ infiarxiv notes export <id> --out /path/to/dir --json
 - **`notes path`**：`{ id, dir, path, exists }`
 - **`notes append`**：`{ id, title, path, hash, appendedBytes }`
 - **`notes export`**：`{ id, title, outDir, markdownPath, images }`
+- **`annotations list`** / **`annotations export --format json`**：`{ id, title, path, count, annotations: [{ id, kind, color, side, page, rects, segment, range, language, text, comment, createdAt, modifiedAt, deleted }] }`
 
 ## 典型流程
 
@@ -157,6 +164,19 @@ EOF
 
 # 3) 需要给用户打包分享时，连同插图一起导出到目录
 infiarxiv notes export 2306.14048 --out ./exported-notes --json
+```
+
+### 6. 读取划线与批注，整理成读书笔记
+
+```sh
+# 1) 列出用户在该论文原文和译文上的全部划线与批注
+infiarxiv annotations list 2306.14048 --json
+
+# 2) 或直接导出为带回跳链接的 Markdown 摘录
+infiarxiv annotations export 2306.14048 --format md
+
+# 3) 结合已有笔记整理结构化总结并追加回笔记
+infiarxiv notes show 2306.14048 --json
 ```
 
 ## 注意事项

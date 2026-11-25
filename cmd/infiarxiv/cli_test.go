@@ -808,6 +808,42 @@ func TestNotesCommandsDirectAndAppMode(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(outDir, imgName)); err != nil {
 				t.Fatalf("exported image missing: %v", err)
 			}
+
+			// annotations list & export (both empty and populated)
+			if _, err := f.lib.SaveAnnotation(id, library.Annotation{
+				ID:      "ann-cli-1",
+				Kind:    "note",
+				Color:   "blue",
+				Side:    "original",
+				Page:    3,
+				Rects:   [][4]float64{{12, 34, 200, 48}},
+				Text:    "key insight",
+				Comment: "cli test comment",
+			}); err != nil {
+				t.Fatalf("SaveAnnotation: %v", err)
+			}
+			out, _, err = f.runCLI("annotations", "list", id, "--json")
+			if err != nil {
+				t.Fatalf("annotations list: %v", err)
+			}
+			var al control.AnnotationsListResponse
+			if err := json.Unmarshal([]byte(out), &al); err != nil || al.Count != 1 || al.Annotations[0].ID != "ann-cli-1" {
+				t.Fatalf("annotations list json = %s", out)
+			}
+			mdOut, _, err := f.runCLI("annotations", "export", id, "--format", "md")
+			if err != nil {
+				t.Fatalf("annotations export md: %v", err)
+			}
+			if !strings.Contains(mdOut, "> key insight") || !strings.Contains(mdOut, "annotation=ann-cli-1") || !strings.Contains(mdOut, "cli test comment") {
+				t.Fatalf("annotations export md = %q", mdOut)
+			}
+			jsonOut, _, err := f.runCLI("annotations", "export", id, "--format", "json")
+			if err != nil {
+				t.Fatalf("annotations export json: %v", err)
+			}
+			if err := json.Unmarshal([]byte(jsonOut), &al); err != nil || al.Count != 1 {
+				t.Fatalf("annotations export json = %s", jsonOut)
+			}
 		})
 	}
 }
