@@ -1,6 +1,7 @@
 package davsync
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -744,5 +745,98 @@ func TestNotesAndImagesSyncAndConflict(t *testing.T) {
 		if len(n.Conflicts) == 0 {
 			t.Errorf("%s: expected conflict copy in Note().Conflicts, files=%v", d.name, d.files(t, "2401.00001"))
 		}
+	}
+}
+
+func TestAnnotationsSyncMerge(t *testing.T) {
+	srv := newServer(t)
+	a, b := newDevice(t, srv, "A"), newDevice(t, srv, "B")
+	a.add(t, "2401.00001", "Annotated Paper")
+	a.sync(t)
+	b.sync(t)
+
+	// 1. Both devices add different annotations concurrently without base annotations.json.
+	writeAnns := func(d *device, items []library.Annotation) {
+		t.Helper()
+		raw, err := library.EncodeAnnotations(library.AnnotationsFileData{Version: 1, Items: items})
+		if err != nil {
+			t.Fatalf("%s EncodeAnnotations: %v", d.name, err)
+		}
+		if err := library.WriteAnnotationsAtomic(d.lib.AnnotationsPath("2401.00001"), raw); err != nil {
+			t.Fatalf("%s WriteAnnotationsAtomic: %v", d.name, err)
+		}
+	}
+	baseT := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	writeAnns(a, []library.Annotation{
+		{ID: "ann-a", Kind: "highlight", Color: "yellow", Side: "original", Page: 1, Text: "From A", CreatedAt: baseT, ModifiedAt: baseT},
+		{ID: "ann-shared", Kind: "highlight", Color: "yellow", Side: "original", Page: 2, Text: "Shared", Comment: "v0", CreatedAt: baseT, ModifiedAt: baseT},
+		{ID: "ann-del-vs-mod", Kind: "highlight", Color: "green", Side: "original", Page: 3, Text: "DelMod", CreatedAt: baseT, ModifiedAt: baseT},
+	})
+	writeAnns(b, []library.Annotation{
+		{ID: "ann-b", Kind: "underline", Color: "blue", Side: "translation", Page: 2, Segment: "4", Range: &[2]int{0, 5}, Text: "From B", CreatedAt: baseT.Add(time.Second), ModifiedAt: baseT.Add(time.Second)},
+	})
+
+	a.sync(t)
+	resB := b.sync(t)
+	if resB.Conflicts != 0 {
+		t.Fatalf("annotations merge produced conflict copy: %+v", resB)
+	}
+	a.sync(t)
+
+	for _, d := range []*device{a, b} {
+		files := d.files(t, "2401.00001")
+		for _, f := range files {
+			if f != "annotations.json" && f != "paper.pdf" {
+				t.Errorf("%s unexpected file (conflict copy?): %q", d.name, f)
+			}
+		}
+		anns, err := d.lib.Annotations("2401.00001")
+		if err != nil || len(anns) != 4 {
+			t.Fatalf("%s.Annotations = %+v, err=%v (want 4)", d.name, anns, err)
+		}
+	}
+
+	// 2. Concurrent delete on A vs newer modify on B, plus concurrent identical-timestamp edit on ann-shared.
+	sameClock := baseT.Add(10 * time.Minute)
+	laterClock := baseT.Add(12 * time.Minute)
+	writeAnns(a, []library.Annotation{
+		{ID: "ann-a", Kind: "highlight", Color: "yellow", Side: "original", Page: 1, Text: "From A", CreatedAt: baseT, ModifiedAt: baseT},
+		{ID: "ann-b", Kind: "underline", Color: "blue", Side: "translation", Page: 2, Segment: "4", Range: &[2]int{0, 5}, Text: "From B", CreatedAt: baseT.Add(time.Second), ModifiedAt: baseT.Add(time.Second)},
+		{ID: "ann-shared", Kind: "highlight", Color: "pink", Side: "original", Page: 2, Text: "Shared", Comment: "A-same-clock", CreatedAt: baseT, ModifiedAt: sameClock},
+		{ID: "ann-del-vs-mod", Kind: "highlight", Color: "green", Side: "original", Page: 3, Text: "DelMod", CreatedAt: baseT, ModifiedAt: baseT.Add(5 * time.Minute), Deleted: true},
+	})
+	writeAnns(b, []library.Annotation{
+		{ID: "ann-a", Kind: "highlight", Color: "yellow", Side: "original", Page: 1, Text: "From A", CreatedAt: baseT, ModifiedAt: baseT.Add(3 * time.Minute), Deleted: true},
+		{ID: "ann-b", Kind: "underline", Color: "blue", Side: "translation", Page: 2, Segment: "4", Range: &[2]int{0, 5}, Text: "From B", CreatedAt: baseT.Add(time.Second), ModifiedAt: baseT.Add(time.Second)},
+		{ID: "ann-shared", Kind: "highlight", Color: "purple", Side: "original", Page: 2, Text: "Shared", Comment: "B-same-clock", CreatedAt: baseT, ModifiedAt: sameClock},
+		{ID: "ann-del-vs-mod", Kind: "highlight", Color: "green", Side: "original", Page: 3, Text: "DelMod", Comment: "B-modified-later", CreatedAt: baseT, ModifiedAt: laterClock},
+	})
+
+	a.sync(t)
+	resB = b.sync(t)
+	if resB.Conflicts != 0 {
+		t.Fatalf("second annotations merge produced conflict: %+v", resB)
+	}
+	a.sync(t)
+
+	gotA, _ := a.lib.Annotations("2401.00001")
+	gotB, _ := b.lib.Annotations("2401.00001")
+	rawA, _ := library.EncodeAnnotations(library.AnnotationsFileData{Version: 1, Items: gotA})
+	rawB, _ := library.EncodeAnnotations(library.AnnotationsFileData{Version: 1, Items: gotB})
+	if !bytes.Equal(rawA, rawB) {
+		t.Fatalf("devices did not converge identically:\nA=%s\nB=%s", rawA, rawB)
+	}
+	byID := map[string]library.Annotation{}
+	for _, it := range gotA {
+		byID[it.ID] = it
+	}
+	if _, exists := byID["ann-a"]; exists {
+		t.Errorf("ann-a should be deleted on both devices: %+v", byID["ann-a"])
+	}
+	if got := byID["ann-del-vs-mod"]; got.Comment != "B-modified-later" || got.Deleted {
+		t.Errorf("ann-del-vs-mod = %+v, want B-modified-later non-deleted", got)
+	}
+	if _, ok := byID["ann-shared"]; !ok {
+		t.Errorf("ann-shared missing after same-clock merge")
 	}
 }

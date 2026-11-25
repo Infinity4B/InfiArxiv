@@ -75,6 +75,9 @@ type Paper struct {
 	// HasNotes reports whether the paper currently has a notes.md file.
 	// It is computed from disk on read and omitted when writing library.json.
 	HasNotes bool `json:"hasNotes,omitempty"`
+	// AnnotationCount reports how many active annotations exist in annotations.json.
+	// It is computed from disk on read and omitted when writing library.json.
+	AnnotationCount int `json:"annotationCount,omitempty"`
 }
 
 // TranslationFor returns the translation into language, if any.
@@ -102,6 +105,8 @@ type Library struct {
 	papers map[string]*Paper
 	// noteMu serializes note saves, appends, and image cleanups.
 	noteMu sync.Mutex
+	// annMu serializes annotation saves and deletes.
+	annMu sync.Mutex
 }
 
 // Open loads the library in the folder root, creating it when absent.
@@ -224,6 +229,7 @@ func clone(p *Paper) Paper {
 func (l *Library) clonePaper(p *Paper) Paper {
 	c := clone(p)
 	c.HasNotes = l.hasNotes(p.ID)
+	c.AnnotationCount = l.annotationCount(p.ID)
 	return c
 }
 

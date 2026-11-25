@@ -171,6 +171,7 @@ func main() {
 	mygo.Bind(&TranslatorService{})
 	mygo.Bind(&AssistantService{})
 	mygo.Bind(&NotesService{})
+	mygo.Bind(&AnnotationsService{})
 	mygo.Bind(&SyncService{})
 	mygo.Bind(&MenuService{})
 

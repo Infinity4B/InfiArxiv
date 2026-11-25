@@ -653,6 +653,7 @@ const (
 	opUpload opKind = iota
 	opDownload
 	opConflict
+	opMergeAnnotations
 	opDeleteLocal
 	opDeleteRemote
 	opForget
@@ -709,9 +710,16 @@ func (r *run) planPaper(p library.Paper) ([]op, error) {
 		}
 	}
 	main := prefix + filepath.Base(p.File)
+	ann := prefix + library.AnnotationsFile
 	var ops []op
 	for _, rel := range slices.Sorted(maps.Keys(names)) {
-		o, err := r.planFile(rel, rel == main, localDir, r.tree.dirs[id])
+		var o *op
+		var err error
+		if rel == ann {
+			o, err = r.planAnnotations(rel)
+		} else {
+			o, err = r.planFile(rel, rel == main, localDir, r.tree.dirs[id])
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -722,7 +730,7 @@ func (r *run) planPaper(p library.Paper) ([]op, error) {
 	return ops, nil
 }
 
-func (r *run) planFile(rel string, main, localDir, remoteDir bool) (*op, error) {
+func (r *run) fileState(rel string) (o *op, hasBase, localChanged, remoteChanged bool, err error) {
 	var l *localFile
 	if v, ok := r.local[rel]; ok {
 		l = &v
@@ -732,9 +740,8 @@ func (r *run) planFile(rel string, main, localDir, remoteDir bool) (*op, error) 
 		e = &v
 	}
 	b, hasBase := r.base.Files[rel]
-	o := &op{rel: rel, local: l, remote: e}
+	o = &op{rel: rel, local: l, remote: e}
 
-	localChanged := false
 	if l != nil {
 		switch {
 		case !hasBase:
@@ -743,15 +750,60 @@ func (r *run) planFile(rel string, main, localDir, remoteDir bool) (*op, error) 
 			localChanged = true
 		case l.MTime == b.MTime && b.Hash != "":
 		default:
-			h, err := hashFile(r.path(r.root, rel))
-			if err != nil {
-				return nil, err
+			h, herr := hashFile(r.path(r.root, rel))
+			if herr != nil {
+				return nil, false, false, false, herr
 			}
 			o.hash = h
 			localChanged = h != b.Hash
 		}
 	}
-	remoteChanged := e != nil && (!hasBase || !remoteSame(*e, b))
+	remoteChanged = e != nil && (!hasBase || !remoteSame(*e, b))
+	return o, hasBase, localChanged, remoteChanged, nil
+}
+
+func (r *run) planAnnotations(rel string) (*op, error) {
+	o, hasBase, localChanged, remoteChanged, err := r.fileState(rel)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case o.local == nil && o.remote == nil:
+		if hasBase {
+			o.kind = opForget
+			return o, nil
+		}
+		return nil, nil
+	case o.remote == nil:
+		o.kind = opUpload
+		return o, nil
+	case o.local == nil:
+		o.kind = opDownload
+		return o, nil
+	case !hasBase:
+		o.kind = opMergeAnnotations
+	case !localChanged && !remoteChanged:
+		if o.local.MTime != r.base.Files[rel].MTime {
+			o.kind = opTouch
+			return o, nil
+		}
+		return nil, nil
+	case localChanged && !remoteChanged && r.trust:
+		o.kind, o.overwrite = opUpload, true
+	case !localChanged && remoteChanged:
+		o.kind = opDownload
+	default:
+		o.kind = opMergeAnnotations
+	}
+	return o, nil
+}
+
+func (r *run) planFile(rel string, main, localDir, remoteDir bool) (*op, error) {
+	o, hasBase, localChanged, remoteChanged, err := r.fileState(rel)
+	if err != nil {
+		return nil, err
+	}
+	l, e := o.local, o.remote
 
 	switch {
 	case l == nil && e == nil:
@@ -790,7 +842,7 @@ func (r *run) planFile(rel string, main, localDir, remoteDir bool) (*op, error) 
 	case !hasBase:
 		o.kind = opConflict
 	case !localChanged && !remoteChanged:
-		if l.MTime != b.MTime {
+		if l.MTime != r.base.Files[rel].MTime {
 			o.kind = opTouch
 			return o, nil
 		}
@@ -840,6 +892,13 @@ func (r *run) runPaper(id string, ops []op) error {
 			more, err = r.conflict(o)
 			ops = append(ops, more...)
 			r.total += len(more)
+		case opMergeAnnotations:
+			var u *uploaded
+			u, err = r.mergeAnnotations(id, o)
+			if u != nil {
+				ups = append(ups, *u)
+				r.res.Uploaded++
+			}
 		case opDeleteLocal:
 			err = r.hold(func(root string) error {
 				path := r.path(root, o.rel)
@@ -1175,6 +1234,122 @@ func conflictCopy(rel string) []op {
 		return nil
 	}
 	return []op{{kind: opUpload, rel: rel}}
+}
+
+// mergeAnnotations merges local and remote annotations.json item by item so
+// highlights and notes added or edited on different devices never overwrite one
+// another or produce conflict copies.
+func (r *run) mergeAnnotations(id string, o op) (*uploaded, error) {
+	staged, rhash, err := r.fetch(o.rel)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(staged)
+	remoteBytes, err := os.ReadFile(staged)
+	if err != nil {
+		return nil, err
+	}
+	remoteFile, err := library.DecodeAnnotations(remoteBytes)
+	if err != nil {
+		return nil, fmt.Errorf("远端%w", err)
+	}
+
+	e := *o.remote
+	var needUpload bool
+	var uploadStaged string
+	var localLF localFile
+	var mergedHash string
+
+	err = r.hold(func(root string) error {
+		dest := r.path(root, o.rel)
+		if !still(dest, o.local) {
+			return errChanged
+		}
+		localBytes, err := os.ReadFile(dest)
+		if err != nil {
+			return err
+		}
+		lhash := hashBytes(localBytes)
+		if lhash == rhash {
+			fs := FileState{Size: o.local.Size, MTime: o.local.MTime, Hash: lhash, ETag: normETag(e.ETag), RSize: e.Size, RMod: e.Modified.Unix()}
+			r.base.Files[o.rel] = fs
+			return r.st.update(func(s *State) { s.Files[o.rel] = fs })
+		}
+		localFileData, err := library.DecodeAnnotations(localBytes)
+		if err != nil {
+			return err
+		}
+		merged := library.MergeAnnotations(localFileData, remoteFile)
+		mergedBytes, err := library.EncodeAnnotations(merged)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(localBytes, mergedBytes) {
+			if err := library.WriteAnnotationsAtomic(dest, mergedBytes); err != nil {
+				return err
+			}
+			r.res.Downloaded++
+		}
+		info, err := os.Stat(dest)
+		if err != nil {
+			return err
+		}
+		localLF = localFile{Size: info.Size(), MTime: info.ModTime().UnixNano()}
+		mergedHash = hashBytes(mergedBytes)
+		if bytes.Equal(remoteBytes, mergedBytes) {
+			fs := FileState{Size: localLF.Size, MTime: localLF.MTime, Hash: mergedHash, ETag: normETag(e.ETag), RSize: e.Size, RMod: e.Modified.Unix()}
+			r.base.Files[o.rel] = fs
+			return r.st.update(func(s *State) { s.Files[o.rel] = fs })
+		}
+		uploadStaged = filepath.Join(r.stage, randName())
+		if err := os.WriteFile(uploadStaged, mergedBytes, 0o600); err != nil {
+			return err
+		}
+		needUpload = true
+		return nil
+	})
+	if err != nil {
+		if uploadStaged != "" {
+			_ = os.Remove(uploadStaged)
+		}
+		return nil, err
+	}
+	if !needUpload {
+		return nil, nil
+	}
+	defer os.Remove(uploadStaged)
+
+	cur, err := r.c.Stat(r.ctx, o.rel)
+	switch {
+	case IsNotFound(err):
+	case err != nil:
+		return nil, err
+	case normETag(cur.ETag) != normETag(e.ETag) || cur.Size != e.Size:
+		return nil, errChanged
+	}
+	f, err := os.Open(uploadStaged)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	tmp := tmpDir + "/" + r.base.Device + "-" + randName() + ".part"
+	if err := r.c.Put(r.ctx, tmp, f, localLF.Size); err != nil {
+		_ = r.c.Delete(context.WithoutCancel(r.ctx), tmp, false)
+		return nil, err
+	}
+	if !r.tree.dirs[id] {
+		if err := r.c.Mkdir(r.ctx, id); err != nil {
+			return nil, err
+		}
+		r.tree.dirs[id] = true
+	}
+	if err := r.c.Move(r.ctx, tmp, o.rel); err != nil {
+		_ = r.c.Delete(context.WithoutCancel(r.ctx), tmp, false)
+		_ = r.forget(o.rel)
+		return nil, err
+	}
+	r.res.Bytes += localLF.Size
+	return &uploaded{rel: o.rel, local: localLF, hash: mergedHash}, nil
 }
 
 // ------------------------------------------------------------------- index
