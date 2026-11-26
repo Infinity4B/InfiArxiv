@@ -34,6 +34,7 @@ import {
   columnCellStyle,
   columnWidthVar,
   columnWidthVars,
+  effectiveTitleWidth,
   titleFills,
   TITLE_GROW_VAR,
   extractArxivId,
@@ -162,6 +163,7 @@ export class LibraryPage {
   private countEl: HTMLElement;
   private activeFiltersEl: HTMLElement;
   private batchBarEl: HTMLElement;
+  private tablePane: HTMLElement;
   private tableScroll: HTMLElement;
   private tableInner: HTMLElement;
   private thead: HTMLElement;
@@ -171,6 +173,7 @@ export class LibraryPage {
   private emptyEl: HTMLElement;
   private detailPane: HTMLElement;
   private ro: ResizeObserver | null = null;
+  private resizingCol = false;
 
   constructor(private host: LibraryPageHost) {
     this.tagsPaneToggle = h(
@@ -303,8 +306,8 @@ export class LibraryPage {
       this.batchBarEl,
     );
 
-    const tablePane = h("div.lp-table-pane", this.tableScroll);
-    this.bodyEl = h("div.lp-body", this.tagsPane, this.tagsResizer, tablePane, this.detailPane);
+    this.tablePane = h("div.lp-table-pane", this.tableScroll);
+    this.bodyEl = h("div.lp-body", this.tagsPane, this.tagsResizer, this.tablePane, this.detailPane);
     this.el = h("section.library-page", toolbar, this.bodyEl);
     this.applyTagsPane();
 
@@ -352,7 +355,10 @@ export class LibraryPage {
 
     if (typeof ResizeObserver !== "undefined") {
       this.ro = new ResizeObserver(() => {
-        if (this.attached) this.renderViewport(false);
+        if (!this.attached) return;
+        if (!this.resizingCol) this.applyColumnWidths();
+        this.updateScrollShadows();
+        this.renderViewport(false);
       });
     }
   }
@@ -750,6 +756,7 @@ export class LibraryPage {
   private renderHeader() {
     const cols = this.activeColDefs();
     this.tableInner.style.minWidth = tableMinWidthExpr(cols);
+    this.applyColumnWidths();
     const key = `${this.visibleCols.join(",")}|${this.sortCol}|${this.sortDir}`;
     if (key === this.renderedKey && this.thead.childElementCount === cols.length) return;
     this.renderedKey = key;
@@ -788,11 +795,25 @@ export class LibraryPage {
   }
 
   private applyColumnWidths() {
-    setStyle(this.tableInner, columnWidthVars(this.colWidths));
+    const cols = this.activeColDefs();
+    const avail = this.tableScroll?.clientWidth ?? 0;
+    setStyle(this.tableInner, columnWidthVars(this.colWidths, cols, avail));
     for (const handle of this.thead.querySelectorAll<HTMLElement>(".lp-col-resizer")) {
       const key = handle.dataset.col as ColumnKey | undefined;
-      if (key) handle.setAttribute("aria-valuenow", String(resolvedColumnWidth(key, this.colWidths)));
+      if (!key) continue;
+      const w = key === "title" && avail > 0 ? effectiveTitleWidth(cols, this.colWidths, avail) : resolvedColumnWidth(key, this.colWidths);
+      handle.setAttribute("aria-valuenow", String(w));
     }
+    this.updateScrollShadows();
+  }
+
+  private updateScrollShadows() {
+    if (!this.tableScroll || !this.tablePane) return;
+    const maxScroll = this.tableScroll.scrollWidth - this.tableScroll.clientWidth;
+    const canLeft = maxScroll > 1 && this.tableScroll.scrollLeft > 1;
+    const canRight = maxScroll > 1 && this.tableScroll.scrollLeft < maxScroll - 1;
+    this.tablePane.classList.toggle("scroll-left", canLeft);
+    this.tablePane.classList.toggle("scroll-right", canRight);
   }
 
   private setColumnWidth(key: ColumnKey, width: number, handle: HTMLElement | null, persist: boolean) {
@@ -803,16 +824,18 @@ export class LibraryPage {
     const target = handle ?? this.thead.querySelector<HTMLElement>(`.lp-col-resizer[data-col="${key}"]`);
     if (target) target.setAttribute("aria-valuenow", String(next));
     if (persist) saveColumnWidths(globalThis.localStorage, this.colWidths);
+    this.updateScrollShadows();
   }
 
   /** freezeTitle gives the title column, while it takes the spare width, a
    * width of its own: the one it is shown at, so nothing moves. Done as a
    * resize starts, so the edge being dragged follows the pointer. */
   private freezeTitle() {
-    if (!titleFills(this.colWidths)) return;
     const th = this.thead.querySelector<HTMLElement>(".lp-th.lp-col-title");
     const w = th ? Math.round(th.getBoundingClientRect().width) : 0;
-    if (w > 0) this.setColumnWidth("title", w, null, false);
+    if (w > 0 && (titleFills(this.colWidths) || w !== resolvedColumnWidth("title", this.colWidths))) {
+      this.setColumnWidth("title", w, null, false);
+    }
   }
 
   private resetColumnWidths() {
@@ -877,6 +900,7 @@ export class LibraryPage {
       const startW = rectW > 0 ? Math.round(rectW) : resolvedColumnWidth(c, this.colWidths);
       let moved = false;
       let currentW = startW;
+      this.resizingCol = true;
       document.body.classList.add("resizing");
       handle.classList.add("dragging");
       const move = (ev: PointerEvent) => {
@@ -900,6 +924,7 @@ export class LibraryPage {
         } catch {
           // Ignore when pointer capture was not acquired.
         }
+        this.resizingCol = false;
         document.body.classList.remove("resizing");
         handle.classList.remove("dragging");
         if (moved) {
@@ -936,6 +961,7 @@ export class LibraryPage {
 
   private onScroll() {
     this.scrollTop = this.tableScroll.scrollTop;
+    this.updateScrollShadows();
     this.renderViewport(false);
   }
 
@@ -1077,20 +1103,20 @@ export class LibraryPage {
         return h("div", attrs, star, h("span.lp-cell-title", { title: texPlain(p.title) }, texNode(p.title)), openBadge);
       }
       case "authors": {
-        const txt = shortAuthors(p.authors, 2) || (isLocalPaper(p) ? "本地 PDF" : "—");
-        return h("div", { ...attrs, title: p.authors.join(", ") }, h("span.lp-ellipsis", txt));
+        const txt = shortAuthors(p.authors, 2) || (isLocalPaper(p) ? "本地 PDF" : "");
+        return h("div", { ...attrs, title: p.authors.join(", ") }, txt ? h("span.lp-ellipsis", txt) : h("span.lp-dash", "—"));
       }
       case "year": {
-        const y = paperYear(p) || "—";
-        return h("div", attrs, h("span.lp-num", y));
+        const y = paperYear(p);
+        return h("div", attrs, y ? h("span.lp-num", y) : h("span.lp-dash", "—"));
       }
       case "arxivId": {
-        const id = p.arxivId ? `${p.arxivId}${p.version ?? ""}` : "—";
-        return h("div", { ...attrs, title: id }, h("span.lp-mono.lp-ellipsis", id));
+        const id = p.arxivId ? `${p.arxivId}${p.version ?? ""}` : "";
+        return h("div", { ...attrs, title: id || undefined }, id ? h("span.lp-mono.lp-ellipsis", id) : h("span.lp-dash", "—"));
       }
       case "categories": {
         const cats = p.categories ?? [];
-        if (!cats.length) return h("div", attrs, h("span.muted", "—"));
+        if (!cats.length) return h("div", attrs);
         return h(
           "div",
           { ...attrs, title: cats.join(", ") },
@@ -1099,7 +1125,7 @@ export class LibraryPage {
       }
       case "tags": {
         const ts = p.tags ?? [];
-        if (!ts.length) return h("div", attrs, h("span.muted", "—"));
+        if (!ts.length) return h("div", attrs);
         return h(
           "div",
           { ...attrs, title: ts.join("、") },
@@ -1118,10 +1144,15 @@ export class LibraryPage {
           ),
         );
       }
-      case "addedAt":
-        return h("div", { ...attrs, title: formatDateTime(p.addedAt) }, h("span.lp-num", relTime(p.addedAt) || "—"));
-      case "openedAt":
-        return h("div", { ...attrs, title: formatDateTime(p.openedAt) }, h("span.lp-num", relTime(p.openedAt) || "—"));
+      case "addedAt": {
+        const t = relTime(p.addedAt);
+        return h("div", { ...attrs, title: p.addedAt ? formatDateTime(p.addedAt) : undefined }, t ? h("span.lp-num", t) : h("span.lp-dash", "—"));
+      }
+      case "openedAt": {
+        const t = relTime(p.openedAt);
+        if (!t) return h("div", attrs);
+        return h("div", { ...attrs, title: formatDateTime(p.openedAt) }, h("span.lp-num", t));
+      }
       case "progress": {
         const prog = readingProgress(p);
         const st = readingStatus(p);
@@ -1140,13 +1171,13 @@ export class LibraryPage {
         if (p.pages && p.pages > 0) {
           return h("div", { ...attrs, title: `${p.pages} 页（未读）` }, h("span.lp-num.muted", `${p.pages} 页`));
         }
-        return h("div", attrs, h("span.muted", "—"));
+        return h("div", attrs, h("span.lp-dash", "—"));
       }
       case "translations": {
         if (activeTasks.has(p.id)) {
           return h("div", attrs, h("span.tag.busy", "翻译中"));
         }
-        if (p.translations.length === 0) return h("div", attrs, h("span.muted", "—"));
+        if (p.translations.length === 0) return h("div", attrs);
         return h(
           "div",
           attrs,
@@ -1158,7 +1189,7 @@ export class LibraryPage {
         );
       }
       case "notes": {
-        if (!p.hasNotes) return h("div", attrs, h("span.muted", "—"));
+        if (!p.hasNotes) return h("div", attrs);
         return h(
           "div",
           attrs,
@@ -1179,7 +1210,7 @@ export class LibraryPage {
       }
       case "annotations": {
         const count = p.annotationCount ?? 0;
-        if (!count) return h("div", attrs, h("span.muted", "—"));
+        if (!count) return h("div", attrs);
         return h(
           "div",
           attrs,

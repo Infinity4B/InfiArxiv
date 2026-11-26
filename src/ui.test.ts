@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateText, isIME, setStyle, setText } from "./ui";
+import { estimateText, isIME, relTime, setStyle, setText } from "./ui";
 
 describe("isIME", () => {
   it("treats keys pressed while composing as the input method's", () => {
@@ -72,5 +72,28 @@ describe("estimateText", () => {
   it("tells input and output apart beside the usage", () => {
     expect(estimateText({ ...e, cost: 0.15, currency: "CNY" }, true)).toBe("翻译前预计：输入 80,000 · 输出 40,000 tokens · 费用约 ¥0.15");
     expect(estimateText(e, true)).toBe("翻译前预计：输入 80,000 · 输出 40,000 tokens");
+  });
+});
+
+describe("relTime", () => {
+  const now = new Date(2026, 10, 26, 12, 0, 0).getTime();
+
+  it("shows relative minutes and hours within 24 hours", () => {
+    expect(relTime(new Date(now - 30 * 1000).toISOString(), now)).toBe("刚刚");
+    expect(relTime(new Date(now - 5 * 60 * 1000).toISOString(), now)).toBe("5 分钟前");
+    expect(relTime(new Date(now - 5 * 3600 * 1000).toISOString(), now)).toBe("5 小时前");
+    expect(relTime(new Date(now - (23 * 3600 + 59 * 60) * 1000).toISOString(), now)).toBe("23 小时前");
+  });
+
+  it("shows zero-padded YYYY-MM-DD at 24 hours or older", () => {
+    expect(relTime(new Date(2026, 10, 25, 12, 0, 0).toISOString(), now)).toBe("2026-11-25");
+    expect(relTime(new Date(2026, 0, 5, 9, 30, 0).toISOString(), now)).toBe("2026-01-05");
+    expect(relTime(new Date(2025, 8, 3, 0, 0, 0).toISOString(), now)).toBe("2025-09-03");
+  });
+
+  it("handles empty and invalid inputs", () => {
+    expect(relTime(undefined, now)).toBe("");
+    expect(relTime("", now)).toBe("");
+    expect(relTime("not-a-date", now)).toBe("");
   });
 });

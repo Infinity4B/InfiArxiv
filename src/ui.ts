@@ -500,15 +500,19 @@ export function choose<T extends string>(
   });
 }
 
-export function relTime(iso: string | undefined): string {
+export function relTime(iso: string | undefined, now = Date.now()): string {
   if (!iso) return "";
   const d = new Date(iso);
-  const s = (Date.now() - d.getTime()) / 1000;
-  if (s < 60) return "刚刚";
-  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)} 天前`;
-  return d.toLocaleDateString("zh-CN");
+  const t = d.getTime();
+  if (Number.isNaN(t)) return "";
+  const s = (now - t) / 1000;
+  if (s >= 0 && s < 60) return "刚刚";
+  if (s >= 60 && s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s >= 3600 && s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 export function shortAuthors(authors: string[] | undefined, n = 3): string {
