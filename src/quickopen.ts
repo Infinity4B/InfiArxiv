@@ -15,6 +15,7 @@ export interface QuickOpenHost {
   activeTabId(): string | null;
   openPaper(id: string, opts?: { background?: boolean }): void;
   discoverArxiv(arxivId: string): void;
+  discoverQuery(query: string): void;
 }
 
 export class QuickOpen {
@@ -129,6 +130,8 @@ export class QuickOpen {
     this.close();
     if (item.kind === "discover-arxiv") {
       this.host.discoverArxiv(item.arxivId);
+    } else if (item.kind === "discover-query") {
+      this.host.discoverQuery(item.query);
     } else {
       this.host.openPaper(item.paper.id, { background });
     }
@@ -194,6 +197,9 @@ export class QuickOpen {
         lastGroup = item.group;
         nodes.push(h("div.qo-group", item.group === "open" ? "已打开的标签页" : "最近打开"));
       }
+      if (item.kind === "discover-query" && idx > 0) {
+        nodes.push(h("div.qo-divider"));
+      }
       nodes.push(this.buildRow(item, idx));
     });
     clear(this.listEl, nodes);
@@ -224,6 +230,35 @@ export class QuickOpen {
           "div.qo-item-body",
           h("div.qo-item-title", `在发现页检索并下载 arXiv:${item.arxivId}`),
           h("div.qo-item-sub", "文献库中尚未收录这篇论文"),
+        ),
+        h("span.qo-enter", "↩"),
+      );
+    }
+
+    if (item.kind === "discover-query") {
+      const only = this.items.length === 1;
+      return h(
+        "button.qo-item.qo-discover",
+        {
+          type: "button",
+          role: "option",
+          class: active ? "active" : "",
+          "aria-selected": String(active),
+          dataset: { kind: "discover-query", query: item.query },
+          onmouseenter: () => {
+            this.activeIdx = idx;
+            this.syncActiveRow();
+          },
+          onclick: () => {
+            this.activeIdx = idx;
+            this.confirm(false);
+          },
+        },
+        icon("compass", 15),
+        h(
+          "div.qo-item-body",
+          h("div.qo-item-title", h("span.qo-title-text", `在发现中搜索 “${item.query}”`)),
+          h("div.qo-item-sub", only ? "文献库中没有匹配，前往 arXiv 检索" : "在 arXiv 发现页检索更多论文"),
         ),
         h("span.qo-enter", "↩"),
       );

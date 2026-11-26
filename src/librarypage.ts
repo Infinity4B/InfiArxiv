@@ -53,6 +53,7 @@ import { listAction } from "./listnav";
 import { LibraryService, type LibraryPaper, type Paper } from "./mygo";
 import { renamePaper } from "./prompt";
 import { popupMenu, type MenuItem } from "./reader";
+import { evaluateLibrarySearch, type LibrarySearchFallback } from "./searchfallback";
 import {
   anchorAt,
   clearSelection,
@@ -81,6 +82,7 @@ export interface LibraryPageHost {
   openManyInBackground?: (ids: string[]) => void;
   isPaperInTab?: (id: string) => boolean;
   openDiscover?: () => void;
+  searchDiscover?: (query: string) => void;
   searchAuthor: (author: string) => void;
   searchCategory: (cat: string) => void;
   translateMany: (ps: readonly LibraryPaper[]) => void;
@@ -117,6 +119,7 @@ export class LibraryPage {
 
   // Derived list & selection state
   private filtered: LibraryPaper[] = [];
+  private searchFallback: LibrarySearchFallback | null = null;
   private selection: SelectionState = emptySelection;
   private selectionLayer: (() => void) | null = null;
   private detailId: string | null = null;
@@ -149,6 +152,7 @@ export class LibraryPage {
   private thead: HTMLElement;
   private vbody: HTMLElement;
   private vslice: HTMLElement;
+  private discoverFootEl: HTMLElement;
   private emptyEl: HTMLElement;
   private detailPane: HTMLElement;
   private ro: ResizeObserver | null = null;
@@ -173,7 +177,12 @@ export class LibraryPage {
         this.rebuild();
       },
       onkeydown: (e: KeyboardEvent) => {
-        if (e.key !== "ArrowDown" || isIME(e)) return;
+        if (isIME(e)) return;
+        if (e.key === "Enter") {
+          if (this.submitSearch()) e.preventDefault();
+          return;
+        }
+        if (e.key !== "ArrowDown") return;
         const first = this.filtered[0];
         if (!first) return;
         e.preventDefault();
@@ -249,8 +258,9 @@ export class LibraryPage {
     this.thead = h("div.lp-thead", { role: "row" });
     this.vslice = h("div.lp-vslice");
     this.vbody = h("div.lp-vbody", this.vslice);
+    this.discoverFootEl = h("div.lp-discover-foot", { hidden: true });
     this.emptyEl = h("div.lp-empty", { hidden: true });
-    this.tableInner = h("div.lp-table-inner", this.thead, this.vbody, this.emptyEl);
+    this.tableInner = h("div.lp-table-inner", this.thead, this.vbody, this.discoverFootEl, this.emptyEl);
     this.tableScroll = h("div.lp-table-scroll", { tabindex: 0, role: "grid", "aria-label": "文献库列表" }, this.tableInner);
     this.detailPane = h("aside.lp-detail", { hidden: true });
 
@@ -446,19 +456,18 @@ export class LibraryPage {
     const tagBtnLabel = this.tagFilterBtn.querySelector("span");
     if (tagBtnLabel) tagBtnLabel.textContent = v.tags.length > 0 ? `标签 (${v.tags.length})` : "标签";
 
-    const filtered = filterLibraryPapers(
-      papers.value,
-      {
-        query: this.query,
-        tags: v.tags,
-        tagMode: v.tagMode,
-        starred: v.starred,
-        reading: this.reading,
-        translation: this.translation,
-      },
-      noteTexts.value,
-    );
+    const filter = {
+      query: this.query,
+      tags: v.tags,
+      tagMode: v.tagMode,
+      starred: v.starred,
+      reading: this.reading,
+      translation: this.translation,
+    };
+    const filtered = filterLibraryPapers(papers.value, filter, noteTexts.value);
     this.filtered = sortLibraryPapers(filtered, this.sortCol, this.sortDir);
+    const fb = evaluateLibrarySearch(papers.value, this.filtered.length, filter, noteTexts.value);
+    this.searchFallback = fb;
     const ids = this.filtered.map((p) => p.id);
     this.selection = pruneSelection(this.selection, ids);
     if (this.detailId && !paperById(this.detailId)) {
@@ -476,33 +485,139 @@ export class LibraryPage {
     this.lastStart = -1;
     this.lastEnd = -1;
     this.vbody.style.height = `${this.filtered.length * ROW_HEIGHT}px`;
+    this.renderDiscoverFooter(fb);
     this.emptyEl.hidden = this.filtered.length > 0;
     if (this.filtered.length === 0) {
-      const tagHint = emptyText();
-      clear(
-        this.emptyEl,
-        total === 0
-          ? h(
-              "div.lp-empty-box",
-              h("p", "文献库还是空的。"),
-              h(
-                "div.lp-empty-actions",
-                h("button.primary", { type: "button", onclick: () => void this.host.importPDFs() }, icon("upload", 14), "导入 PDF…"),
-                this.host.openDiscover
-                  ? h("button", { type: "button", onclick: () => this.host.openDiscover?.() }, icon("compass", 14), "搜索 arXiv")
-                  : null,
-              ),
-              h("p.small.muted", "也可以把 PDF 拖进窗口。"),
-            )
-          : h(
-              "div.lp-empty-box",
-              h("p", tagHint ?? "没有符合筛选条件的论文。"),
-              h("button", { type: "button", onclick: () => this.clearAllFilters() }, "清除筛选"),
-            ),
-      );
+      this.renderEmptyState(fb);
     }
     this.renderViewport(true);
     this.renderDetail();
+  }
+
+  private renderDiscoverFooter(fb: LibrarySearchFallback) {
+    const show = fb.kind === "has-results" && fb.showDiscover && !!this.host.searchDiscover;
+    this.discoverFootEl.hidden = !show;
+    if (!show) {
+      clear(this.discoverFootEl);
+      return;
+    }
+    const label =
+      fb.discoverKind === "arxiv" ? `在 arXiv 上检索 arXiv:${fb.discoverQuery}` : `在 arXiv 上搜索 “${fb.discoverQuery}”`;
+    clear(
+      this.discoverFootEl,
+      h(
+        "button.link.lp-discover-link",
+        {
+          type: "button",
+          title: label,
+          onclick: () => this.host.searchDiscover?.(fb.discoverQuery),
+        },
+        icon("compass", 13),
+        h("span.lp-discover-label", label),
+      ),
+    );
+  }
+
+  private renderEmptyState(fb: LibrarySearchFallback) {
+    if (fb.kind === "no-results") {
+      const btnLabel =
+        fb.discoverKind === "arxiv" ? `在发现中检索 arXiv:${fb.discoverQuery}` : `在发现中搜索 “${fb.discoverQuery}”`;
+      clear(
+        this.emptyEl,
+        h(
+          "div.lp-empty-box",
+          h("p.lp-empty-msg", `文献库里没有与 “${fb.query}” 匹配的论文`),
+          h(
+            "div.lp-empty-actions",
+            fb.showDiscover && this.host.searchDiscover
+              ? h(
+                  "button.primary.lp-discover-btn",
+                  { type: "button", title: btnLabel, onclick: () => this.host.searchDiscover?.(fb.discoverQuery) },
+                  icon("compass", 14),
+                  h("span.lp-discover-label", btnLabel),
+                )
+              : null,
+            fb.hasFacetFilters
+              ? h("button", { type: "button", onclick: () => this.clearAllFilters() }, "清除全部筛选")
+              : null,
+          ),
+          fb.showDiscover && this.host.searchDiscover ? h("p.small.muted", "按 ↩ 直接前往发现页搜索") : null,
+        ),
+      );
+      return;
+    }
+
+    if (fb.kind === "blocked-by-filters") {
+      const btnLabel =
+        fb.discoverKind === "arxiv" ? `在发现中检索 arXiv:${fb.discoverQuery}` : `在发现中搜索 “${fb.discoverQuery}”`;
+      clear(
+        this.emptyEl,
+        h(
+          "div.lp-empty-box",
+          h("p.lp-empty-msg", `当前筛选下没有与 “${fb.query}” 匹配的论文，在全部论文中有 ${fb.unfilteredMatches} 篇匹配`),
+          h(
+            "div.lp-empty-actions",
+            h("button.primary", { type: "button", onclick: () => this.clearFacetFilters() }, "清除筛选"),
+            fb.showDiscover && this.host.searchDiscover
+              ? h(
+                  "button.lp-discover-btn",
+                  { type: "button", title: btnLabel, onclick: () => this.host.searchDiscover?.(fb.discoverQuery) },
+                  icon("compass", 14),
+                  h("span.lp-discover-label", btnLabel),
+                )
+              : null,
+          ),
+          h("p.small.muted", "按 ↩ 清除筛选查看匹配论文"),
+        ),
+      );
+      return;
+    }
+
+    const tagHint = emptyText();
+    clear(
+      this.emptyEl,
+      fb.kind === "empty-library"
+        ? h(
+            "div.lp-empty-box",
+            h("p", "文献库还是空的。"),
+            h(
+              "div.lp-empty-actions",
+              h("button.primary", { type: "button", onclick: () => void this.host.importPDFs() }, icon("upload", 14), "导入 PDF…"),
+              this.host.openDiscover
+                ? h("button", { type: "button", onclick: () => this.host.openDiscover?.() }, icon("compass", 14), "搜索 arXiv")
+                : null,
+            ),
+            h("p.small.muted", "也可以把 PDF 拖进窗口。"),
+          )
+        : h(
+            "div.lp-empty-box",
+            h("p", tagHint ?? "没有符合筛选条件的论文。"),
+            h("button", { type: "button", onclick: () => this.clearAllFilters() }, "清除筛选"),
+          ),
+    );
+  }
+
+  private submitSearch(): boolean {
+    const act = this.searchFallback?.enterAction;
+    if (!act || act.kind === "none") return false;
+    if (act.kind === "clear-filters") {
+      this.clearFacetFilters();
+      return true;
+    }
+    if (this.host.searchDiscover) {
+      this.host.searchDiscover(act.query);
+      return true;
+    }
+    return false;
+  }
+
+  private clearFacetFilters() {
+    this.reading = "all";
+    this.readingSel.value = "all";
+    this.translation = "all";
+    this.trSel.value = "all";
+    setLibraryView({ tags: [], starred: false });
+    this.rebuild();
   }
 
   private hasAnyFilter(): boolean {

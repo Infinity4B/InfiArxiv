@@ -1,15 +1,11 @@
 // Pure matching, fuzzy scoring, arXiv ID detection, and ordering logic for
 // the Quick Open (⌘P) command palette. Free of DOM dependencies for vitest.
 
-import { libraryId } from "./discoverflow";
+import { hasArxivPaper, isSameArxivPaper, parseArxivQuery, type ArxivQueryMatch } from "./discoverflow";
 import type { LibraryPaper } from "./mygo";
 import { texPlain, titleMatches } from "./texmeta";
 
-export interface ArxivQueryMatch {
-  readonly id: string;
-  readonly version: string;
-  readonly full: string;
-}
+export { parseArxivQuery, type ArxivQueryMatch };
 
 export type QuickOpenItem =
   | {
@@ -23,24 +19,11 @@ export type QuickOpenItem =
   | {
       readonly kind: "discover-arxiv";
       readonly arxivId: string;
+    }
+  | {
+      readonly kind: "discover-query";
+      readonly query: string;
     };
-
-const ARXIV_ID_PART = "(\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Z]{2})?\\/\\d{7})(v\\d+)?";
-const BARE_ARXIV_RE = new RegExp(`^${ARXIV_ID_PART}$`, "i");
-const PREFIX_ARXIV_RE = new RegExp(`^arXiv\\s*:\\s*${ARXIV_ID_PART}$`, "i");
-const URL_ARXIV_RE = new RegExp(`^(?:https?:\\/\\/)?(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/${ARXIV_ID_PART}(?:\\.pdf)?(?:[?#].*)?$`, "i");
-
-/** parseArxivQuery recognizes an arXiv identifier, arXiv: stamp, or arxiv.org
- * URL typed or pasted into Quick Open. */
-export function parseArxivQuery(raw: string): ArxivQueryMatch | null {
-  const s = raw.trim();
-  if (!s) return null;
-  const m = URL_ARXIV_RE.exec(s) ?? PREFIX_ARXIV_RE.exec(s) ?? BARE_ARXIV_RE.exec(s);
-  if (!m) return null;
-  const id = m[1]!;
-  const version = (m[2] ?? "").toLowerCase();
-  return { id, version, full: `${id}${version}` };
-}
 
 function fold(s: string): string {
   return s.normalize("NFKC").toLowerCase();
@@ -175,18 +158,14 @@ export function compareRecent(a: LibraryPaper, b: LibraryPaper): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-function hasArxivPaper(papers: readonly LibraryPaper[], id: string): boolean {
-  const lower = id.toLowerCase();
-  const libId = libraryId(id).toLowerCase();
-  return papers.some((p) => (p.arxivId ?? "").toLowerCase() === lower || p.id.toLowerCase() === libId);
-}
-
 /** quickOpenItems builds the ordered list of items for the Quick Open palette.
  * - When query is empty: open tabs first (in tab order), then recently opened papers.
  * - When query is non-empty: fuzzy/substring match across title (TeX-folded),
  *   authors, arXiv ID, and tags, ranked by match quality.
- * - When query is an arXiv ID/URL not yet in the library: offers an action to
- *   search and download it on the Discover page. */
+ * - When query is an arXiv ID/URL not yet in the library: offers discover-arxiv
+ *   first (taking priority over keyword search).
+ * - Otherwise, for keyword queries: offers discover-query (only item and default
+ *   selected when nothing matches, or appended at the bottom when matches exist). */
 export function quickOpenItems(
   papers: readonly LibraryPaper[],
   openTabIds: readonly string[],
@@ -242,7 +221,7 @@ export function quickOpenItems(
 
     // If user pasted an arXiv URL/stamp (e.g. https://arxiv.org/abs/2306.14048),
     // match directly against the extracted arXiv ID too.
-    if (arxiv && idx.arxivId && idx.arxivId.startsWith(arxiv.id.toLowerCase())) {
+    if (arxiv && isSameArxivPaper(p, arxiv.id)) {
       total = 1000;
     } else {
       for (let i = 0; i < rawTokens.length; i++) {
@@ -285,12 +264,20 @@ export function quickOpenItems(
   });
 
   const out: QuickOpenItem[] = [];
-  if (arxiv && !hasArxivPaper(papers, arxiv.id)) {
+  const arxivInLibrary = arxiv !== null && hasArxivPaper(papers, arxiv.id);
+  const showDiscoverArxiv = arxiv !== null && !arxivInLibrary;
+  const showDiscoverQuery = !arxiv;
+
+  if (showDiscoverArxiv) {
     out.push({ kind: "discover-arxiv", arxivId: arxiv.full });
   }
+  const paperCap = showDiscoverQuery ? Math.max(0, limit - 1) : limit;
   for (const item of matched) {
-    if (out.length >= limit) break;
+    if (out.length >= paperCap) break;
     out.push(item);
+  }
+  if (showDiscoverQuery && limit > 0) {
+    out.push({ kind: "discover-query", query: q });
   }
   return out;
 }
