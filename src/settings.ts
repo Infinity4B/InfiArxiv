@@ -896,7 +896,7 @@ async function libraryPane(pane: HTMLElement) {
     h(
       "div.row-tight",
       button("在访达中显示", () => void run(() => LibraryService.revealLibrary())),
-      button("更改位置…", () => void change(() => LibraryService.chooseLocation()), true),
+      button("更改位置…", () => void change(() => LibraryService.chooseLocation())),
       loc.default ? null : button("恢复默认位置", () => void change(() => LibraryService.resetLocation())),
     ),
     status,
@@ -958,7 +958,7 @@ async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm |
   };
   enabled.addEventListener("change", autoOptions);
   autoOptions();
-  const syncBtn: HTMLButtonElement = h("button.primary", { onclick: () => void syncNow() }, icon("refresh", 14), "立即同步");
+  const syncBtn: HTMLButtonElement = h("button", { onclick: () => void syncNow() }, icon("refresh", 14), "立即同步");
   const cancelBtn: HTMLButtonElement = h("button", { onclick: () => void run(() => SyncService.cancel()) }, "停止");
 
   const form = (): SyncSettings => ({
@@ -1055,7 +1055,7 @@ async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm |
       interval,
     ),
     h("span.field-hint", "坚果云等服务限制了每段时间内的请求次数，文库很大时不要把定时同步设得太频繁。未修改的文件不会重复上传或下载。"),
-    h("div.actions", h("div.spacer"), unsavedNote(), h("button", { onclick: () => void save() }, "保存"), cancelBtn, syncBtn),
+    h("div.actions", syncBtn, cancelBtn, h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
     h("div.field", h("span.field-label", "同步状态"), statusBox),
     h(
       "p.field-hint",

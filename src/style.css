@@ -93,7 +93,7 @@ button.link:hover { background: none !important; text-decoration: underline; }
   border: 0; background: transparent; color: var(--muted); position: relative;
 }
 .icon-btn:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
-.icon-btn.active { color: var(--accent); }
+.icon-btn.active { background: var(--panel-2); color: var(--text); }
 
 input, select, textarea {
   height: var(--h-md); padding: 0 10px; border-radius: var(--r-md);
@@ -345,12 +345,15 @@ button.orphans-link:hover { color: var(--text); }
 .paper-card .authors { color: var(--muted); margin-top: 4px; }
 .paper-card .meta { display: flex; gap: 10px; align-items: center; margin-top: 6px; color: var(--faint); font-size: var(--fs-sm); min-width: 0; }
 .paper-card .comment { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge { background: var(--accent-soft); color: var(--accent); padding: 0 6px; border-radius: var(--r-sm); font-weight: 500; }
+.badge {
+  background: var(--panel-2); color: var(--muted); padding: 1px 6px; border-radius: var(--r-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500;
+}
 /* Authors and categories on a card search for themselves: buttons that read as text. */
 .paper-card .authors button.author { display: inline; padding: 0; height: auto; border: 0; background: none; color: inherit; font: inherit; border-radius: 2px; }
 .paper-card .authors button.author:hover { color: var(--accent); text-decoration: underline; background: none !important; }
 button.badge { height: auto; border: 0; font-size: inherit; line-height: inherit; cursor: pointer; }
-button.badge:hover { background: var(--accent-soft) !important; text-decoration: underline; }
+button.badge:hover { background: var(--border) !important; color: var(--text); text-decoration: none; }
 .abstract { margin-top: 10px; color: var(--text-body); line-height: 1.6; }
 .abstract.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .card-actions { display: flex; gap: 8px; margin-top: 12px; }
@@ -942,7 +945,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .secret { position: relative; display: flex; }
 .secret > input { flex: 1; width: 100%; padding-right: 36px; }
 .secret-toggle { position: absolute; top: 2px; right: 2px; width: var(--h-sm); height: var(--h-sm); border-radius: var(--r-sm); }
-.secret-toggle[aria-pressed="true"] { color: var(--accent); }
+.secret-toggle[aria-pressed="true"] { background: var(--panel-2); color: var(--text); }
 .secret-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .test-out { font-size: var(--fs-sm); min-height: 18px; display: flex; gap: 6px; align-items: center; word-break: break-word; }
 .sync-auto { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding-left: 22px; }
@@ -1466,7 +1469,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .tag-chip-x:hover:not(:disabled) { background: light-dark(rgba(0,0,0,0.1), rgba(255,255,255,0.16)); opacity: 1; }
 
 /* Theme-aware tag color palette */
-.tc-red    { --tc-bg: light-dark(#fee2e2, #3b1c1f); --tc-fg: light-dark(#b91c1c, #fca5a5); --tc-border: light-dark(#fecaca, #5c272c); }
+.tc-red    { --tc-bg: light-dark(#fae6f3, #421936); --tc-fg: light-dark(#9e1b70, #f5b4df); --tc-border: light-dark(#eec0df, #782e60); }
 .tc-orange { --tc-bg: light-dark(#ffedd5, #3a2314); --tc-fg: light-dark(#c2410c, #fdba74); --tc-border: light-dark(#fed7aa, #5a351e); }
 .tc-amber  { --tc-bg: light-dark(#fef3c7, #362a12); --tc-fg: light-dark(#a16207, #fcd34d); --tc-border: light-dark(#fde68a, #54411b); }
 .tc-green  { --tc-bg: light-dark(#dcfce7, #163222); --tc-fg: light-dark(#15803d, #86efac); --tc-border: light-dark(#bbf7d0, #224e35); }
@@ -1591,7 +1594,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .lp-th-btn:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
 .lp-th.sorted .lp-th-btn { color: var(--text); }
 .lp-th-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lp-sort-arrow { font-size: var(--fs-xs); color: var(--accent); flex: none; }
+.lp-sort-arrow { font-size: var(--fs-xs); color: var(--text); flex: none; }
 
 .lp-col-resizer {
   position: absolute; top: 0; right: -3px; bottom: 0; width: 6px; z-index: 2;
@@ -1666,7 +1669,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 }
 .lp-prog-cell { display: flex; flex-direction: column; gap: 3px; width: 100%; min-width: 0; }
 .lp-prog-track { height: 4px; border-radius: 2px; background: light-dark(rgba(0,0,0,0.08), rgba(255,255,255,0.1)); overflow: hidden; }
-.lp-prog-fill { height: 100%; border-radius: inherit; background: var(--accent); opacity: 0.7; }
+.lp-prog-fill { height: 100%; border-radius: inherit; background: var(--progress); opacity: 0.65; }
 .lp-prog-fill.finished { background: var(--ok); opacity: 0.85; }
 
 .lp-empty { padding: 64px 24px; text-align: center; color: var(--muted); }
@@ -2000,10 +2003,10 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .tag.note-badge {
   display: inline-flex; align-items: center; justify-content: center;
   padding: 1px 5px; border: none; border-radius: var(--r-sm); cursor: default;
-  background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent);
+  background: var(--panel-2); color: var(--muted);
 }
 button.tag.note-badge { cursor: pointer; }
-button.tag.note-badge:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+button.tag.note-badge:hover { background: var(--border); color: var(--text); }
 .tag.ann-badge-pill {
   display: inline-flex; align-items: center; gap: 3px;
   padding: 1px 5px; border: none; border-radius: var(--r-sm); font-variant-numeric: tabular-nums;
@@ -2056,8 +2059,8 @@ button.tag.ann-badge-pill:hover { background: var(--ann-pill-bg-hover); }
 }
 .qo-badge.open { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
 .qo-badge.current {
-  background: var(--accent-soft); color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  background: var(--panel-2); color: var(--muted);
+  border: 1px solid var(--border);
 }
 .qo-item-sub {
   display: flex; align-items: center; gap: 8px; min-width: 0;

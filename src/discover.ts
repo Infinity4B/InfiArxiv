@@ -313,7 +313,7 @@ export class Discover {
     const abs = h("p.abstract.clamp", texNode(p.abstract));
     const id = libraryId(p.id);
     const inLib = !!paperById(id);
-    const entry: ReadButton = { button: h("button.primary"), add: h("button"), inLib, busy: false };
+    const entry: ReadButton = { button: h("button"), add: h("button"), inLib, busy: false };
     entry.button.addEventListener("click", () => void this.fetchPaper(p, entry, true));
     entry.add.addEventListener("click", () => void this.fetchPaper(p, entry, false));
     this.drawButton(entry, inLib);

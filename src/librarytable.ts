@@ -671,7 +671,7 @@ export interface TagColorDef {
 
 export const TAG_COLORS: readonly TagColorDef[] = [
   { id: "", label: "默认", swatch: "#8e8e93" },
-  { id: "red", label: "红", swatch: "#dc2626" },
+  { id: "red", label: "红", swatch: "#b42382" },
   { id: "orange", label: "橙", swatch: "#ea580c" },
   { id: "amber", label: "黄", swatch: "#d97706" },
   { id: "green", label: "绿", swatch: "#16a34a" },
