@@ -2,23 +2,36 @@ import { describe, expect, it } from "vitest";
 import type { LibraryPaper } from "./mygo";
 import {
   ALL_COLUMNS,
+  COLUMN_MAX_WIDTH,
+  COLUMN_WIDTHS_STORAGE_KEY,
   DEFAULT_COLUMNS,
   TAGS_PANE_WIDTH,
+  autoFitColumnWidth,
+  clampColumnWidth,
   clampTagsPaneWidth,
+  columnCellStyle,
+  columnDef,
+  columnWidthVar,
+  columnWidthVars,
   defaultLibraryFilter,
   extractArxivId,
   filterLibraryPapers,
   formatBibTeX,
+  loadColumnWidths,
   loadTagsPane,
   loadVisibleColumns,
   matchesTags,
+  normalizeColumnWidths,
   normalizeColumns,
   paperYear,
   parseTagsPane,
   readingStatus,
+  resolvedColumnWidth,
+  saveColumnWidths,
   saveTagsPane,
   saveVisibleColumns,
   sortLibraryPapers,
+  tableMinWidthExpr,
   tagColorInfo,
   virtualRange,
 } from "./librarytable";
@@ -161,6 +174,106 @@ describe("column persistence", () => {
     expect(loadVisibleColumns(storage)).toEqual(["title", "year", "translations"]);
     expect(normalizeColumns(["bogus"])).toEqual(["title"]);
     expect(ALL_COLUMNS.length).toBe(12);
+  });
+
+  it("clamps column widths and computes auto-fit widths", () => {
+    const authors = columnDef("authors");
+    const title = columnDef("title");
+    expect(clampColumnWidth("authors", 10)).toBe(authors.minWidth);
+    expect(clampColumnWidth("authors", 2000)).toBe(COLUMN_MAX_WIDTH);
+    expect(clampColumnWidth("authors", 180.6)).toBe(181);
+    expect(clampColumnWidth("authors", Number.NaN)).toBe(authors.width);
+    expect(clampColumnWidth(title, 100)).toBe(title.minWidth);
+    expect(clampColumnWidth(title, 950)).toBe(COLUMN_MAX_WIDTH);
+
+    expect(autoFitColumnWidth("authors", [])).toBe(authors.minWidth);
+    expect(autoFitColumnWidth("authors", [40, 60])).toBe(authors.minWidth);
+    expect(autoFitColumnWidth("authors", [72, 240.2, 180])).toBe(245);
+    expect(autoFitColumnWidth("authors", [72, 240.2], 0)).toBe(241);
+    expect(autoFitColumnWidth("title", [120, 1200])).toBe(COLUMN_MAX_WIDTH);
+    expect(autoFitColumnWidth("year", [Number.NaN, -10, Number.POSITIVE_INFINITY])).toBe(columnDef("year").minWidth);
+  });
+
+  it("persists column widths and ignores corrupted or legacy values", () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    expect(loadColumnWidths(storage)).toEqual({});
+    saveColumnWidths(storage, { authors: 260.4, title: 340, year: 10 });
+    expect(loadColumnWidths(storage)).toEqual({
+      authors: 260,
+      title: 340,
+      year: columnDef("year").minWidth,
+    });
+
+    // Reset clears saved widths.
+    saveColumnWidths(storage, {});
+    expect(loadColumnWidths(storage)).toEqual({});
+
+    // Corrupted JSON, arrays, non-objects, unknown keys, bad values do not throw.
+    store.set(COLUMN_WIDTHS_STORAGE_KEY, "{not valid json");
+    expect(loadColumnWidths(storage)).toEqual({});
+    store.set(COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify([100, 200]));
+    expect(loadColumnWidths(storage)).toEqual({});
+    store.set(COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify("old-string-format"));
+    expect(loadColumnWidths(storage)).toEqual({});
+    expect(
+      normalizeColumnWidths({
+        authors: 220,
+        year: "60",
+        tags: null,
+        notes: -5,
+        arxivId: 0,
+        progress: Number.NaN,
+        title: 9999,
+        unknownCol: 300,
+      }),
+    ).toEqual({
+      authors: 220,
+      title: COLUMN_MAX_WIDTH,
+    });
+
+    // Failing storage never throws.
+    const broken = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+    };
+    expect(loadColumnWidths(broken)).toEqual({});
+    expect(() => saveColumnWidths(broken, { authors: 200 })).not.toThrow();
+  });
+
+  it("generates CSS variables, cell styles, and min-width expressions", () => {
+    const vars = columnWidthVars({ authors: 250, title: 320 });
+    expect(vars[columnWidthVar("authors")]).toBe("250px");
+    expect(vars[columnWidthVar("title")]).toBe("320px");
+    expect(vars[columnWidthVar("year")]).toBe(`${columnDef("year").width}px`);
+    expect(resolvedColumnWidth("authors", { authors: 250 })).toBe(250);
+    expect(resolvedColumnWidth("year", { authors: 250 })).toBe(columnDef("year").width);
+
+    const titleStyle = columnCellStyle(columnDef("title"));
+    expect(titleStyle).toEqual({
+      flex: `1 1 var(--lp-w-title, ${columnDef("title").width}px)`,
+      minWidth: `${columnDef("title").minWidth}px`,
+    });
+    const authorsStyle = columnCellStyle(columnDef("authors"));
+    expect(authorsStyle).toEqual({
+      flex: `0 0 var(--lp-w-authors, ${columnDef("authors").width}px)`,
+      width: `var(--lp-w-authors, ${columnDef("authors").width}px)`,
+      minWidth: `${columnDef("authors").minWidth}px`,
+    });
+
+    expect(tableMinWidthExpr([])).toBe("0px");
+    expect(tableMinWidthExpr([columnDef("title"), columnDef("authors")])).toBe(
+      `calc(var(--lp-w-title, ${columnDef("title").width}px) + var(--lp-w-authors, ${columnDef("authors").width}px))`,
+    );
   });
 });
 
