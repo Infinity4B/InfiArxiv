@@ -279,6 +279,7 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
   let saveForm = async () => true;
   const list = h("div.provider-list");
   const form = h("div.provider-form");
+  const actionsBar = h("div.actions");
 
   /** pick edits p, or a new service for null, once unsaved changes are settled. */
   const pick = async (p: Provider | null) => {
@@ -448,14 +449,6 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
       field("API 格式", format, "OpenAI 格式适用于大多数服务（DeepSeek、Qwen、Kimi、Gemini、OpenRouter、Ollama…）。"),
       h("label.field", h("span.field-label", "Base URL"), base, baseHint),
       secretField("API Key", key, " API Key", "保存在系统钥匙串中，不会写入设置文件。"),
-      h(
-        "div.actions",
-        p ? h("button.danger", { onclick: () => void remove(p) }, "删除") : null,
-        p?.hasKey ? h("button", { onclick: () => void clearKey(p) }, "清除 Key") : null,
-        h("div.spacer"),
-        unsavedNote(),
-        h("button.primary", { onclick: () => void save() }, "保存"),
-      ),
       p && testPick
         ? h(
             "div.test-box",
@@ -465,6 +458,14 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
             testOut,
           )
         : null,
+    );
+    clear(
+      actionsBar,
+      p ? h("button.danger", { onclick: () => void remove(p) }, "删除") : null,
+      p?.hasKey ? h("button", { onclick: () => void clearKey(p) }, "清除 Key") : null,
+      h("div.spacer"),
+      unsavedNote(),
+      h("button.primary", { onclick: () => void save() }, "保存"),
     );
     if (draft) {
       name.value = String(draft.name ?? name.value);
@@ -476,7 +477,7 @@ function providersPane(pane: HTMLElement, ctx: PaneContext): PaneForm {
     ctx.changed();
   };
 
-  clear(pane, h("div.providers", list, form));
+  clear(pane, h("div.providers", list, form), actionsBar);
   renderList();
   renderForm();
   return { dirty: () => tracker?.dirty ?? false, save: () => saveForm() };
@@ -865,7 +866,7 @@ async function libraryPane(pane: HTMLElement) {
       cli.installed ? "重新安装命令行工具" : "安装命令行工具",
     );
     const stateText = !cli.available
-      ? "当前构建未包含命令行工具（开发模式可先运行 npm run build:cli）。"
+      ? "此版本未内置命令行工具。"
       : cli.installed
         ? `已安装：${cli.linkPath}`
         : `将创建软链接 ${cli.linkPath}，在终端中直接使用 infiarxiv 命令管理文献库。`;
@@ -953,8 +954,16 @@ async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm |
   const tracker = new Tracker(() => readControls({ enabled, url, user, pass, folder, onStart, onQuit, interval }));
   const testOut = h("div.test-out");
   const statusBox = h("div.sync-status");
+  const syncAuto = h(
+    "div.sync-auto",
+    h("label.check", onStart, " 启动时同步"),
+    h("label.check", onQuit, " 退出前同步"),
+    interval,
+  );
   const autoOptions = () => {
-    for (const el of [onStart, onQuit, interval]) el.disabled = !enabled.checked;
+    const off = !enabled.checked;
+    for (const el of [onStart, onQuit, interval]) el.disabled = off;
+    syncAuto.classList.toggle("disabled", off);
   };
   enabled.addEventListener("change", autoOptions);
   autoOptions();
@@ -1048,19 +1057,14 @@ async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm |
       testOut,
     ),
     h("label.check", enabled, " 自动同步"),
-    h(
-      "div.sync-auto",
-      h("label.check", onStart, " 启动时同步"),
-      h("label.check", onQuit, " 退出前同步"),
-      interval,
-    ),
+    syncAuto,
     h("span.field-hint", "坚果云等服务限制了每段时间内的请求次数，文库很大时不要把定时同步设得太频繁。未修改的文件不会重复上传或下载。"),
-    h("div.actions", syncBtn, cancelBtn, h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
     h("div.field", h("span.field-label", "同步状态"), statusBox),
     h(
       "p.field-hint",
       "两台电脑改了同一篇论文的不同内容时，以较新的为准，译文按语言合并；同一个文件在两边都改过时，保留较新的版本，另一份以“（冲突 …）”为名保存在论文目录里。在一台电脑上删除的论文，同步后在其他电脑上也会删除。",
     ),
+    h("div.actions", syncBtn, cancelBtn, h("div.spacer"), unsavedNote(), h("button.primary", { onclick: () => void save() }, "保存")),
   );
   return { dirty: () => tracker.dirty, save: () => save() };
 }

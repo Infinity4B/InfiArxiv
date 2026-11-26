@@ -67,8 +67,14 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
 button, input, select, textarea { font: inherit; color: inherit; }
-h1, h2, h3, h4 { margin: 0; font-weight: 600; }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; text-wrap: balance; }
 p { margin: 0; }
+.view-status-title, .lp-detail-title, .lp-arxiv-prev-title { text-wrap: balance; }
+.pane-intro, .field-hint, .welcome p, .reader-notice-text, .confirm-text, .toast-text,
+.ask-empty p, .notes-empty p, .notes-banner-msg, .view-status-reason, .lp-empty-msg,
+.qo-empty, .abstract, .lp-detail-abstract, .search-hint dd, .sync-status, .task-msg {
+  text-wrap: pretty;
+}
 [hidden] { display: none !important; }
 
 #app { display: flex; flex-direction: column; height: 100vh; }
@@ -101,6 +107,7 @@ input, select, textarea {
 }
 textarea { height: auto; padding: 8px 10px; resize: vertical; line-height: 1.5; }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+input:disabled, select:disabled, textarea:disabled { opacity: 0.55; }
 input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 
 .muted { color: var(--muted); }
@@ -895,10 +902,14 @@ button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(
 .settings-nav button { border: 0; background: transparent; justify-content: flex-start; gap: 8px; height: var(--h-md); }
 .settings-nav button.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
 .settings-nav button.dirty::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; }
-.settings-pane { flex: 1; padding: 18px 22px 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; }
-/* No bottom padding but a zero-height last item (plus the gap): the sticky bar then sits flush with the bottom edge. */
-.settings-pane::after { content: ""; flex: none; height: 0; }
-.settings-pane .actions { position: sticky; bottom: 0; z-index: 1; margin-top: 0; padding: 10px 0 12px; background: var(--panel); }
+.settings-pane { flex: 1; padding: 18px 22px 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; border-bottom-right-radius: var(--r-xl); }
+.settings-pane:not(:has(> .actions)) { padding-bottom: 18px; }
+.settings-pane > .actions {
+  position: sticky; bottom: 0; z-index: 1;
+  margin: auto -22px 0; padding: 12px 22px;
+  border-top: 1px solid var(--border); background: var(--panel);
+}
+.settings-pane .pane-intro, .settings-pane .field-hint { max-width: 60ch; }
 .settings-pane .unsaved { display: none; font-size: var(--fs-sm); color: var(--muted); }
 .settings-pane.dirty .unsaved { display: inline; }
 .settings-pane [aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent); }
@@ -950,6 +961,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .secret-toggle:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .test-out { font-size: var(--fs-sm); min-height: 18px; display: flex; gap: 6px; align-items: center; word-break: break-word; }
 .sync-auto { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; padding-left: 22px; }
+.sync-auto.disabled { opacity: 0.45; }
 .sync-auto select { width: auto; }
 .sync-status { font-size: var(--fs-base); line-height: 1.6; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--panel-2); display: flex; flex-direction: column; gap: 2px; word-break: break-word; }
 
