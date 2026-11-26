@@ -63,12 +63,14 @@ export class NotesPanel {
   private moreBtn: HTMLButtonElement;
   private bannerHost: HTMLElement;
   private workspace: HTMLElement;
+  private blankState: HTMLElement;
   private emptyState: HTMLElement;
   private editor: HTMLTextAreaElement;
   private preview: HTMLElement;
   private annotationsView: HTMLElement;
   private annFilterBar: HTMLElement;
   private annListEl: HTMLElement;
+  private footEl: HTMLElement;
   private statusEl: HTMLElement;
   private countEl: HTMLElement;
   private dropCue: HTMLElement;
@@ -124,7 +126,7 @@ export class NotesPanel {
 
     this.editor = h("textarea.notes-editor", {
       spellcheck: false,
-      placeholder: "写下这篇论文的笔记…\n支持 Markdown、$LaTeX$ 公式、⌘B/⌘I、粘贴或拖入图片",
+      placeholder: "写下这篇论文的笔记… 支持 Markdown、LaTeX 公式、⌘B/⌘I、粘贴或拖入图片",
       oninput: () => this.onEditorInput(),
       onkeydown: (e: KeyboardEvent) => this.onEditorKeydown(e),
       onpaste: (e: ClipboardEvent) => void this.onEditorPaste(e),
@@ -140,13 +142,21 @@ export class NotesPanel {
     this.emptyState = h(
       "div.notes-empty",
       icon("note", 28),
-      h("p", "打开一篇论文即可开始写笔记。"),
-      h("p.muted.small", "笔记保存在论文文件夹的 notes.md 中，支持插图、论文截图与外部编辑器同步。"),
+      h("p.notes-blank-title", "尚未打开论文"),
+      h("p.muted.small", "打开一篇论文即可开始写笔记，支持插图、论文截图与外部编辑器同步。"),
     );
 
-    this.workspace = h("div.notes-workspace", this.editor, this.preview, this.annotationsView);
+    this.blankState = h(
+      "div.notes-blank",
+      icon("note", 24),
+      h("p.notes-blank-title", "尚未创建笔记"),
+      h("p.muted.small", "直接输入即可开始写作，支持 Markdown、LaTeX 公式、⌘B/⌘I、粘贴或拖入图片。"),
+    );
+
+    this.workspace = h("div.notes-workspace", this.editor, this.blankState, this.preview, this.annotationsView);
     this.statusEl = h("span.notes-status");
     this.countEl = h("span.notes-count");
+    this.footEl = h("div.notes-foot", this.statusEl, this.countEl);
     this.dropCue = h("div.notes-drop-cue", { hidden: true }, icon("image", 24), h("span", "松开以插入图片到笔记"));
 
     this.el = h(
@@ -155,7 +165,7 @@ export class NotesPanel {
       this.bannerHost,
       this.emptyState,
       this.workspace,
-      h("div.notes-foot", this.statusEl, this.countEl),
+      this.footEl,
       this.dropCue,
     );
 
@@ -463,6 +473,7 @@ export class NotesPanel {
     this.applyMode();
     if (mode === "preview" || mode === "split") this.renderPreview();
     if (mode === "annotations") this.renderAnnotationsList();
+    this.renderStatus();
   }
 
   private applyMode() {
@@ -640,6 +651,11 @@ export class NotesPanel {
   }
 
   private renderStatus() {
+    const text = this.editor.value;
+    const isBlankEdit = !!this.paperId && !text && this.mode === "edit";
+    this.workspace.classList.toggle("is-blank", isBlankEdit);
+    const hideFoot = !this.paperId || (this.saveStatus === "empty" && !text);
+    this.footEl.hidden = hideFoot;
     if (!this.paperId) {
       setText(this.statusEl, "textContent", "");
       setText(this.countEl, "textContent", "");
@@ -655,7 +671,6 @@ export class NotesPanel {
     };
     setText(this.statusEl, "textContent", labels[this.saveStatus]);
     this.statusEl.dataset.state = this.saveStatus;
-    const text = this.editor.value;
     const chars = text.length;
     setText(this.countEl, "textContent", chars > 0 ? `${chars.toLocaleString()} 字` : "");
   }
@@ -669,7 +684,15 @@ export class NotesPanel {
     }
     const text = this.editor.value;
     if (!text.trim()) {
-      clear(this.preview, h("p.muted.small", "暂无笔记内容，切换到「编辑」或「分栏」开始写作。"));
+      clear(
+        this.preview,
+        h(
+          "div.notes-blank.in-preview",
+          icon("note", 24),
+          h("p.notes-blank-title", "尚未创建笔记"),
+          h("p.muted.small", "切换到「编辑」或「分栏」开始写作。"),
+        ),
+      );
       return;
     }
     const id = this.paperId;

@@ -662,12 +662,19 @@ function showTasks(anchor: HTMLElement) {
     }
     shape = now;
     rows.clear();
+    const hasFinished = tasks.value.some((t) => !isActive(t));
     clear(
       pop,
-      h("div.tasks-head", h("strong", "翻译任务"), h("button.link", { onclick: () => void run(async () => {
-        await TranslatorService.clearFinished();
-        tasks.set(await TranslatorService.tasks());
-      }) }, "清除已结束")),
+      h(
+        "div.tasks-head",
+        h("strong", "翻译任务"),
+        hasFinished
+          ? h("button.link", { onclick: () => void run(async () => {
+              await TranslatorService.clearFinished();
+              tasks.set(await TranslatorService.tasks());
+            }) }, "清除已结束")
+          : null,
+      ),
       tasks.value.length === 0 ? h("p.muted.pad", "暂无任务。打开论文后点击“翻译”。") : null,
       tasks.value.map((t) => {
         const row = taskRow(t);
