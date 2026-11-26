@@ -13,6 +13,7 @@ import {
   columnDef,
   columnWidthVar,
   columnWidthVars,
+  commitColumnWidth,
   defaultLibraryFilter,
   effectiveTitleWidth,
   extractArxivId,
@@ -317,6 +318,25 @@ describe("column persistence", () => {
     expect(vars[columnWidthVar("title")]).toBe(`${220 + 150}px`);
     expect(vars[TITLE_GROW_VAR]).toBe("0");
     expect(vars[columnWidthVar("authors")]).toBe("130px");
+  });
+
+  it("persists only the resized column and discards temporary title freeze for non-title columns", () => {
+    // Clean state (no saved title): dragging authors after temporary title freeze drops title.
+    const frozen = { title: 432, authors: 158 };
+    const afterAuthors = commitColumnWidth(frozen, "authors", 158, undefined);
+    expect(afterAuthors).toEqual({ authors: 158 });
+    expect("title" in afterAuthors).toBe(false);
+    // Input object is not mutated.
+    expect(frozen).toEqual({ title: 432, authors: 158 });
+
+    // Previously saved title width: dragging another column restores the prior saved title width.
+    const afterYear = commitColumnWidth({ title: 432, authors: 158 }, "year", 64, 260);
+    expect(afterYear).toEqual({ title: 260, authors: 158, year: 64 });
+
+    // Dragging/auto-fitting title itself persists the new clamped title width.
+    expect(commitColumnWidth({ authors: 158 }, "title", 300, undefined)).toEqual({ authors: 158, title: 300 });
+    expect(commitColumnWidth({ title: 260 }, "title", 50, 260)).toEqual({ title: columnDef("title").minWidth });
+    expect(commitColumnWidth({}, "authors", 10, undefined)).toEqual({ authors: columnDef("authors").minWidth });
   });
 });
 

@@ -34,6 +34,7 @@ import {
   columnCellStyle,
   columnWidthVar,
   columnWidthVars,
+  commitColumnWidth,
   effectiveTitleWidth,
   titleFills,
   TITLE_GROW_VAR,
@@ -827,6 +828,26 @@ export class LibraryPage {
     this.updateScrollShadows();
   }
 
+  private commitResizedColumn(
+    key: ColumnKey,
+    width: number,
+    savedTitleBefore: number | undefined,
+    handle: HTMLElement | null,
+  ) {
+    this.colWidths = commitColumnWidth(this.colWidths, key, width, savedTitleBefore);
+    saveColumnWidths(globalThis.localStorage, this.colWidths);
+    if (key === "title") {
+      const next = this.colWidths.title!;
+      this.tableInner.style.setProperty(columnWidthVar("title"), `${next}px`);
+      this.tableInner.style.setProperty(TITLE_GROW_VAR, "0");
+      const target = handle ?? this.thead.querySelector<HTMLElement>('.lp-col-resizer[data-col="title"]');
+      if (target) target.setAttribute("aria-valuenow", String(next));
+      this.updateScrollShadows();
+    } else {
+      this.applyColumnWidths();
+    }
+  }
+
   /** freezeTitle gives the title column, while it takes the spare width, a
    * width of its own: the one it is shown at, so nothing moves. Done as a
    * resize starts, so the edge being dragged follows the pointer. */
@@ -845,7 +866,7 @@ export class LibraryPage {
   }
 
   private autoFitColumn(c: ColumnDef, th: HTMLElement, handle: HTMLElement) {
-    this.freezeTitle();
+    const savedTitleBefore = this.colWidths.title;
     const measured: number[] = [];
     const thBtn = th.querySelector<HTMLElement>(".lp-th-btn");
     if (thBtn) measured.push(measureIntrinsicWidth(thBtn));
@@ -854,7 +875,7 @@ export class LibraryPage {
       measured.push(measureIntrinsicWidth(cell));
     }
     const next = autoFitColumnWidth(c, measured);
-    this.setColumnWidth(c.key, next, handle, true);
+    this.commitResizedColumn(c.key, next, savedTitleBefore, handle);
   }
 
   private buildColResizer(c: ColumnDef, th: HTMLElement): HTMLElement {
@@ -898,6 +919,7 @@ export class LibraryPage {
       const startX = e.clientX;
       const rectW = th.getBoundingClientRect().width;
       const startW = rectW > 0 ? Math.round(rectW) : resolvedColumnWidth(c, this.colWidths);
+      const savedTitleBefore = this.colWidths.title;
       let moved = false;
       let currentW = startW;
       this.resizingCol = true;
@@ -928,7 +950,7 @@ export class LibraryPage {
         document.body.classList.remove("resizing");
         handle.classList.remove("dragging");
         if (moved) {
-          this.setColumnWidth(c.key, currentW, handle, true);
+          this.commitResizedColumn(c.key, currentW, savedTitleBefore, handle);
         }
       };
       window.addEventListener("pointermove", move);
@@ -942,9 +964,11 @@ export class LibraryPage {
       e.stopPropagation();
       const step = e.shiftKey ? 32 : 8;
       const delta = e.key === "ArrowLeft" ? -step : step;
-      this.freezeTitle();
-      const next = clampColumnWidth(c, resolvedColumnWidth(c, this.colWidths) + delta);
-      this.setColumnWidth(c.key, next, handle, true);
+      const savedTitleBefore = this.colWidths.title;
+      const rectW = Math.round(th.getBoundingClientRect().width);
+      const base = c.key === "title" && rectW > 0 ? rectW : resolvedColumnWidth(c, this.colWidths);
+      const next = clampColumnWidth(c, base + delta);
+      this.commitResizedColumn(c.key, next, savedTitleBefore, handle);
     });
     return handle;
   }

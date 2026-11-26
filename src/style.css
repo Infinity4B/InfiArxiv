@@ -1482,7 +1482,7 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .tag-chip-x:hover:not(:disabled) { background: light-dark(rgba(0,0,0,0.1), rgba(255,255,255,0.16)); opacity: 1; }
 
 /* Theme-aware tag color palette */
-.tc-red    { --tc-bg: light-dark(#fae6f3, #421936); --tc-fg: light-dark(#9e1b70, #f5b4df); --tc-border: light-dark(#eec0df, #782e60); }
+.tc-red    { --tc-bg: light-dark(#fee2e2, #3b1c1f); --tc-fg: light-dark(#b91c1c, #fca5a5); --tc-border: light-dark(#fecaca, #5c272c); }
 .tc-orange { --tc-bg: light-dark(#ffedd5, #3a2314); --tc-fg: light-dark(#c2410c, #fdba74); --tc-border: light-dark(#fed7aa, #5a351e); }
 .tc-amber  { --tc-bg: light-dark(#fef3c7, #362a12); --tc-fg: light-dark(#a16207, #fcd34d); --tc-border: light-dark(#fde68a, #54411b); }
 .tc-green  { --tc-bg: light-dark(#dcfce7, #163222); --tc-fg: light-dark(#15803d, #86efac); --tc-border: light-dark(#bbf7d0, #224e35); }

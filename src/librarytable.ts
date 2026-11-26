@@ -137,6 +137,32 @@ export function autoFitColumnWidth(
   return clampColumnWidth(def, Math.ceil(max + extraPadding));
 }
 
+/** commitColumnWidth computes the column widths to persist after resizing or
+ * auto-fitting `key` to `width`. When `key` is not `"title"`, any temporary
+ * freeze of the title column during drag is discarded by restoring
+ * `savedTitleBefore` (or omitting `"title"` if it had no saved width before),
+ * so the title column keeps absorbing spare viewport width. When `key` IS
+ * `"title"`, the dragged or fitted width is persisted. */
+export function commitColumnWidth(
+  widths: ColumnWidths,
+  key: ColumnKey,
+  width: number,
+  savedTitleBefore: number | undefined,
+): ColumnWidths {
+  const next: ColumnWidths = { ...widths };
+  if (key === "title") {
+    next.title = clampColumnWidth("title", width);
+    return next;
+  }
+  if (savedTitleBefore === undefined) {
+    delete next.title;
+  } else {
+    next.title = clampColumnWidth("title", savedTitleBefore);
+  }
+  next[key] = clampColumnWidth(key, width);
+  return next;
+}
+
 /** effectiveTitleWidth computes the rendered width of the title column for a
  * given viewport width: when the visible columns' saved/default total width
  * is narrower than availableWidth, the title column absorbs the spare room;
@@ -699,7 +725,7 @@ export interface TagColorDef {
 
 export const TAG_COLORS: readonly TagColorDef[] = [
   { id: "", label: "默认", swatch: "#8e8e93" },
-  { id: "red", label: "红", swatch: "#b42382" },
+  { id: "red", label: "红", swatch: "#dc2626" },
   { id: "orange", label: "橙", swatch: "#ea580c" },
   { id: "amber", label: "黄", swatch: "#d97706" },
   { id: "green", label: "绿", swatch: "#16a34a" },
