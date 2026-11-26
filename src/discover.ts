@@ -19,7 +19,7 @@ import {
 import { ArxivService, LibraryService, events, type Category, type LibraryPaper, type Paper } from "./mygo";
 import { withShortcut } from "./shortcuts";
 import { openPaperId, paperById, papers, upsertPaper } from "./state";
-import { texNode } from "./texmeta";
+import { texNode, texPlain } from "./texmeta";
 import { clear, errorMessage, h, icon, isIME, toast } from "./ui";
 
 /** A card's buttons, kept to follow the library. */
@@ -351,7 +351,7 @@ export class Discover {
         ),
         h("span", `${p.id}${p.version}`),
         h("span", (p.published || "").slice(0, 10)),
-        p.comment ? h("span.comment", { title: p.comment }, p.comment) : null,
+        p.comment ? h("span.comment", { title: texPlain(p.comment) }, texNode(p.comment)) : null,
       ),
       abs,
       h(

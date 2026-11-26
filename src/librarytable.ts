@@ -344,10 +344,10 @@ function searchEntry(p: LibraryPaper): SearchEntry {
   let e = searchCache.get(p);
   if (e) return e;
   const titleRaw = p.title.toLowerCase();
-  const titleFold = p.title.includes("$") ? fold(texPlain(p.title)) : fold(p.title);
+  const titleFold = p.title.includes("$") || p.title.includes("\\") ? fold(texPlain(p.title)) : fold(p.title);
   const abs = p.abstract ?? "";
   const abstractRaw = abs.toLowerCase();
-  const abstractFold = abs.includes("$") ? fold(texPlain(abs)) : "";
+  const abstractFold = abs.includes("$") || abs.includes("\\") ? fold(texPlain(abs)) : "";
   e = {
     titleRaw,
     titleFold,

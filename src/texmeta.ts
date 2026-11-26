@@ -65,12 +65,55 @@ function closing(s: string, from: number, delim: number): number {
 const escapes: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHTML = (s: string) => s.replace(/[&<>"']/g, (c) => escapes[c] ?? c);
 
-/** texHTML renders metadata as HTML: text escaped, math by KaTeX, inline
- * even for $$…$$. KaTeX runs untrusted (no \href, \htmlClass and the like)
- * with small limits; a formula it cannot parse shows as texPlain text. A
- * word with math in it does not wrap, so H₂O never splits at the 2. */
+const textCmdTags: Record<string, string> = {
+  emph: "em",
+  textit: "em",
+  textbf: "strong",
+  texttt: "code",
+};
+const TEXT_CMD_RE = /\\(emph|textit|textbf|texttt)\{/;
+
+/** matchTextCmd checks if s at index i starts a text-mode formatting command
+ * (\emph{}, \textit{}, \textbf{}, \texttt{}) with a matching closing brace. */
+function matchTextCmd(s: string, i: number): { tag: string; inner: string; end: number } | null {
+  if (s[i] !== "\\") return null;
+  const m = /^\\(emph|textit|textbf|texttt)\{/.exec(s.slice(i));
+  if (!m) return null;
+  const contentStart = i + m[0].length;
+  let depth = 1;
+  for (let j = contentStart; j < s.length; j++) {
+    const c = s[j];
+    if (c === "\\") {
+      j++;
+      continue;
+    }
+    if (c === "$") {
+      const delim = s[j + 1] === "$" ? 2 : 1;
+      const mathEnd = closing(s, j + delim, delim);
+      if (mathEnd >= 0) {
+        j = mathEnd + delim - 1;
+        continue;
+      }
+    }
+    if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) {
+        return { tag: textCmdTags[m[1]!]!, inner: s.slice(contentStart, j), end: j + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+/** texHTML renders metadata as HTML: text escaped, text-mode formatting
+ * commands (\emph, \textit, \textbf, \texttt) as semantic HTML, and math by
+ * KaTeX, inline even for $$…$$. KaTeX runs untrusted (no \href, \htmlClass
+ * and the like) with small limits; a formula it cannot parse shows as
+ * texPlain text. A word with math in it does not wrap, so H₂O never splits
+ * at the 2. */
 export function texHTML(s: string): string {
-  if (!s.includes("$")) return escapeHTML(s);
+  if (!s.includes("$") && !TEXT_CMD_RE.test(s)) return escapeHTML(s);
   let html = "";
   let word = "";
   let math = false;
@@ -79,19 +122,45 @@ export function texHTML(s: string): string {
     word = "";
     math = false;
   };
-  for (const seg of texSegments(s)) {
-    if ("math" in seg) {
-      word += renderMath(seg.math);
-      math = true;
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === "\\" && s[i + 1] === "$") {
+      word += "$";
+      i += 2;
       continue;
     }
-    for (const part of seg.text.split(/(\s+)/)) {
-      if (!part) continue;
-      if (/^\s/.test(part)) {
+    const cmd = matchTextCmd(s, i);
+    if (cmd) {
+      const rendered = `<${cmd.tag}>${texHTML(cmd.inner)}</${cmd.tag}>`;
+      if (/\s/.test(cmd.inner)) {
         endWord();
-        html += part;
-      } else word += escapeHTML(part);
+        html += rendered;
+      } else {
+        word += rendered;
+      }
+      i = cmd.end;
+      continue;
     }
+    if (s[i] === "$") {
+      const delim = s[i + 1] === "$" ? 2 : 1;
+      const end = closing(s, i + delim, delim);
+      if (end >= 0) {
+        word += renderMath(s.slice(i + delim, end));
+        math = true;
+        i = end + delim;
+        continue;
+      }
+    }
+    if (/\s/.test(s[i]!)) {
+      endWord();
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j]!)) j++;
+      html += s.slice(i, j);
+      i = j;
+      continue;
+    }
+    word += escapeHTML(s[i]!);
+    i++;
   }
   endWord();
   return html;
@@ -114,22 +183,46 @@ function renderMath(src: string): string {
   return escapeHTML(plainMath(src));
 }
 
-/** texNode is metadata for h(): its text, or a span with its math rendered. */
+/** texNode is metadata for h(): its text, or a span with its math/formatting rendered. */
 export function texNode(s: string): Node | string {
-  if (!s.includes("$")) return s;
+  if (!s.includes("$") && !TEXT_CMD_RE.test(s)) return s;
   const span = document.createElement("span");
   span.className = "tex-meta";
   span.innerHTML = texHTML(s);
   return span;
 }
 
-/** texPlain is metadata as plain text, its math in Unicode: "H$_2$O" is
- * "H₂O", "$\alpha$-entmax" "α-entmax" and "$O(n^2)$" "O(n²)". */
+/** texPlain is metadata as plain text, its math in Unicode and text-mode
+ * formatting commands stripped: "H$_2$O" is "H₂O", "$\alpha$-entmax"
+ * "α-entmax", "$O(n^2)$" "O(n²)", and "\emph{shape}" "shape". */
 export function texPlain(s: string): string {
-  if (!s.includes("$")) return s;
-  return texSegments(s)
-    .map((seg) => ("math" in seg ? plainMath(seg.math) : seg.text))
-    .join("");
+  if (!s.includes("$") && !TEXT_CMD_RE.test(s)) return s;
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === "\\" && s[i + 1] === "$") {
+      out += "$";
+      i += 2;
+      continue;
+    }
+    const cmd = matchTextCmd(s, i);
+    if (cmd) {
+      out += texPlain(cmd.inner);
+      i = cmd.end;
+      continue;
+    }
+    if (s[i] === "$") {
+      const delim = s[i + 1] === "$" ? 2 : 1;
+      const end = closing(s, i + delim, delim);
+      if (end >= 0) {
+        out += plainMath(s.slice(i + delim, end));
+        i = end + delim;
+        continue;
+      }
+    }
+    out += s[i++];
+  }
+  return out;
 }
 
 /** foldSearch folds text for matching: H₂O and ｈ２ｏ become h2o. */
