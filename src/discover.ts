@@ -35,6 +35,7 @@ interface ReadButton {
 
 export class Discover {
   readonly el: HTMLElement;
+  private scroller: HTMLElement;
   private input: HTMLInputElement;
   private sort: HTMLSelectElement;
   private searchBtn: HTMLButtonElement;
@@ -61,7 +62,7 @@ export class Discover {
   /** Called to show the conversations of deleted papers. */
   onOrphans: (() => void) | null = null;
 
-  constructor() {
+  constructor(homeSwitch?: HTMLElement) {
     const saved = loadSaved(globalThis.localStorage);
     this.input = h("input.search-input", {
       type: "search",
@@ -100,11 +101,11 @@ export class Discover {
     this.results = h("div.results");
     this.status = h("div.results-status");
     this.orphans = h("button.link.orphans-link", { type: "button", hidden: true, onclick: () => this.onOrphans?.() });
-    this.el = h(
-      "section.discover",
+    const topBar = h("div.discover-bar", homeSwitch ?? null, h("div.spacer"), this.orphans);
+    this.scroller = h(
+      "div.discover-scroll",
       h(
         "div.discover-inner",
-        h("div.discover-head", h("h1", "发现论文"), this.orphans),
         h("div.search-row", h("div.search-box", icon("search"), this.input, hintBtn), this.sort, this.picker.el, this.searchBtn),
         this.hint,
         this.chips,
@@ -112,6 +113,7 @@ export class Discover {
         this.status,
       ),
     );
+    this.el = h("section.discover", topBar, this.scroller);
     void ArxivService.categories().then((cats) => this.renderChips(cats));
     events.downloadProgress.on((d) => {
       const el = this.progress.get(d.arxivId);
@@ -120,7 +122,7 @@ export class Discover {
     // The cards say whether their paper is in the library as it changes:
     // added, deleted here or elsewhere, or by a sync.
     papers.on((list) => this.syncButtons(list));
-    this.el.addEventListener("scroll", () => this.maybeMore());
+    this.scroller.addEventListener("scroll", () => this.maybeMore());
     this.renderWelcome();
   }
 
@@ -140,7 +142,7 @@ export class Discover {
   /** hide notes where the results are scrolled to and hides the view without
    * removing sibling readers from the stage. */
   hide() {
-    if (this.el.isConnected && !this.el.hidden) this.scrollTop = this.el.scrollTop;
+    if (this.el.isConnected && !this.el.hidden) this.scrollTop = this.scroller.scrollTop;
     this.el.hidden = true;
   }
 
@@ -149,7 +151,7 @@ export class Discover {
   attach(parent: Element) {
     if (this.el.parentNode !== parent) parent.appendChild(this.el);
     this.el.hidden = false;
-    if (this.el.scrollTop !== this.scrollTop) this.el.scrollTop = this.scrollTop;
+    if (this.scroller.scrollTop !== this.scrollTop) this.scroller.scrollTop = this.scrollTop;
     // The search of the last launch runs when the view is first shown.
     if (this.restore) {
       const q = this.restore;
@@ -291,7 +293,7 @@ export class Discover {
     this.results.classList.remove("stale");
     this.buttons.clear();
     this.progress.clear();
-    this.el.scrollTop = 0;
+    this.scroller.scrollTop = 0;
   }
 
   /** setSearching shows on the search button that a search runs: with
@@ -301,7 +303,7 @@ export class Discover {
   }
 
   private maybeMore() {
-    const scroller = this.el;
+    const scroller = this.scroller;
     if (this.loading || !this.query || this.start >= this.total) return;
     // A failed page waits for 重试 rather than being asked for again on
     // every scroll.

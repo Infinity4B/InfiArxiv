@@ -233,13 +233,8 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
   .sync-btn.running .sync-icon svg { animation-duration: 2.4s; }
 }
 
-/* Home tab container with top segmented switcher ("文献库 / 发现"). */
+/* Home tab container and shared segmented switcher ("文献库 / 发现"). */
 .home-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.home-bar {
-  flex: none; display: flex; align-items: center; padding: 6px 16px;
-  background: var(--panel); border-bottom: 1px solid var(--border);
-  -webkit-user-select: none; user-select: none;
-}
 .home-seg .seg { height: var(--h-sm); padding: 0 12px; font-size: var(--fs-base); font-weight: 500; }
 .home-seg .seg.active { background: var(--seg-active); color: var(--text); }
 .home-stage { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -306,10 +301,14 @@ input[type="checkbox"] { height: auto; accent-color: var(--accent); }
 .tag-choice { cursor: pointer; }
 
 /* ------------------------------------------------------------- discover */
-.discover { flex: 1; overflow-y: auto; }
-.discover-inner { max-width: 880px; margin: 0 auto; padding: 36px 32px 60px; }
-.discover-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-.discover h1 { font-size: var(--fs-2xl); letter-spacing: -0.01em; }
+.discover { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.discover-bar {
+  flex: none; display: flex; align-items: center; gap: 8px;
+  padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+  -webkit-user-select: none; user-select: none;
+}
+.discover-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.discover-inner { max-width: 880px; margin: 0 auto; padding: 24px 32px 60px; }
 button.orphans-link { gap: 4px; font-size: var(--fs-base); color: var(--muted); }
 button.orphans-link:hover { color: var(--text); }
 .search-row { display: flex; gap: 8px; }
@@ -1361,7 +1360,7 @@ button.link:active:not(:disabled) { background: none; opacity: 0.7; }
    there selects nothing. */
 .titlebar, .reader-toolbar, .outline-panel, .ask-head, .ask-meta, .msg-foot, .modal-head, .settings-nav,
 .menu, .model-menu, .sel-popover, .tasks-head, .resizer, .segmented, .zoom, .reader-nav,
-button, .chip, .tag, .badge, .field-label, .discover-head {
+button, .chip, .tag, .badge, .field-label, .discover-bar {
   -webkit-user-select: none; user-select: none;
 }
 .menu { --app-region: no-drag; }

@@ -32,9 +32,36 @@ import { texNode, texPlain } from "./texmeta";
 import { ASSISTANT_WIDTH, CHROME_KEY, clampWidth, memory, parseChrome } from "./viewmemory";
 import "./style.css";
 
+function makeHomeSwitch() {
+  const libBtn = h(
+    "button.seg",
+    { type: "button", role: "tab", onclick: () => showHome("library") },
+    icon("library", 14),
+    "文献库",
+  );
+  const discoverBtn = h(
+    "button.seg",
+    { type: "button", role: "tab", title: withShortcut("发现论文", "search"), onclick: () => showHome("discover") },
+    icon("compass", 14),
+    "发现",
+  );
+  const el = h("div.segmented.home-seg", { role: "tablist", "aria-label": "首页视图" }, libBtn, discoverBtn);
+  return {
+    el,
+    update(onLibrary: boolean) {
+      libBtn.classList.toggle("active", onLibrary);
+      libBtn.setAttribute("aria-selected", String(onLibrary));
+      discoverBtn.classList.toggle("active", !onLibrary);
+      discoverBtn.setAttribute("aria-selected", String(!onLibrary));
+    },
+  };
+}
+
 const assistant = new AssistantPanel();
 const notes = new NotesPanel();
-const discover = new Discover();
+const libHomeSeg = makeHomeSwitch();
+const discoverHomeSeg = makeHomeSwitch();
+const discover = new Discover(discoverHomeSeg.el);
 const tabs = new TabModel(MAX_LOADED_TABS);
 /** Live Reader instances keyed by paperId, capped at MAX_LOADED_TABS. */
 const readers = new Map<string, Reader>();
@@ -70,6 +97,7 @@ const libraryPage = new LibraryPage({
   translateMany: (ps) => translateMany(ps),
   deleteMany: (ps) => deleteMany(ps),
   importPDFs: () => importPDFs(),
+  homeSwitch: libHomeSeg.el,
 });
 const quickOpen = new QuickOpen({
   openTabIds: () => tabs.tabs.map((t) => t.paperId),
@@ -108,21 +136,8 @@ const tabBar = new TabBar({
   isLoaded: (id) => readers.has(id),
 });
 
-const homeLibBtn = h(
-  "button.seg",
-  { type: "button", role: "tab", onclick: () => showHome("library") },
-  icon("library", 14),
-  "文献库",
-);
-const homeDiscoverBtn = h(
-  "button.seg",
-  { type: "button", role: "tab", title: withShortcut("发现论文", "search"), onclick: () => showHome("discover") },
-  icon("compass", 14),
-  "发现",
-);
-const homeBar = h("div.home-bar", h("div.segmented.home-seg", { role: "tablist", "aria-label": "首页视图" }, homeLibBtn, homeDiscoverBtn));
 const homeStage = h("div.home-stage");
-const homeViewEl = h("div.home-view", homeBar, homeStage);
+const homeViewEl = h("div.home-view", homeStage);
 const mainStage = h("div.main-stage", homeViewEl);
 const main = h("main.main", mainStage);
 
@@ -909,10 +924,8 @@ async function syncActiveView() {
     syncingOpenPaper = false;
   }
   const onLibrary = tabs.homeView === "library";
-  homeLibBtn.classList.toggle("active", onLibrary);
-  homeLibBtn.setAttribute("aria-selected", String(onLibrary));
-  homeDiscoverBtn.classList.toggle("active", !onLibrary);
-  homeDiscoverBtn.setAttribute("aria-selected", String(!onLibrary));
+  libHomeSeg.update(onLibrary);
+  discoverHomeSeg.update(onLibrary);
 
   if (activeReader && activeReader.paperId !== effectiveId) {
     activeReader.hide();

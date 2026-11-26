@@ -101,6 +101,7 @@ export interface LibraryPageHost {
   translateMany: (ps: readonly LibraryPaper[]) => void;
   deleteMany: (ps: readonly LibraryPaper[]) => Promise<void>;
   importPDFs: () => Promise<boolean>;
+  homeSwitch?: HTMLElement;
 }
 
 function formatDate(iso: string | undefined): string {
@@ -286,6 +287,7 @@ export class LibraryPage {
       "div.lp-toolbar",
       h(
         "div.lp-bar-main",
+        this.host.homeSwitch ?? null,
         this.tagsPaneToggle,
         h("div.lp-search-box", icon("search", 14), this.searchInput),
         this.tagFilterBtn,
