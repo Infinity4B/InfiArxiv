@@ -32,6 +32,8 @@ import {
   saveVisibleColumns,
   sortLibraryPapers,
   tableMinWidthExpr,
+  titleFills,
+  TITLE_GROW_VAR,
   tagColorInfo,
   virtualRange,
 } from "./librarytable";
@@ -255,12 +257,18 @@ describe("column persistence", () => {
     expect(vars[columnWidthVar("authors")]).toBe("250px");
     expect(vars[columnWidthVar("title")]).toBe("320px");
     expect(vars[columnWidthVar("year")]).toBe(`${columnDef("year").width}px`);
+    // A title with a width of its own no longer takes the spare width, so
+    // every column is fixed and a dragged edge follows the pointer.
+    expect(vars[TITLE_GROW_VAR]).toBe("0");
+    expect(titleFills({ authors: 250, title: 320 })).toBe(false);
+    expect(columnWidthVars({ authors: 250 })[TITLE_GROW_VAR]).toBe("1");
+    expect(titleFills({})).toBe(true);
     expect(resolvedColumnWidth("authors", { authors: 250 })).toBe(250);
     expect(resolvedColumnWidth("year", { authors: 250 })).toBe(columnDef("year").width);
 
     const titleStyle = columnCellStyle(columnDef("title"));
     expect(titleStyle).toEqual({
-      flex: `1 1 var(--lp-w-title, ${columnDef("title").width}px)`,
+      flex: `var(--lp-title-grow, 1) 0 var(--lp-w-title, ${columnDef("title").width}px)`,
       minWidth: `${columnDef("title").minWidth}px`,
     });
     const authorsStyle = columnCellStyle(columnDef("authors"));

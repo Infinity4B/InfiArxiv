@@ -138,12 +138,26 @@ export function autoFitColumnWidth(
 }
 
 /** columnWidthVars builds the CSS custom property map applied on the table container. */
-export function columnWidthVars(widths: ColumnWidths): Record<`--lp-w-${ColumnKey}`, string> {
-  const vars = {} as Record<`--lp-w-${ColumnKey}`, string>;
+export function columnWidthVars(widths: ColumnWidths): Record<`--lp-${string}`, string> {
+  const vars = {} as Record<`--lp-${string}`, string>;
   for (const c of ALL_COLUMNS) {
     vars[columnWidthVar(c.key)] = `${resolvedColumnWidth(c, widths)}px`;
   }
+  vars[TITLE_GROW_VAR] = titleFills(widths) ? "1" : "0";
   return vars;
+}
+
+/** TITLE_GROW_VAR is the custom property that lets the title column take the
+ * table's spare width: 1 while the title has no width of its own, 0 once it
+ * has one. Every column then has a fixed width, so a resize handle follows
+ * the pointer: were the title still taking up the slack, widening another
+ * column would only narrow the title, and the edge being dragged would not
+ * move, or the boundary left of the column would move the other way. */
+export const TITLE_GROW_VAR = "--lp-title-grow";
+
+/** titleFills reports whether the title column takes the spare width. */
+export function titleFills(widths: ColumnWidths): boolean {
+  return widths.title === undefined;
 }
 
 /** columnCellStyle returns the flex/width inline styles for a header or body cell,
@@ -151,7 +165,7 @@ export function columnWidthVars(widths: ColumnWidths): Record<`--lp-w-${ColumnKe
 export function columnCellStyle(c: ColumnDef): Record<string, string> {
   const v = `var(${columnWidthVar(c.key)}, ${c.width}px)`;
   if (c.key === "title") {
-    return { flex: `1 1 ${v}`, minWidth: `${c.minWidth}px` };
+    return { flex: `var(${TITLE_GROW_VAR}, 1) 0 ${v}`, minWidth: `${c.minWidth}px` };
   }
   return { flex: `0 0 ${v}`, width: v, minWidth: `${c.minWidth}px` };
 }

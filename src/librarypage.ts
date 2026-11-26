@@ -34,6 +34,8 @@ import {
   columnCellStyle,
   columnWidthVar,
   columnWidthVars,
+  titleFills,
+  TITLE_GROW_VAR,
   extractArxivId,
   filterLibraryPapers,
   formatBibTeX,
@@ -795,9 +797,20 @@ export class LibraryPage {
     const next = clampColumnWidth(key, width);
     this.colWidths = { ...this.colWidths, [key]: next };
     this.tableInner.style.setProperty(columnWidthVar(key), `${next}px`);
+    if (key === "title") this.tableInner.style.setProperty(TITLE_GROW_VAR, "0");
     const target = handle ?? this.thead.querySelector<HTMLElement>(`.lp-col-resizer[data-col="${key}"]`);
     if (target) target.setAttribute("aria-valuenow", String(next));
     if (persist) saveColumnWidths(globalThis.localStorage, this.colWidths);
+  }
+
+  /** freezeTitle gives the title column, while it takes the spare width, a
+   * width of its own: the one it is shown at, so nothing moves. Done as a
+   * resize starts, so the edge being dragged follows the pointer. */
+  private freezeTitle() {
+    if (!titleFills(this.colWidths)) return;
+    const th = this.thead.querySelector<HTMLElement>(".lp-th.lp-col-title");
+    const w = th ? Math.round(th.getBoundingClientRect().width) : 0;
+    if (w > 0) this.setColumnWidth("title", w, null, false);
   }
 
   private resetColumnWidths() {
@@ -807,6 +820,7 @@ export class LibraryPage {
   }
 
   private autoFitColumn(c: ColumnDef, th: HTMLElement, handle: HTMLElement) {
+    this.freezeTitle();
     const measured: number[] = [];
     const thBtn = th.querySelector<HTMLElement>(".lp-th-btn");
     if (thBtn) measured.push(measureIntrinsicWidth(thBtn));
@@ -867,6 +881,7 @@ export class LibraryPage {
         if (ev.pointerId !== e.pointerId) return;
         const dx = ev.clientX - startX;
         if (!moved && dx === 0) return;
+        if (!moved) this.freezeTitle();
         moved = true;
         const next = clampColumnWidth(c, startW + dx);
         if (next === currentW) return;
@@ -900,13 +915,8 @@ export class LibraryPage {
       e.stopPropagation();
       const step = e.shiftKey ? 32 : 8;
       const delta = e.key === "ArrowLeft" ? -step : step;
-      const cur = resolvedColumnWidth(c, this.colWidths);
-      let base = cur;
-      if (c.key === "title" && delta > 0) {
-        const rectW = Math.round(th.getBoundingClientRect().width);
-        if (rectW > base) base = rectW;
-      }
-      const next = clampColumnWidth(c, base + delta);
+      this.freezeTitle();
+      const next = clampColumnWidth(c, resolvedColumnWidth(c, this.colWidths) + delta);
       this.setColumnWidth(c.key, next, handle, true);
     });
     return handle;
