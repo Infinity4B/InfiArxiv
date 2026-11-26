@@ -55,8 +55,114 @@ export const ALL_COLUMNS: readonly ColumnDef[] = [
 export const DEFAULT_COLUMNS: readonly ColumnKey[] = ALL_COLUMNS.filter((c) => c.defaultVisible).map((c) => c.key);
 
 export const COLUMNS_STORAGE_KEY = "libraryPageColumns";
+export const COLUMN_WIDTHS_STORAGE_KEY = "libraryPageColumnWidths";
+export const COLUMN_MAX_WIDTH = 800;
+
+export type ColumnWidths = Partial<Record<ColumnKey, number>>;
 
 const columnSet = new Set<string>(ALL_COLUMNS.map((c) => c.key));
+const columnMap = new Map<ColumnKey, ColumnDef>(ALL_COLUMNS.map((c) => [c.key, c]));
+
+/** columnDef returns the static column definition for key. */
+export function columnDef(key: ColumnKey): ColumnDef {
+  return columnMap.get(key)!;
+}
+
+/** columnWidthVar returns the CSS custom property name for a column's width. */
+export function columnWidthVar(key: ColumnKey): `--lp-w-${ColumnKey}` {
+  return `--lp-w-${key}`;
+}
+
+/** clampColumnWidth rounds and bounds width to [col.minWidth, COLUMN_MAX_WIDTH]. */
+export function clampColumnWidth(col: ColumnKey | ColumnDef, width: number): number {
+  const def = typeof col === "string" ? columnDef(col) : col;
+  if (!Number.isFinite(width)) return def.width;
+  return Math.round(Math.max(def.minWidth, Math.min(COLUMN_MAX_WIDTH, width)));
+}
+
+/** resolvedColumnWidth returns the effective width of col given saved overrides. */
+export function resolvedColumnWidth(col: ColumnKey | ColumnDef, widths: ColumnWidths): number {
+  const def = typeof col === "string" ? columnDef(col) : col;
+  const custom = widths[def.key];
+  if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) {
+    return clampColumnWidth(def, custom);
+  }
+  return def.width;
+}
+
+/** normalizeColumnWidths sanitizes a parsed JSON value into valid, clamped per-column widths. */
+export function normalizeColumnWidths(raw: unknown): ColumnWidths {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: ColumnWidths = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!columnSet.has(k)) continue;
+    if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) continue;
+    const key = k as ColumnKey;
+    out[key] = clampColumnWidth(key, v);
+  }
+  return out;
+}
+
+export function loadColumnWidths(storage: Pick<Storage, "getItem"> | null | undefined): ColumnWidths {
+  try {
+    const raw = storage?.getItem(COLUMN_WIDTHS_STORAGE_KEY);
+    if (!raw) return {};
+    return normalizeColumnWidths(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+export function saveColumnWidths(storage: Pick<Storage, "setItem"> | null | undefined, widths: ColumnWidths) {
+  try {
+    storage?.setItem(COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify(normalizeColumnWidths(widths)));
+  } catch {
+    // Storage full or unavailable.
+  }
+}
+
+/** autoFitColumnWidth chooses a column width from measured header and rendered
+ * cell content widths, adding optional breathing room and clamping to bounds. */
+export function autoFitColumnWidth(
+  col: ColumnKey | ColumnDef,
+  measuredWidths: readonly number[],
+  extraPadding = 4,
+): number {
+  const def = typeof col === "string" ? columnDef(col) : col;
+  let max = 0;
+  for (const w of measuredWidths) {
+    if (typeof w === "number" && Number.isFinite(w) && w > max) max = w;
+  }
+  if (max <= 0) return def.minWidth;
+  return clampColumnWidth(def, Math.ceil(max + extraPadding));
+}
+
+/** columnWidthVars builds the CSS custom property map applied on the table container. */
+export function columnWidthVars(widths: ColumnWidths): Record<`--lp-w-${ColumnKey}`, string> {
+  const vars = {} as Record<`--lp-w-${ColumnKey}`, string>;
+  for (const c of ALL_COLUMNS) {
+    vars[columnWidthVar(c.key)] = `${resolvedColumnWidth(c, widths)}px`;
+  }
+  return vars;
+}
+
+/** columnCellStyle returns the flex/width inline styles for a header or body cell,
+ * referencing the container's --lp-w-<key> variable. */
+export function columnCellStyle(c: ColumnDef): Record<string, string> {
+  const v = `var(${columnWidthVar(c.key)}, ${c.width}px)`;
+  if (c.key === "title") {
+    return { flex: `1 1 ${v}`, minWidth: `${c.minWidth}px` };
+  }
+  return { flex: `0 0 ${v}`, width: v, minWidth: `${c.minWidth}px` };
+}
+
+/** tableMinWidthExpr returns the CSS min-width expression for the table inner container
+ * so the table stretches to fill the viewport when narrower and scrolls horizontally
+ * when visible columns exceed the viewport. */
+export function tableMinWidthExpr(cols: readonly ColumnDef[]): string {
+  if (cols.length === 0) return "0px";
+  return `calc(${cols.map((c) => `var(${columnWidthVar(c.key)}, ${c.width}px)`).join(" + ")})`;
+}
 
 /** normalizeColumns keeps valid column keys in canonical order, always
  * including pinned columns (title). */

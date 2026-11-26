@@ -26,23 +26,34 @@ import {
 import { openLayer } from "./keys";
 import {
   ALL_COLUMNS,
+  COLUMN_MAX_WIDTH,
   DEFAULT_COLUMNS,
+  autoFitColumnWidth,
+  clampColumnWidth,
   clampTagsPaneWidth,
+  columnCellStyle,
+  columnWidthVar,
+  columnWidthVars,
   extractArxivId,
   filterLibraryPapers,
   formatBibTeX,
   isLocalPaper,
+  loadColumnWidths,
   loadTagsPane,
   loadVisibleColumns,
   paperYear,
   readingStatus,
   readingStatusLabel,
+  resolvedColumnWidth,
+  saveColumnWidths,
   saveTagsPane,
   saveVisibleColumns,
   sortLibraryPapers,
+  tableMinWidthExpr,
   virtualRange,
   type ColumnDef,
   type ColumnKey,
+  type ColumnWidths,
   type DetectedArxiv,
   type ReadingFilter,
   type SortDir,
@@ -69,7 +80,7 @@ import {
 } from "./selection";
 import { busyPapers, isActive, languageNames, languageTag, noteTexts, paperById, paperURL, papers, readingProgress, settings, tasks, upsertPaper } from "./state";
 import { texNode, texPlain } from "./texmeta";
-import { clear, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, setText, shortAuthors, toast } from "./ui";
+import { clear, errorMessage, h, icon, iconButton, isIME, modal, relTime, run, setStyle, setText, shortAuthors, toast } from "./ui";
 
 const ROW_HEIGHT = 44;
 const OVERSCAN = 10;
@@ -114,6 +125,7 @@ export class LibraryPage {
   private sortCol: ColumnKey = "addedAt";
   private sortDir: SortDir = "desc";
   private visibleCols: ColumnKey[] = loadVisibleColumns(globalThis.localStorage);
+  private colWidths: ColumnWidths = loadColumnWidths(globalThis.localStorage);
   private tagsPaneState: TagsPaneState = loadTagsPane(globalThis.localStorage);
   private categoryList = new CategoryList();
 
@@ -261,6 +273,7 @@ export class LibraryPage {
     this.discoverFootEl = h("div.lp-discover-foot", { hidden: true });
     this.emptyEl = h("div.lp-empty", { hidden: true });
     this.tableInner = h("div.lp-table-inner", this.thead, this.vbody, this.discoverFootEl, this.emptyEl);
+    this.applyColumnWidths();
     this.tableScroll = h("div.lp-table-scroll", { tabindex: 0, role: "grid", "aria-label": "文献库列表" }, this.tableInner);
     this.detailPane = h("aside.lp-detail", { hidden: true });
 
@@ -732,8 +745,7 @@ export class LibraryPage {
 
   private renderHeader() {
     const cols = this.activeColDefs();
-    const minW = cols.reduce((sum, c) => sum + c.minWidth, 0);
-    this.tableInner.style.minWidth = `${minW}px`;
+    this.tableInner.style.minWidth = tableMinWidthExpr(cols);
     const key = `${this.visibleCols.join(",")}|${this.sortCol}|${this.sortDir}`;
     if (key === this.renderedKey && this.thead.childElementCount === cols.length) return;
     this.renderedKey = key;
@@ -743,26 +755,161 @@ export class LibraryPage {
       cols.map((c) => {
         const active = this.sortCol === c.key;
         const arrow = active ? (this.sortDir === "asc" ? " ▲" : " ▼") : "";
-        return h(
-          "button.lp-th",
+        const th = h(
+          "div.lp-th",
           {
-            type: "button",
             role: "columnheader",
             class: `lp-col-${c.key}${active ? " sorted" : ""}`,
             style: this.colStyle(c),
             "aria-sort": active ? (this.sortDir === "asc" ? "ascending" : "descending") : "none",
-            onclick: () => this.toggleSort(c),
           },
-          h("span.lp-th-label", c.label),
-          arrow ? h("span.lp-sort-arrow", arrow) : null,
+          h(
+            "button.lp-th-btn",
+            {
+              type: "button",
+              onclick: () => this.toggleSort(c),
+            },
+            h("span.lp-th-label", c.label),
+            arrow ? h("span.lp-sort-arrow", arrow) : null,
+          ),
         );
+        th.appendChild(this.buildColResizer(c, th));
+        return th;
       }),
     );
   }
 
-  private colStyle(c: ColumnDef): Partial<CSSStyleDeclaration> {
-    if (c.key === "title") return { flex: `1 1 ${c.width}px`, minWidth: `${c.minWidth}px` };
-    return { flex: `0 0 ${c.width}px`, width: `${c.width}px`, minWidth: `${c.minWidth}px` };
+  private colStyle(c: ColumnDef): Record<string, string> {
+    return columnCellStyle(c);
+  }
+
+  private applyColumnWidths() {
+    setStyle(this.tableInner, columnWidthVars(this.colWidths));
+    for (const handle of this.thead.querySelectorAll<HTMLElement>(".lp-col-resizer")) {
+      const key = handle.dataset.col as ColumnKey | undefined;
+      if (key) handle.setAttribute("aria-valuenow", String(resolvedColumnWidth(key, this.colWidths)));
+    }
+  }
+
+  private setColumnWidth(key: ColumnKey, width: number, handle: HTMLElement | null, persist: boolean) {
+    const next = clampColumnWidth(key, width);
+    this.colWidths = { ...this.colWidths, [key]: next };
+    this.tableInner.style.setProperty(columnWidthVar(key), `${next}px`);
+    const target = handle ?? this.thead.querySelector<HTMLElement>(`.lp-col-resizer[data-col="${key}"]`);
+    if (target) target.setAttribute("aria-valuenow", String(next));
+    if (persist) saveColumnWidths(globalThis.localStorage, this.colWidths);
+  }
+
+  private resetColumnWidths() {
+    this.colWidths = {};
+    saveColumnWidths(globalThis.localStorage, this.colWidths);
+    this.applyColumnWidths();
+  }
+
+  private autoFitColumn(c: ColumnDef, th: HTMLElement, handle: HTMLElement) {
+    const measured: number[] = [];
+    const thBtn = th.querySelector<HTMLElement>(".lp-th-btn");
+    if (thBtn) measured.push(measureIntrinsicWidth(thBtn));
+    const cells = this.vslice.querySelectorAll<HTMLElement>(`.lp-td.lp-col-${c.key}`);
+    for (const cell of cells) {
+      measured.push(measureIntrinsicWidth(cell));
+    }
+    const next = autoFitColumnWidth(c, measured);
+    this.setColumnWidth(c.key, next, handle, true);
+  }
+
+  private buildColResizer(c: ColumnDef, th: HTMLElement): HTMLElement {
+    const handle = h("div.lp-col-resizer", {
+      role: "separator",
+      tabindex: 0,
+      draggable: "false",
+      title: "拖动调整列宽，双击自适应",
+      dataset: { col: c.key },
+      "aria-orientation": "vertical",
+      "aria-label": `调整「${c.label}」列宽`,
+      "aria-valuemin": String(c.minWidth),
+      "aria-valuemax": String(COLUMN_MAX_WIDTH),
+      "aria-valuenow": String(resolvedColumnWidth(c, this.colWidths)),
+    });
+    handle.addEventListener("dragstart", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    handle.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+    });
+    handle.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    handle.addEventListener("dblclick", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.autoFitColumn(c, th, handle);
+    });
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        handle.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic PointerEvents may not have an active pointer to capture.
+      }
+      const startX = e.clientX;
+      const rectW = th.getBoundingClientRect().width;
+      const startW = rectW > 0 ? Math.round(rectW) : resolvedColumnWidth(c, this.colWidths);
+      let moved = false;
+      let currentW = startW;
+      document.body.classList.add("resizing");
+      handle.classList.add("dragging");
+      const move = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const dx = ev.clientX - startX;
+        if (!moved && dx === 0) return;
+        moved = true;
+        const next = clampColumnWidth(c, startW + dx);
+        if (next === currentW) return;
+        currentW = next;
+        this.setColumnWidth(c.key, next, handle, false);
+      };
+      const up = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return;
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", up);
+        try {
+          if (handle.hasPointerCapture(ev.pointerId)) handle.releasePointerCapture(ev.pointerId);
+        } catch {
+          // Ignore when pointer capture was not acquired.
+        }
+        document.body.classList.remove("resizing");
+        handle.classList.remove("dragging");
+        if (moved) {
+          this.setColumnWidth(c.key, currentW, handle, true);
+        }
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", up);
+    });
+    handle.addEventListener("keydown", (e) => {
+      if (isIME(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.shiftKey ? 32 : 8;
+      const delta = e.key === "ArrowLeft" ? -step : step;
+      const cur = resolvedColumnWidth(c, this.colWidths);
+      let base = cur;
+      if (c.key === "title" && delta > 0) {
+        const rectW = Math.round(th.getBoundingClientRect().width);
+        if (rectW > base) base = rectW;
+      }
+      const next = clampColumnWidth(c, base + delta);
+      this.setColumnWidth(c.key, next, handle, true);
+    });
+    return handle;
   }
 
   private toggleSort(c: ColumnDef) {
@@ -1045,7 +1192,12 @@ export class LibraryPage {
   }
 
   private onTableKey(e: KeyboardEvent) {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || document.querySelector(".menu")) return;
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      (e.target instanceof HTMLElement && e.target.closest(".lp-col-resizer")) ||
+      document.querySelector(".menu")
+    ) return;
     const n = this.filtered.length;
     if (n === 0) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a" && !isIME(e)) {
@@ -1273,6 +1425,20 @@ export class LibraryPage {
               }),
               h("span.lp-pop-name", c.label),
             ),
+          ),
+        ),
+        h(
+          "div.lp-pop-foot",
+          h(
+            "button.link.small",
+            {
+              type: "button",
+              onclick: () => {
+                this.resetColumnWidths();
+                render();
+              },
+            },
+            "重置列宽",
           ),
         ),
       );
@@ -1661,6 +1827,36 @@ export class LibraryPage {
     );
     const close = modal("补全 arXiv 元数据", body, { width: 540 });
   }
+}
+
+function measureIntrinsicWidth(container: HTMLElement): number {
+  const cs = getComputedStyle(container);
+  const padL = parseFloat(cs.paddingLeft) || 0;
+  const padR = parseFloat(cs.paddingRight) || 0;
+  const gap = parseFloat(cs.columnGap) || parseFloat(cs.gap) || 0;
+  let total = 0;
+  let count = 0;
+  for (const node of Array.from(container.children)) {
+    const el = node as HTMLElement;
+    if (el.hidden) continue;
+    const ecs = getComputedStyle(el);
+    if (ecs.display === "none") continue;
+    let w: number;
+    if (el.classList.contains("lp-prog-cell")) {
+      const num = el.querySelector<HTMLElement>(".lp-num");
+      w = num ? Math.max(num.scrollWidth, num.getBoundingClientRect().width) : 0;
+    } else if (el.classList.contains("lp-chip-line")) {
+      w = measureIntrinsicWidth(el);
+    } else {
+      w = Math.max(el.scrollWidth, el.getBoundingClientRect().width);
+      const maxW = parseFloat(ecs.maxWidth);
+      if (Number.isFinite(maxW) && maxW > 0 && w > maxW) w = maxW;
+    }
+    total += w;
+    count++;
+  }
+  if (count > 1) total += gap * (count - 1);
+  return padL + padR + total;
 }
 
 async function detectArxivFromPDF(p: LibraryPaper): Promise<DetectedArxiv | null> {
