@@ -53,6 +53,13 @@ describe("texPlain", () => {
       expect(texPlain(s)).not.toMatch(/[$\\{}]/);
     }
   });
+
+  it("strips text-mode formatting commands", () => {
+    expect(texPlain("captures \\emph{shape} and \\textit{target model}")).toBe("captures shape and target model");
+    expect(texPlain("\\textbf{bold} and \\texttt{code_id}")).toBe("bold and code_id");
+    expect(texPlain("\\textbf{\\emph{nested} H$_2$O}")).toBe("nested H₂O");
+    expect(texPlain("unclosed \\emph{foo stays")).toBe("unclosed \\emph{foo stays");
+  });
 });
 
 describe("plainMath", () => {
@@ -130,6 +137,16 @@ describe("texHTML", () => {
     const html = texHTML("$\\frac{1}{$ ok");
     expect(html).not.toContain("katex-error");
     expect(texHTML("$x^{2$")).toBe('<span class="tex-nobr">x²</span>');
+  });
+
+  it("renders text-mode formatting commands as semantic HTML", () => {
+    expect(texHTML("captures \\emph{shape} of \\textit{target model}")).toBe("captures <em>shape</em> of <em>target model</em>");
+    expect(texHTML("\\textbf{v1-v4} in \\texttt{code_id}")).toBe("<strong>v1-v4</strong> in <code>code_id</code>");
+    expect(texHTML("\\textbf{\\emph{nested}}")).toBe("<strong><em>nested</em></strong>");
+    expect(texHTML("\\emph{<script>alert(1)</script>}")).toBe("<em>&lt;script&gt;alert(1)&lt;/script&gt;</em>");
+    const withMath = texHTML("\\textbf{H$_2$O}");
+    expect(withMath).toMatch(/^<strong><span class="tex-nobr">H<span class="katex">.*<\/span>O<\/span><\/strong>$/);
+    expect(texHTML("unclosed \\emph{foo")).toBe("unclosed \\emph{foo");
   });
 });
 

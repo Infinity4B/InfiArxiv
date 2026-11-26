@@ -44,8 +44,8 @@ export const ALL_COLUMNS: readonly ColumnDef[] = [
   { key: "arxivId", label: "arXiv 编号", width: 108, minWidth: 104, defaultVisible: true, defaultDir: "desc" },
   { key: "categories", label: "arXiv 分类", width: 112, minWidth: 88, defaultVisible: false, defaultDir: "asc" },
   { key: "tags", label: "标签", width: 172, minWidth: 120, defaultVisible: true, defaultDir: "asc" },
-  { key: "addedAt", label: "加入时间", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
-  { key: "openedAt", label: "最近打开", width: 78, minWidth: 72, defaultVisible: false, defaultDir: "desc" },
+  { key: "addedAt", label: "加入时间", width: 92, minWidth: 84, defaultVisible: true, defaultDir: "desc" },
+  { key: "openedAt", label: "最近打开", width: 92, minWidth: 84, defaultVisible: false, defaultDir: "desc" },
   { key: "progress", label: "页数 / 进度", width: 78, minWidth: 72, defaultVisible: true, defaultDir: "desc" },
   { key: "translations", label: "译文", width: 52, minWidth: 48, defaultVisible: true, defaultDir: "desc" },
   { key: "notes", label: "笔记", width: 48, minWidth: 44, defaultVisible: true, defaultDir: "desc" },
@@ -137,13 +137,67 @@ export function autoFitColumnWidth(
   return clampColumnWidth(def, Math.ceil(max + extraPadding));
 }
 
+/** commitColumnWidth computes the column widths to persist after resizing or
+ * auto-fitting `key` to `width`. When `key` is not `"title"`, any temporary
+ * freeze of the title column during drag is discarded by restoring
+ * `savedTitleBefore` (or omitting `"title"` if it had no saved width before),
+ * so the title column keeps absorbing spare viewport width. When `key` IS
+ * `"title"`, the dragged or fitted width is persisted. */
+export function commitColumnWidth(
+  widths: ColumnWidths,
+  key: ColumnKey,
+  width: number,
+  savedTitleBefore: number | undefined,
+): ColumnWidths {
+  const next: ColumnWidths = { ...widths };
+  if (key === "title") {
+    next.title = clampColumnWidth("title", width);
+    return next;
+  }
+  if (savedTitleBefore === undefined) {
+    delete next.title;
+  } else {
+    next.title = clampColumnWidth("title", savedTitleBefore);
+  }
+  next[key] = clampColumnWidth(key, width);
+  return next;
+}
+
+/** effectiveTitleWidth computes the rendered width of the title column for a
+ * given viewport width: when the visible columns' saved/default total width
+ * is narrower than availableWidth, the title column absorbs the spare room;
+ * otherwise (or when availableWidth <= 0) it keeps its saved/default width
+ * so the table scrolls horizontally. */
+export function effectiveTitleWidth(
+  cols: readonly ColumnDef[],
+  widths: ColumnWidths,
+  availableWidth: number,
+): number {
+  const base = resolvedColumnWidth("title", widths);
+  if (!Number.isFinite(availableWidth) || availableWidth <= 0) return base;
+  if (!cols.some((c) => c.key === "title")) return base;
+  let total = 0;
+  for (const c of cols) total += resolvedColumnWidth(c, widths);
+  const spare = Math.floor(availableWidth) - total;
+  return spare > 0 ? base + spare : base;
+}
+
 /** columnWidthVars builds the CSS custom property map applied on the table container. */
-export function columnWidthVars(widths: ColumnWidths): Record<`--lp-${string}`, string> {
+export function columnWidthVars(
+  widths: ColumnWidths,
+  cols?: readonly ColumnDef[],
+  availableWidth?: number,
+): Record<`--lp-${string}`, string> {
   const vars = {} as Record<`--lp-${string}`, string>;
   for (const c of ALL_COLUMNS) {
     vars[columnWidthVar(c.key)] = `${resolvedColumnWidth(c, widths)}px`;
   }
-  vars[TITLE_GROW_VAR] = titleFills(widths) ? "1" : "0";
+  if (cols && typeof availableWidth === "number" && Number.isFinite(availableWidth) && availableWidth > 0) {
+    vars[columnWidthVar("title")] = `${effectiveTitleWidth(cols, widths, availableWidth)}px`;
+    vars[TITLE_GROW_VAR] = "0";
+  } else {
+    vars[TITLE_GROW_VAR] = titleFills(widths) ? "1" : "0";
+  }
   return vars;
 }
 
@@ -344,10 +398,10 @@ function searchEntry(p: LibraryPaper): SearchEntry {
   let e = searchCache.get(p);
   if (e) return e;
   const titleRaw = p.title.toLowerCase();
-  const titleFold = p.title.includes("$") ? fold(texPlain(p.title)) : fold(p.title);
+  const titleFold = p.title.includes("$") || p.title.includes("\\") ? fold(texPlain(p.title)) : fold(p.title);
   const abs = p.abstract ?? "";
   const abstractRaw = abs.toLowerCase();
-  const abstractFold = abs.includes("$") ? fold(texPlain(abs)) : "";
+  const abstractFold = abs.includes("$") || abs.includes("\\") ? fold(texPlain(abs)) : "";
   e = {
     titleRaw,
     titleFold,

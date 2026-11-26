@@ -111,7 +111,7 @@ func installCLIAt(binaryPath, linkPath string) error {
 	}
 	info, err := os.Stat(binaryPath)
 	if err != nil || info.IsDir() {
-		return errors.New("当前应用包中未包含命令行工具（开发模式请先运行 npm run build:cli）")
+		return errors.New("此版本未内置命令行工具")
 	}
 	dir := filepath.Dir(linkPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

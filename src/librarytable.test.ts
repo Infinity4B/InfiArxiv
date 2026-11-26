@@ -13,7 +13,9 @@ import {
   columnDef,
   columnWidthVar,
   columnWidthVars,
+  commitColumnWidth,
   defaultLibraryFilter,
+  effectiveTitleWidth,
   extractArxivId,
   filterLibraryPapers,
   formatBibTeX,
@@ -282,6 +284,59 @@ describe("column persistence", () => {
     expect(tableMinWidthExpr([columnDef("title"), columnDef("authors")])).toBe(
       `calc(var(--lp-w-title, ${columnDef("title").width}px) + var(--lp-w-authors, ${columnDef("authors").width}px))`,
     );
+  });
+
+  it("expands the title column to absorb spare viewport width and scrolls when wider", () => {
+    const cols = DEFAULT_COLUMNS.map(columnDef);
+    const defaultTotal = cols.reduce((sum, c) => sum + c.width, 0);
+    const titleBase = columnDef("title").width;
+
+    // Narrower than viewport: title absorbs extra space without mutating widths.
+    const saved: Record<string, number> = { title: 220, authors: 130 };
+    const savedTotal = cols.reduce((sum, c) => sum + resolvedColumnWidth(c, saved), 0);
+    expect(effectiveTitleWidth(cols, {}, defaultTotal + 230)).toBe(titleBase + 230);
+    expect(effectiveTitleWidth(cols, saved, savedTotal + 180.9)).toBe(220 + 180);
+    expect(saved).toEqual({ title: 220, authors: 130 });
+
+    // Equal or wider than viewport: keeps saved/default width for horizontal scroll.
+    expect(effectiveTitleWidth(cols, {}, defaultTotal)).toBe(titleBase);
+    expect(effectiveTitleWidth(cols, {}, defaultTotal - 150)).toBe(titleBase);
+    expect(effectiveTitleWidth(cols, saved, savedTotal - 200)).toBe(220);
+
+    // Non-positive or non-finite viewport width falls back to base width.
+    expect(effectiveTitleWidth(cols, saved, 0)).toBe(220);
+    expect(effectiveTitleWidth(cols, saved, -100)).toBe(220);
+    expect(effectiveTitleWidth(cols, saved, Number.NaN)).toBe(220);
+
+    // Hidden columns do not contribute to the total.
+    const slim = [columnDef("title"), columnDef("year")];
+    const slimTotal = columnDef("title").width + columnDef("year").width;
+    expect(effectiveTitleWidth(slim, {}, slimTotal + 300)).toBe(titleBase + 300);
+
+    // columnWidthVars applies effectiveTitleWidth when cols and availableWidth are given.
+    const vars = columnWidthVars(saved, cols, savedTotal + 150);
+    expect(vars[columnWidthVar("title")]).toBe(`${220 + 150}px`);
+    expect(vars[TITLE_GROW_VAR]).toBe("0");
+    expect(vars[columnWidthVar("authors")]).toBe("130px");
+  });
+
+  it("persists only the resized column and discards temporary title freeze for non-title columns", () => {
+    // Clean state (no saved title): dragging authors after temporary title freeze drops title.
+    const frozen = { title: 432, authors: 158 };
+    const afterAuthors = commitColumnWidth(frozen, "authors", 158, undefined);
+    expect(afterAuthors).toEqual({ authors: 158 });
+    expect("title" in afterAuthors).toBe(false);
+    // Input object is not mutated.
+    expect(frozen).toEqual({ title: 432, authors: 158 });
+
+    // Previously saved title width: dragging another column restores the prior saved title width.
+    const afterYear = commitColumnWidth({ title: 432, authors: 158 }, "year", 64, 260);
+    expect(afterYear).toEqual({ title: 260, authors: 158, year: 64 });
+
+    // Dragging/auto-fitting title itself persists the new clamped title width.
+    expect(commitColumnWidth({ authors: 158 }, "title", 300, undefined)).toEqual({ authors: 158, title: 300 });
+    expect(commitColumnWidth({ title: 260 }, "title", 50, 260)).toEqual({ title: columnDef("title").minWidth });
+    expect(commitColumnWidth({}, "authors", 10, undefined)).toEqual({ authors: columnDef("authors").minWidth });
   });
 });
 
