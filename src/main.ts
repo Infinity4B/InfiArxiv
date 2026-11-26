@@ -6,6 +6,7 @@ import { ensureAll, forget } from "./autopdf";
 import { Discover } from "./discover";
 import { LibraryPage } from "./librarypage";
 import { openLinksExternally } from "./extlinks";
+import { suppressStrayNativeMenus } from "./nativemenu";
 import { importReport, isFileDrag, isOutside } from "./importing";
 import { openLayer } from "./keys";
 import { listenCommands, menuChanged } from "./menubar";
@@ -80,6 +81,8 @@ const quickOpen = new QuickOpen({
 });
 // Links to web pages, as in the assistant's answers, open in the browser.
 openLinksExternally();
+// WebKit's own menu ("Reload") shows only where it is of use.
+suppressStrayNativeMenus();
 
 // ------------------------------------------------------------------ shell
 

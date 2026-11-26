@@ -7,9 +7,19 @@ import { Countdown, countText, type ToastKind, ToastStack, toastLife } from "./t
 type Child = Node | string | number | false | null | undefined | Child[];
 type Attrs = Record<string, unknown> & {
   class?: string;
-  style?: Partial<CSSStyleDeclaration> | string;
+  /** Style properties; custom properties (`--name`) are set too. */
+  style?: Partial<CSSStyleDeclaration> | Record<`--${string}`, string> | string;
   dataset?: Record<string, string>;
 };
+
+/** setStyle sets el's style from an object. Custom properties go through
+ * setProperty: assigned to el.style as fields, they are silently dropped. */
+export function setStyle(el: HTMLElement, style: Record<string, string>) {
+  for (const [k, v] of Object.entries(style)) {
+    if (k.startsWith("--")) el.style.setProperty(k, v);
+    else (el.style as unknown as Record<string, string>)[k] = v;
+  }
+}
 
 /** h builds an element: h("button.primary", { onclick }, "Save"). */
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -29,7 +39,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
     for (const [k, v] of Object.entries(attrs)) {
       if (v === undefined || v === null || v === false) continue;
       if (k === "class") el.classList.add(...String(v).split(/\s+/).filter(Boolean));
-      else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+      else if (k === "style" && typeof v === "object") setStyle(el, v as Record<string, string>);
       else if (k === "dataset") Object.assign(el.dataset, v as Record<string, string>);
       else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v as EventListener);
       else if (k in el && typeof v !== "string") (el as unknown as Record<string, unknown>)[k] = v;

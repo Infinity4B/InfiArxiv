@@ -1464,12 +1464,17 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 .cat-mode-actions { display: flex; align-items: center; gap: 6px; }
 
 .tag-color-row { display: flex; align-items: center; gap: 6px; padding: 4px 2px 2px; }
-.tag-swatch {
-  width: 18px; height: 18px; padding: 0; border-radius: 50%; border: 2px solid transparent;
+/* The swatches sit in popup menus, whose `.menu button` rule (and the base
+   button rule) would give them a 30px height and a clear background: these
+   selectors outrank both, so each swatch is a filled circle. */
+.tag-color-row .tag-swatch {
+  width: 18px; height: 18px; min-width: 18px; aspect-ratio: 1; padding: 0; gap: 0;
+  border-radius: 50%; border: 2px solid transparent; box-sizing: border-box;
   background: var(--swatch, var(--muted)); flex: none; cursor: pointer;
 }
-.tag-swatch:hover { transform: scale(1.12); background: var(--swatch, var(--muted)) !important; }
-.tag-swatch.active { border-color: var(--text); box-shadow: 0 0 0 1px var(--panel) inset; }
+.tag-color-row .tag-swatch:hover:not(:disabled),
+.tag-color-row .tag-swatch:focus { transform: scale(1.12); background: var(--swatch, var(--muted)); }
+.tag-color-row .tag-swatch.active { border-color: var(--text); box-shadow: 0 0 0 1px var(--panel) inset; }
 
 /* Embedded controls in popupMenu */
 .menu-custom { padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; min-width: 210px; }

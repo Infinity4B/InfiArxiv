@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateText, isIME, setText } from "./ui";
+import { estimateText, isIME, setStyle, setText } from "./ui";
 
 describe("isIME", () => {
   it("treats keys pressed while composing as the input method's", () => {
@@ -38,6 +38,17 @@ describe("setText", () => {
     expect([writes, text]).toEqual([1, "b"]);
     setText(el, "title", "t");
     expect(el.title).toBe("t");
+  });
+});
+
+describe("setStyle", () => {
+  it("sets custom properties with setProperty and others as fields", () => {
+    const props: Record<string, string> = {};
+    const style = { width: "", setProperty: (k: string, v: string) => (props[k] = v) };
+    setStyle({ style } as unknown as HTMLElement, { "--swatch": "#dc2626", width: "18px" });
+    expect(props).toEqual({ "--swatch": "#dc2626" });
+    expect(style.width).toBe("18px");
+    expect("--swatch" in style).toBe(false);
   });
 });
 

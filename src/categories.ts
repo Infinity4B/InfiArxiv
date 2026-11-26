@@ -197,7 +197,7 @@ export function tagColorPickerRow(tagName: string, onPick?: () => void): HTMLEle
         title: c.label,
         "aria-label": `颜色：${c.label}`,
         "aria-pressed": String(selected),
-        style: { "--swatch": c.swatch } as unknown as Partial<CSSStyleDeclaration>,
+        style: { "--swatch": c.swatch },
         onclick: (e: MouseEvent) => {
           e.stopPropagation();
           void setTagColor(tagName, c.id).then(() => onPick?.());
