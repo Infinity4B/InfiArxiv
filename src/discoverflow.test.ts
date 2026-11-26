@@ -6,8 +6,12 @@ import {
   authorQuery,
   categoryQuery,
   fetchStatus,
+  hasArxivPaper,
+  isSameArxivPaper,
+  latestSort,
   libraryId,
   loadSaved,
+  parseArxivQuery,
   parseSaved,
   readLabel,
   saveSearch,
@@ -23,6 +27,28 @@ describe("libraryId", () => {
 
   it("replaces the slash of old-style IDs", () => {
     expect(libraryId("hep-th/9901001")).toBe("hep-th_9901001");
+  });
+});
+
+describe("parseArxivQuery & hasArxivPaper", () => {
+  it("recognizes arXiv IDs, stamps, and URLs", () => {
+    expect(parseArxivQuery("2401.01234v2")).toEqual({ id: "2401.01234", version: "v2", full: "2401.01234v2" });
+    expect(parseArxivQuery("arXiv:hep-th/9901001")).toEqual({ id: "hep-th/9901001", version: "", full: "hep-th/9901001" });
+    expect(parseArxivQuery("https://arxiv.org/abs/2306.14048v2")).toEqual({ id: "2306.14048", version: "v2", full: "2306.14048v2" });
+    expect(parseArxivQuery("transformer")).toBeNull();
+  });
+
+  it("matches library papers by arxivId or sanitized library id", () => {
+    const lib = [
+      { id: "2306.14048", arxivId: "2306.14048" },
+      { id: "hep-th_9901001", arxivId: "" },
+    ];
+    expect(isSameArxivPaper(lib[0]!, "2306.14048")).toBe(true);
+    expect(isSameArxivPaper(lib[1]!, "hep-th/9901001")).toBe(true);
+    expect(hasArxivPaper(lib, "2306.14048")).toBe(true);
+    expect(hasArxivPaper(lib, "hep-th/9901001")).toBe(true);
+    expect(hasArxivPaper(lib, "2401.99999")).toBe(false);
+    expect(latestSort).toBe("submittedDate");
   });
 });
 

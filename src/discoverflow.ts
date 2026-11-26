@@ -6,6 +6,41 @@ export function libraryId(arxivId: string): string {
   return arxivId.replace(/[^A-Za-z0-9._-]/g, "_");
 }
 
+export interface ArxivQueryMatch {
+  readonly id: string;
+  readonly version: string;
+  readonly full: string;
+}
+
+const ARXIV_ID_PART = "(\\d{4}\\.\\d{4,5}|[a-z-]+(?:\\.[A-Z]{2})?\\/\\d{7})(v\\d+)?";
+const BARE_ARXIV_RE = new RegExp(`^${ARXIV_ID_PART}$`, "i");
+const PREFIX_ARXIV_RE = new RegExp(`^arXiv\\s*:\\s*${ARXIV_ID_PART}$`, "i");
+const URL_ARXIV_RE = new RegExp(`^(?:https?:\\/\\/)?(?:www\\.)?arxiv\\.org\\/(?:abs|pdf|html)\\/${ARXIV_ID_PART}(?:\\.pdf)?(?:[?#].*)?$`, "i");
+
+/** parseArxivQuery recognizes an arXiv identifier, arXiv: stamp, or arxiv.org
+ * URL typed or pasted into a search box. */
+export function parseArxivQuery(raw: string): ArxivQueryMatch | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const m = URL_ARXIV_RE.exec(s) ?? PREFIX_ARXIV_RE.exec(s) ?? BARE_ARXIV_RE.exec(s);
+  if (!m) return null;
+  const id = m[1]!;
+  const version = (m[2] ?? "").toLowerCase();
+  return { id, version, full: `${id}${version}` };
+}
+
+/** isSameArxivPaper reports whether a library paper matches an arXiv ID (ignoring version). */
+export function isSameArxivPaper(paper: { id: string; arxivId?: string }, arxivId: string): boolean {
+  const lower = arxivId.toLowerCase();
+  const libId = libraryId(arxivId).toLowerCase();
+  return (paper.arxivId ?? "").toLowerCase() === lower || paper.id.toLowerCase() === libId;
+}
+
+/** hasArxivPaper reports whether any paper in the library matches the given arXiv ID. */
+export function hasArxivPaper(papers: readonly { id: string; arxivId?: string }[], arxivId: string): boolean {
+  return papers.some((p) => isSameArxivPaper(p, arxivId));
+}
+
 /** readLabel is what a card's button says, for a paper in the library or not. */
 export function readLabel(inLibrary: boolean): string {
   return inLibrary ? "继续阅读" : "阅读";

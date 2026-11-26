@@ -96,49 +96,71 @@ describe("quickOpenItems", () => {
   });
 
   it("matches titles with TeX folding, authors, arXiv IDs, tags, and fuzzy subsequences", () => {
-    const ids = (q: string) => quickOpenItems(list, [], null, q).map((x) => (x.kind === "paper" ? x.paper.id : `arxiv:${x.arxivId}`));
+    const paperIds = (q: string) =>
+      quickOpenItems(list, [], null, q)
+        .filter((x): x is Extract<typeof x, { kind: "paper" }> => x.kind === "paper")
+        .map((x) => x.paper.id);
 
     // TeX-folded title match
-    expect(ids("H2O")).toEqual(["h2o"]);
-    expect(ids("H₂O")).toEqual(["h2o"]);
-    expect(ids("h$_2$o")).toEqual(["h2o"]);
+    expect(paperIds("H2O")).toEqual(["h2o"]);
+    expect(paperIds("H₂O")).toEqual(["h2o"]);
+    expect(paperIds("h$_2$o")).toEqual(["h2o"]);
 
     // Author match
-    expect(ids("tri dao")).toEqual(["flash"]);
+    expect(paperIds("tri dao")).toEqual(["flash"]);
 
     // arXiv ID match (in library -> no discover-arxiv action)
-    expect(ids("2205.14135")).toEqual(["flash"]);
-    expect(ids("https://arxiv.org/abs/2306.14048")).toEqual(["h2o"]);
+    expect(paperIds("2205.14135")).toEqual(["flash"]);
+    expect(paperIds("https://arxiv.org/abs/2306.14048")).toEqual(["h2o"]);
 
     // Tag match
-    expect(ids("基础模型")).toEqual(["attn"]);
-    expect(ids("推理加速")).toEqual(["flash", "h2o"]);
+    expect(paperIds("基础模型")).toEqual(["attn"]);
+    expect(paperIds("推理加速")).toEqual(["flash", "h2o"]);
 
     // Multi-token across fields (author + title)
-    expect(ids("vaswani attention")).toEqual(["attn"]);
+    expect(paperIds("vaswani attention")).toEqual(["attn"]);
 
     // Fuzzy subsequence match
-    expect(ids("flshatt")).toContain("flash");
+    expect(paperIds("flshatt")).toContain("flash");
   });
 
   it("ranks title prefix above substring and gives open tabs a tie-break boost", () => {
     // "attention" is prefix of "Attention Is All You Need" and substring in "FlashAttention..."
     const items = quickOpenItems(list, [], null, "attention");
-    expect(items.map((x) => (x.kind === "paper" ? x.paper.id : ""))).toEqual(["attn", "flash"]);
+    expect(items.map((x) => (x.kind === "paper" ? x.paper.id : `${x.kind}:${x.kind === "discover-query" ? x.query : x.arxivId}`))).toEqual([
+      "attn",
+      "flash",
+      "discover-query:attention",
+    ]);
 
-    // Same tag score -> open tab ranks first.
+    // Same tag score -> open tab ranks first, discover-query stays last.
     const tagged = quickOpenItems(list, ["h2o"], null, "推理加速");
-    expect(tagged.map((x) => (x.kind === "paper" ? x.paper.id : ""))).toEqual(["h2o", "flash"]);
+    expect(tagged.map((x) => (x.kind === "paper" ? x.paper.id : x.kind))).toEqual(["h2o", "flash", "discover-query"]);
   });
 
-  it("offers discover-arxiv when querying an arXiv ID or URL not in the library", () => {
+  it("offers discover-query as the sole default-selected item on zero matches and appends it at the end when matches exist", () => {
+    // Zero matches -> only discover-query, index 0 (default selected).
+    const zero = quickOpenItems(list, [], null, "  quantum error correction  ");
+    expect(zero).toEqual([{ kind: "discover-query", query: "quantum error correction" }]);
+
+    // Has matches -> paper matches first, discover-query last (even when limit is tight).
+    const capped = quickOpenItems(list, [], null, "attention", 2);
+    expect(capped).toHaveLength(2);
+    expect(capped[0]).toMatchObject({ kind: "paper", paper: { id: "attn" } });
+    expect(capped[1]).toEqual({ kind: "discover-query", query: "attention" });
+
+    // Empty / whitespace query -> no discover-query item.
+    expect(quickOpenItems(list, [], null, "   ").some((x) => x.kind === "discover-query")).toBe(false);
+  });
+
+  it("offers discover-arxiv when querying an arXiv ID or URL not in the library (prioritized over discover-query)", () => {
     expect(quickOpenItems(list, [], null, "2401.99999")).toEqual([{ kind: "discover-arxiv", arxivId: "2401.99999" }]);
     expect(quickOpenItems(list, [], null, "https://arxiv.org/pdf/2401.99999v1.pdf")).toEqual([
       { kind: "discover-arxiv", arxivId: "2401.99999v1" },
     ]);
-    // Already in library -> no discover-arxiv item.
+    // Already in library -> no discover-arxiv and no discover-query item.
     const existing = quickOpenItems(list, [], null, "2306.14048");
-    expect(existing.some((x) => x.kind === "discover-arxiv")).toBe(false);
+    expect(existing.some((x) => x.kind === "discover-arxiv" || x.kind === "discover-query")).toBe(false);
     expect(existing[0]).toMatchObject({ kind: "paper", paper: { id: "h2o" } });
   });
 

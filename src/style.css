@@ -1614,7 +1614,19 @@ input, textarea, [contenteditable]:not([contenteditable="false"]),
 
 .lp-empty { padding: 64px 24px; text-align: center; color: var(--muted); }
 .lp-empty-box { display: flex; flex-direction: column; align-items: center; gap: 12px; }
-.lp-empty-actions { display: flex; align-items: center; gap: 8px; }
+.lp-empty-msg { max-width: 520px; overflow-wrap: anywhere; }
+.lp-empty-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.lp-discover-btn { max-width: 360px; }
+.lp-discover-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lp-discover-foot {
+  display: flex; align-items: center; justify-content: center;
+  padding: 12px 16px;
+}
+.lp-discover-link {
+  max-width: min(520px, 100%); font-size: 12px; color: var(--muted);
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.lp-discover-link:hover { color: var(--accent); }
 
 /* Popovers for tag filter & column picker */
 .lp-popover {
@@ -1992,7 +2004,8 @@ button.tag.ann-badge-pill:hover { background: color-mix(in srgb, #eab308 26%, tr
 }
 .qo-sub-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .qo-sub-tags { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.qo-arxiv > svg { color: var(--accent); flex: none; }
+.qo-arxiv > svg, .qo-discover > svg { color: var(--accent); flex: none; }
+.qo-divider { height: 1px; margin: 4px 8px; background: var(--border); flex: none; }
 .qo-enter { flex: none; font-size: 12px; color: var(--muted); }
 .qo-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
 .qo-foot {

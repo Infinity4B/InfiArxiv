@@ -58,6 +58,7 @@ const libraryPage = new LibraryPage({
   openManyInBackground: (ids) => openManyTabs(ids),
   isPaperInTab: (id) => tabs.has(id),
   openDiscover: () => searchArxiv(),
+  searchDiscover: (q) => openDiscoverSearch(q),
   searchAuthor: (author) => {
     showHome("discover");
     discover.searchAuthor(author);
@@ -74,10 +75,8 @@ const quickOpen = new QuickOpen({
   openTabIds: () => tabs.tabs.map((t) => t.paperId),
   activeTabId: () => tabs.activeId,
   openPaper: (id, opts) => openTab(id, opts),
-  discoverArxiv: (arxivId) => {
-    showHome("discover");
-    discover.searchQuery(arxivId);
-  },
+  discoverArxiv: (arxivId) => openDiscoverSearch(arxivId),
+  discoverQuery: (q) => openDiscoverSearch(q),
 });
 // Links to web pages, as in the assistant's answers, open in the browser.
 openLinksExternally();
@@ -376,6 +375,14 @@ function showHome(which: HomeView) {
 function searchArxiv() {
   showHome("discover");
   discover.focus();
+}
+
+/** openDiscoverSearch switches to the Home tab's Discover view and runs q as-is. */
+function openDiscoverSearch(q: string) {
+  const trimmed = q.trim();
+  if (!trimmed) return;
+  discover.searchQuery(trimmed);
+  showHome("discover");
 }
 
 /** deleteMany deletes selected papers with a single confirmation on the Go side. */

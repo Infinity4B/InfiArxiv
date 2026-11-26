@@ -2,6 +2,7 @@
 // BibTeX export, PDF arXiv ID detection, virtual scrolling, and tag colors.
 // Kept free of DOM dependencies so every rule is unit-tested in vitest.
 
+import { isSameArxivPaper, parseArxivQuery } from "./discoverflow";
 import type { LibraryPaper } from "./mygo";
 import { readingProgress } from "./state";
 import { texPlain } from "./texmeta";
@@ -240,8 +241,11 @@ function searchEntry(p: LibraryPaper): SearchEntry {
 }
 
 export function matchesQuery(p: LibraryPaper, rawQuery: string, noteText?: string): boolean {
-  const q = rawQuery.trim().toLowerCase();
+  const trimmed = rawQuery.trim();
+  const q = trimmed.toLowerCase();
   if (!q) return true;
+  const arxiv = parseArxivQuery(trimmed);
+  if (arxiv && isSameArxivPaper(p, arxiv.id)) return true;
   const e = searchEntry(p);
   if (e.titleRaw.includes(q) || e.authors.includes(q) || e.arxivId.includes(q) || e.abstractRaw.includes(q)) {
     return true;
