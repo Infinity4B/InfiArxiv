@@ -156,9 +156,6 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     inp.onProgress?.(++done, byPage.size);
   }
   if (inp.title) doc.setTitle(inp.title);
-  if (!inp.bilingual && inp.annotations?.length) {
-    stampAnnotationsOnDoc(doc, inp.pages, inp.annotations, (p) => p - 1);
-  }
   const translated = await doc.save();
   if (!inp.bilingual) return { translated };
 
@@ -193,8 +190,9 @@ export async function applyAnnotationsToPDF(
   annotations: readonly ExportAnnotation[],
   bilingual = false,
 ): Promise<Uint8Array> {
+  if (!bilingual) return pdfBytes;
   const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true, updateMetadata: false });
-  stampAnnotationsOnDoc(doc, pages, annotations, (p) => (bilingual ? 2 * (p - 1) : p - 1));
+  stampAnnotationsOnDoc(doc, pages, annotations, (p) => 2 * (p - 1));
   return doc.save();
 }
 

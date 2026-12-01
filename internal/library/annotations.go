@@ -38,6 +38,7 @@ var (
 type AnnotationSpan struct {
 	Segment string `json:"segment"`
 	Range   [2]int `json:"range"`
+	Text    string `json:"text,omitempty"`
 }
 
 // Annotation represents a highlight, underline, or note on either the original

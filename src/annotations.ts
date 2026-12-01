@@ -13,7 +13,7 @@ import {
   hitTestPageRects,
   normalizeColor,
   normalizeKind,
-  relocateSegmentRange,
+  relocateAnnotationSpan,
   type AnnotationColor,
   type AnnotationKind,
   type PageRect4,
@@ -47,7 +47,8 @@ export interface AnnotationHost {
   readerEl: HTMLElement;
   isSplit: () => boolean;
   hasTranslation: () => boolean;
-  onShowSide: (side: "original" | "translation") => void;
+  showsOriginal: (view: PdfView) => boolean;
+  onShowSide: (side: "original" | "translation") => Promise<void>;
   onChanged: (paperId: string, list: Annotation[], event?: { kind: "create" | "update" | "delete"; item: Annotation; prev?: Annotation }, staleIds?: ReadonlySet<string>) => void;
 }
 
@@ -153,6 +154,8 @@ export class AnnotationController {
   private items: Annotation[] = [];
   private loadSeq = 0;
   private suspended = false;
+  private jumpSeq = 0;
+  private updates = new Map<string, Promise<true | undefined>>();
   private staleIds = new Set<string>();
 
   /** CSS.highlights ranges owned by this tab, keyed by highlight name -> ranges. */
@@ -213,6 +216,7 @@ export class AnnotationController {
 
   async setPaper(paperId: string | null) {
     if (this.paperId === paperId) return;
+    this.jumpSeq++;
     this.paperId = paperId;
     this.loadSeq++;
     this.items = [];
@@ -238,6 +242,7 @@ export class AnnotationController {
 
   suspend() {
     if (this.suspended) return;
+    this.jumpSeq++;
     this.suspended = true;
     this.closeEditor();
     this.hideTooltip();
@@ -259,6 +264,8 @@ export class AnnotationController {
   }
 
   dispose() {
+    this.jumpSeq++;
+    this.paperId = null;
     this.clearFlash();
     this.closeEditor();
     this.hideTooltip();
@@ -326,7 +333,7 @@ export class AnnotationController {
           ? text.length
           : offsetFromBoundary(pieces, domRange.endContainer, domRange.endOffset, true);
       if (end > start) {
-        spans.push({ segment: idStr, range: [start, end] });
+        spans.push({ segment: idStr, range: [start, end], text: text.slice(start, end) });
       }
     }
     if (!spans.length) return null;
@@ -522,9 +529,12 @@ export class AnnotationController {
   /** jumpAndFlash scrolls to an annotation (switching side/mode if needed) and
    * flashes its highlight for ~1.6s. */
   async jumpAndFlash(annotationId: string, fallbackPage?: number) {
+    if (this.suspended || !this.paperId) return;
+    const seq = ++this.jumpSeq;
     let ann = this.items.find((a) => a.id === annotationId);
     if (!ann && this.paperId) {
       await this.reload();
+      if (seq !== this.jumpSeq) return;
       ann = this.items.find((a) => a.id === annotationId);
     }
     if (!ann) {
@@ -534,13 +544,15 @@ export class AnnotationController {
     }
 
     if (ann.side === "translation" && this.host.hasTranslation()) {
-      this.host.onShowSide("translation");
+      await this.host.onShowSide("translation");
     } else if (ann.side === "original") {
-      this.host.onShowSide("original");
+      await this.host.onShowSide("original");
     }
 
+    if (seq !== this.jumpSeq) return;
     const view = ann.side === "translation" && this.host.isSplit() ? this.host.right : this.host.left;
     await view.ready;
+    if (seq !== this.jumpSeq) return;
 
     if (ann.side === "original" && ann.rects?.length) {
       const box = boundingPageBox(ann.rects as PageRect4[]);
@@ -587,10 +599,7 @@ export class AnnotationController {
   // --------------------------------------------------- original rendering
 
   private renderOriginalPage(view: PdfView, page: number, div: HTMLElement) {
-    const showsOriginal = view === this.host.left;
-    if (!showsOriginal) return;
-
-    const anns = this.items.filter((a) => !a.deleted && a.side === "original" && a.page === page && a.rects?.length);
+    const anns = this.host.showsOriginal(view) ? this.items.filter((a) => !a.deleted && a.side === "original" && a.page === page && a.rects?.length) : [];
     const layerMap = this.ensureLayerMap(this.origLayers, view);
     const badgeMap = this.ensureLayerMap(this.origBadgeLayers, view);
 
@@ -707,28 +716,25 @@ export class AnnotationController {
       const annRanges: Range[] = [];
       let allStale = true;
 
-      for (const sp of spans) {
+      for (const [index, sp] of spans.entries()) {
         const blockNum = Number(sp.segment);
-        const blockEl = ov.block(blockNum);
-        const rawText = doc.items.get(blockNum);
-        if (blockEl?.isConnected) {
-          const { text } = collectBlockPieces(blockEl);
-          const resolved = relocateSegmentRange(text, [sp.range[0]!, sp.range[1]!], ann.text);
-          if (!resolved.stale) {
-            allStale = false;
-            const domRange = blockOffsetsToRange(blockEl, resolved.range[0], resolved.range[1]);
-            if (domRange) {
-              annRanges.push(domRange);
-              this.addHighlightRange(groupName, domRange);
-              if (ann.id === this.flashId) this.addHighlightRange("ann-flash", domRange);
-            }
-          }
-        } else if (rawText !== undefined) {
-          const resolved = relocateSegmentRange(rawText, [sp.range[0]!, sp.range[1]!], ann.text);
-          if (!resolved.stale) allStale = false;
+        const el = ov.block(blockNum);
+        const block = el?.isConnected ? el : null;
+        const text = block ? collectBlockPieces(block).text : doc.items.get(blockNum);
+        if (text === undefined) continue;
+        const resolved = relocateAnnotationSpan(text, sp, ann.text, index, spans.length);
+        if (resolved.stale) continue;
+        allStale = false;
+        if (!block) continue;
+        const domRange = blockOffsetsToRange(block, ...resolved.range);
+        if (domRange) {
+          annRanges.push(domRange);
+          this.addHighlightRange(groupName, domRange);
+          if (ann.id === this.flashId) this.addHighlightRange("ann-flash", domRange);
         }
       }
 
+      this.staleIds.delete(ann.id);
       if (allStale && (spans.some((sp) => doc.items.has(Number(sp.segment))) || spans.some((sp) => !doc.blocks[Number(sp.segment)]))) {
         this.staleIds.add(ann.id);
       }
@@ -906,7 +912,7 @@ export class AnnotationController {
 
     const pageEl = el.closest<HTMLElement>(".page[data-page-number]");
     const page = Number(pageEl?.dataset.pageNumber);
-    if (!pageEl || !page || view !== this.host.left) return null;
+    if (!pageEl || !page || !this.host.showsOriginal(view)) return null;
     const size = view.pageSize(page) ?? this.doc?.pages[page - 1];
     if (!size) return null;
     const pageBox = pageEl.getBoundingClientRect();
@@ -927,6 +933,28 @@ export class AnnotationController {
     return null;
   }
 
+  private async saveUpdate(paperId: string, annId: string, patch: Partial<Pick<Annotation, "kind" | "color" | "comment">>) {
+    const key = JSON.stringify([paperId, annId]);
+    const save = async (): Promise<true | undefined> => {
+      const prev = this.items.find((item) => item.id === annId);
+      if (!prev || this.paperId !== paperId) return;
+      const saved = await run(() => AnnotationsService.save(paperId, { ...prev, ...patch }));
+      if (!saved || this.paperId !== paperId) return;
+      this.upsertLocal(saved);
+      this.refreshAll();
+      this.host.onChanged(paperId, this.items, { kind: "update", item: saved, prev }, this.staleIds);
+      return true;
+    };
+    const pending = this.updates.get(key);
+    const update = (pending ?? Promise.resolve()).then(save, save);
+    this.updates.set(key, update);
+    try {
+      return await update;
+    } finally {
+      if (this.updates.get(key) === update) this.updates.delete(key);
+    }
+  }
+
   private openAnnotationEditor(ann: Annotation, anchorRect: DOMRect) {
     const id = this.paperId;
     if (!id) return;
@@ -940,25 +968,16 @@ export class AnnotationController {
     });
     ta.value = ann.comment ?? "";
 
-    const saveUpdate = async (next: { color?: AnnotationColor; kind?: AnnotationKind; comment?: string }, closeAfter = false) => {
-      const prev = { ...ann };
-      const updatedReq: Annotation = {
-        ...ann,
-        color: next.color ?? color,
-        kind: next.kind ?? kind,
-        comment: next.comment !== undefined ? next.comment : ta.value.trim(),
-      };
-      const saved = await run(() => AnnotationsService.save(id, updatedReq));
-      if (!saved || this.paperId !== id) return;
-      ann = saved;
-      this.upsertLocal(saved);
-      this.refreshAll();
-      this.host.onChanged(id, this.items, { kind: "update", item: saved, prev }, this.staleIds);
-      if (closeAfter) this.closeEditor();
+    const saveUpdate = async (next: Partial<Pick<Annotation, "kind" | "color" | "comment">>, closeAfter = false) => {
+      const patch = { comment: ta.value.trim(), ...next };
+      const saved = await this.saveUpdate(id, ann.id, patch);
+      if (saved && closeAfter && this.editEl.contains(ta)) this.closeEditor();
     };
 
     const deleteCurrent = async () => {
-      const prev = { ...ann };
+      await this.updates.get(JSON.stringify([id, ann.id]));
+      const prev = this.items.find((item) => item.id === ann.id);
+      if (!prev || this.paperId !== id) return;
       const ok = await run(() => AnnotationsService.delete(id, ann.id).then(() => true));
       if (!ok || this.paperId !== id) return;
       this.items = this.items.filter((x) => x.id !== ann.id);

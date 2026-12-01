@@ -7,6 +7,7 @@ import {
   hitTestPageRects,
   mergeLineRects,
   pageRectToViewportRect,
+  relocateAnnotationSpan,
   relocateSegmentRange,
   removeAnnotationFromNote,
   upsertAnnotationInNote,
@@ -77,6 +78,32 @@ describe("relocateSegmentRange", () => {
   it("marks stale instead of dropping when text no longer matches", () => {
     const res = relocateSegmentRange("完全无关的新段落内容。", [2, 8], "高效的注意力机制");
     expect(res).toEqual({ range: [2, 8], relocated: false, stale: true });
+  });
+});
+
+describe("relocateAnnotationSpan", () => {
+  it("uses the saved per-span text for a multi-block selection", () => {
+    const quote = "第一段摘录 第二段摘录 第三段摘录";
+    const spans = [
+      { range: [0, 4], text: "第一段摘录" },
+      { range: [0, 4], text: "第二段摘录" },
+      { range: [0, 4], text: "第三段摘录" },
+    ];
+    expect(spans.map((span, i) => relocateAnnotationSpan(span.text!, span, quote, i, spans.length).stale)).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("keeps unchanged historical multi-block spans valid without per-span text", () => {
+    const quote = "第一段 第二段 第三段";
+    const spans = [{ range: [0, 3] }, { range: [0, 3] }, { range: [0, 3] }];
+    expect(spans.map((span, i) => relocateAnnotationSpan(["第一段", "第二段", "第三段"][i]!, span, quote, i, spans.length).stale)).toEqual([
+      false,
+      false,
+      false,
+    ]);
   });
 });
 
