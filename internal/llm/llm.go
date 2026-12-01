@@ -91,7 +91,7 @@ var httpClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http
 		return nil
 	}
 	prev := via[len(via)-1].URL
-	if !strings.EqualFold(prev.Hostname(), req.URL.Hostname()) || (prev.Scheme == "https" && req.URL.Scheme != "https") {
+	if !strings.EqualFold(prev.Host, req.URL.Host) || (prev.Scheme == "https" && req.URL.Scheme != "https") {
 		return http.ErrUseLastResponse
 	}
 	if err := ValidateBaseURL(req.URL.Scheme + "://" + req.URL.Host); err != nil {

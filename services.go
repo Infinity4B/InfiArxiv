@@ -308,7 +308,7 @@ func (s *LibraryService) AddArxiv(ctx context.Context, meta arxiv.Paper) (librar
 	if err != nil {
 		return library.Paper{}, err
 	}
-	if !library.ValidID(library.IDForArxiv(meta.ID)) {
+	if id, _, ok := arxiv.ParseID(meta.ID); !ok || id != meta.ID {
 		return library.Paper{}, errors.New("论文 ID 无效")
 	}
 	id := library.IDForArxiv(meta.ID)

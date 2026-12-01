@@ -295,6 +295,11 @@ func (l *Library) Has(id string) bool {
 // AddArxiv records an arXiv paper whose PDF is already at pdfPath, moving
 // the file into the library.
 func (l *Library) AddArxiv(meta arxiv.Paper, pdfPath string) (Paper, error) {
+	if strings.Contains(meta.ID, "/") || strings.Contains(meta.ID, "\\") {
+		if id, _, ok := arxiv.ParseID(meta.ID); !ok || id != meta.ID {
+			return Paper{}, errors.New("论文 ID 无效")
+		}
+	}
 	id := IDForArxiv(meta.ID)
 	if !validID(id) {
 		return Paper{}, errors.New("论文 ID 无效")

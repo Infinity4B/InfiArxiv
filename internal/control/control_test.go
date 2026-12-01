@@ -400,4 +400,11 @@ func TestResolveDataDirAndStorage(t *testing.T) {
 	if sock != SocketPath(longDir) {
 		t.Error("SocketPath(longDir) is not deterministic")
 	}
+	info, err := os.Stat(filepath.Dir(sock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Errorf("fallback socket directory mode = %o, want 700", info.Mode().Perm())
+	}
 }

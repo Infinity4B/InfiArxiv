@@ -98,6 +98,9 @@ func TestSyncPasswordStaysOutOfTheSettingsFile(t *testing.T) {
 	if saved, _ = again.SaveSync(again.Get().Sync, "", false); !saved.HasPassword {
 		t.Error("password lost")
 	}
+	if saved, _ = again.SaveSync(SyncSettings{URL: "https://other.example.com/dav", Username: "me"}, "", false); saved.HasPassword {
+		t.Error("password survived a WebDAV origin change")
+	}
 	if saved, _ = again.SaveSync(again.Get().Sync, "", true); saved.HasPassword || keys[syncPasswordKey] != "" {
 		t.Error("password not cleared")
 	}

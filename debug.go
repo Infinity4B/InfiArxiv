@@ -32,22 +32,7 @@ func startDebugServer(win *mygo.Window) {
 	mux := http.NewServeMux()
 	guard := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host, _, _ := net.SplitHostPort(r.Host)
-			if host == "" {
-				host = r.Host
-			}
-			if host != "127.0.0.1" && host != "localhost" && host != "[::1]" && host != "::1" {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-			if origin := r.Header.Get("Origin"); origin != "" {
-				u, err := neturl.Parse(origin)
-				if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
-					http.Error(w, "forbidden", http.StatusForbidden)
-					return
-				}
-			}
-			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			if !debugRequestAllowed(r) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
@@ -103,4 +88,21 @@ func startDebugServer(win *mygo.Window) {
 			log.Printf("debug: %v", err)
 		}
 	}()
+}
+
+func debugRequestAllowed(r *http.Request) bool {
+	host, _, _ := net.SplitHostPort(r.Host)
+	if host == "" {
+		host = r.Host
+	}
+	if host != "127.0.0.1" && host != "localhost" && host != "[::1]" && host != "::1" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := neturl.Parse(origin)
+		if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
+			return false
+		}
+	}
+	return r.Header.Get("Sec-Fetch-Site") != "cross-site"
 }

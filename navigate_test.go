@@ -44,4 +44,9 @@ func TestAllowedInternalURL(t *testing.T) {
 			t.Errorf("allowedInternalURL(%q) = true", raw)
 		}
 	}
+	for _, raw := range []string{"http://evil.example/", "https://evil.example/"} {
+		if allowedInternalURL(raw, "") {
+			t.Errorf("allowedInternalURL(%q, empty own) = true", raw)
+		}
+	}
 }
