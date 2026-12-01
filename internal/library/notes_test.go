@@ -33,6 +33,22 @@ func testLibWithPaper(t *testing.T) (*Library, Paper) {
 	return lib, p
 }
 
+func TestIsNoteConflictNameNumbered(t *testing.T) {
+	for _, name := range []string{
+		"notes (冲突 Mac-mini 2026-11-10 150405).md",
+		"notes (冲突 远端 2026-11-10 150405) 2.md",
+	} {
+		if !IsNoteConflictName(name) {
+			t.Errorf("IsNoteConflictName(%q) = false", name)
+		}
+	}
+	for _, name := range []string{"notes.md", "notes (冲突 ).md", "notes (冲突 host).md/extra"} {
+		if IsNoteConflictName(name) {
+			t.Errorf("IsNoteConflictName(%q) = true", name)
+		}
+	}
+}
+
 func TestNoteReadWriteAndConflict(t *testing.T) {
 	lib, p := testLibWithPaper(t)
 

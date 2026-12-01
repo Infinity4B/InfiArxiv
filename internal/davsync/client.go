@@ -221,7 +221,13 @@ type multistatus struct {
 // itself), "1" (its entries) or "infinity" (all below it). The folder is
 // among them. A server that will not list to depth infinity gives ErrDepth.
 func (c *Client) List(ctx context.Context, rel, depth string) ([]Entry, error) {
-	resp, err := c.do(ctx, "PROPFIND", rel, true, strings.NewReader(propfindBody), int64(len(propfindBody)), map[string]string{
+	return c.propfind(ctx, rel, true, depth)
+}
+
+// propfind sends a PROPFIND request. Files must not have a trailing slash on
+// strict WebDAV servers, while directory listings do.
+func (c *Client) propfind(ctx context.Context, rel string, dir bool, depth string) ([]Entry, error) {
+	resp, err := c.do(ctx, "PROPFIND", rel, dir, strings.NewReader(propfindBody), int64(len(propfindBody)), map[string]string{
 		"Depth":        depth,
 		"Content-Type": "application/xml; charset=utf-8",
 	})
@@ -236,7 +242,7 @@ func (c *Client) List(ctx context.Context, rel, depth string) ([]Entry, error) {
 		return nil, statusError("PROPFIND", rel, resp)
 	}
 	var ms multistatus
-	if err := xml.NewDecoder(resp.Body).Decode(&ms); err != nil {
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&ms); err != nil {
 		if ctx.Err() != nil {
 			return nil, ErrCanceled
 		}
@@ -255,13 +261,19 @@ func (c *Client) List(ctx context.Context, rel, depth string) ([]Entry, error) {
 				continue
 			}
 			found = true
-			e.Dir = ps.Prop.ResourceType.Collection != nil
+			if ps.Prop.ResourceType.Collection != nil {
+				e.Dir = true
+			}
 			if n, err := strconv.ParseInt(strings.TrimSpace(ps.Prop.Length), 10, 64); err == nil {
 				e.Size = n
 			}
-			e.ETag = strings.TrimSpace(ps.Prop.ETag)
-			if t, err := http.ParseTime(strings.TrimSpace(ps.Prop.Modified)); err == nil {
-				e.Modified = t
+			if etag := strings.TrimSpace(ps.Prop.ETag); etag != "" {
+				e.ETag = etag
+			}
+			if modified := strings.TrimSpace(ps.Prop.Modified); modified != "" {
+				if t, err := http.ParseTime(modified); err == nil {
+					e.Modified = t
+				}
 			}
 		}
 		if found || len(r.Propstat) == 0 {
@@ -273,7 +285,7 @@ func (c *Client) List(ctx context.Context, rel, depth string) ([]Entry, error) {
 
 // Stat returns the entry at rel, or an error IsNotFound tells.
 func (c *Client) Stat(ctx context.Context, rel string) (Entry, error) {
-	list, err := c.List(ctx, rel, "0")
+	list, err := c.propfind(ctx, rel, false, "0")
 	if err != nil {
 		return Entry{}, err
 	}

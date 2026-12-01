@@ -1536,17 +1536,17 @@ func (r *run) syncCategories() error {
 	if merged == nil {
 		merged = []string{}
 	}
-	if err := r.st.update(func(s *State) { s.Categories = merged }); err != nil {
-		return err
-	}
 	if remoteData != nil && slices.Equal(merged, remote) {
-		return nil
+		return r.st.update(func(s *State) { s.Categories = merged })
 	}
 	data, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err
 	}
-	return r.putRootFile(library.CategoriesFile, data)
+	if err := r.putRootFile(library.CategoriesFile, data); err != nil {
+		return err
+	}
+	return r.st.update(func(s *State) { s.Categories = merged })
 }
 
 // MergeList merges two versions of a list of names that were base at the
@@ -1554,6 +1554,15 @@ func (r *run) syncCategories() error {
 // to remote follow those of local. Without trust in base, nothing counts
 // as removed.
 func MergeList(base, local, remote []string, trust bool) []string {
+	if trust && slices.Equal(local, base) {
+		out := make([]string, 0, len(remote))
+		for _, n := range remote {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
 	removed := func(name string, side []string) bool {
 		return trust && slices.Contains(base, name) && !slices.Contains(side, name)
 	}
@@ -1610,17 +1619,17 @@ func (r *run) syncTagColors() error {
 	if merged == nil {
 		merged = map[string]string{}
 	}
-	if err := r.st.update(func(s *State) { s.TagColors = merged }); err != nil {
-		return err
-	}
 	if remoteData != nil && maps.Equal(merged, remote) {
-		return nil
+		return r.st.update(func(s *State) { s.TagColors = merged })
 	}
 	data, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err
 	}
-	return r.putRootFile(library.TagColorsFile, data)
+	if err := r.putRootFile(library.TagColorsFile, data); err != nil {
+		return err
+	}
+	return r.st.update(func(s *State) { s.TagColors = merged })
 }
 
 // MergeMap merges two versions of a string map that were base at the last

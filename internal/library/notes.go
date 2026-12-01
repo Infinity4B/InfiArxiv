@@ -49,6 +49,7 @@ type ExportNoteResult struct {
 var (
 	noteImageNameRE = regexp.MustCompile(`^note-[0-9a-f]{12}\.(png|jpg|gif|webp)$`)
 	noteImageRefRE  = regexp.MustCompile(`note-[0-9a-f]{12}\.(?:png|jpg|gif|webp)`)
+	noteConflictRE  = regexp.MustCompile(`^notes \(冲突 [^/\\]+\)(?: \d+)?\.md$`)
 )
 
 // NoteHash returns the SHA-256 hex digest of raw note bytes.
@@ -65,8 +66,7 @@ func IsNoteImageName(name string) bool {
 // IsNoteConflictName reports whether name is a WebDAV conflict copy of notes.md,
 // formatted by davsync.ConflictName as "notes (冲突 ...).md".
 func IsNoteConflictName(name string) bool {
-	return strings.HasPrefix(name, "notes (冲突 ") && strings.HasSuffix(name, ").md") &&
-		!strings.ContainsAny(name, `/\`)
+	return noteConflictRE.MatchString(name)
 }
 
 // ExtractNoteImages returns all unique note image filenames referenced in markdown,
