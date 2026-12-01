@@ -230,12 +230,13 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
  * the export covers. Null for white paper or none to be sure of. */
 async function backdrops(pdf: pdfjs.PDFDocumentProxy, n: number, boxes: Rect[]): Promise<(RGB | null)[]> {
   const page = await pdf.getPage(n);
+  let canvas: HTMLCanvasElement | undefined;
   try {
     const unit = page.getViewport({ scale: 1 });
     const size = pixelSize(unit.width, unit.height);
     if (!size) return boxes.map(() => null);
     const vp = page.getViewport({ scale: size.k });
-    const canvas = document.createElement("canvas");
+    canvas = document.createElement("canvas");
     canvas.width = size.width;
     canvas.height = size.height;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -245,6 +246,7 @@ async function backdrops(pdf: pdfjs.PDFDocumentProxy, n: number, boxes: Rect[]):
     const k = size.k;
     return boxes.map((b) => colorAt(img, { x: b.x * k, y: b.y * k, w: b.w * k, h: b.h * k }));
   } finally {
+    if (canvas) canvas.width = canvas.height = 0;
     page.cleanup();
   }
 }
@@ -287,6 +289,10 @@ function render(inp: WorkerInput, backdrop: Backdrops): Promise<{ translated: st
       worker.terminate();
       if (started) reject(new Error(e.message || "生成 PDF 时出错"));
       else inPage(inp, backdrop).then(resolve, reject);
+    };
+    worker.onmessageerror = () => {
+      worker.terminate();
+      reject(new Error("生成 PDF 时消息传输失败"));
     };
   });
 }

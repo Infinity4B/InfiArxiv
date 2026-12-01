@@ -582,7 +582,7 @@ export function matchLinks(text: string, links: PageLink[], source?: string): Li
   // Formulas and tags are never linked, nor linked across: they become
   // blanks of their length, so that places stay those of the text.
   const blank = (m: string) => "\u0001".repeat(m.length);
-  const plain = text.replace(INLINE_MATH, blank).replace(TAG, blank);
+  const plain = matchingText(text, blank);
   const anchors = links.map(anchorOf);
   // The links of a citation by authors and year are one: its names' and
   // its year's, to one target. Where the year's names run on before the
@@ -635,15 +635,35 @@ const CLOSE = 0xe000;
 const OPEN = 0xe100;
 const MARK = /[\uE000-\uEFFF]/;
 const MARKS = /[\uE000-\uEFFF]/g;
+const PROTECTED = /[\u{F0000}-\u{F0FFF}]/gu;
+const protectPUA = (s: string) => s.replace(MARKS, (c) => String.fromCodePoint(0xf0000 + c.charCodeAt(0) - 0xe000));
+const restorePUA = (s: string) => s.replace(PROTECTED, (c) => String.fromCharCode(0xe000 + c.codePointAt(0)! - 0xf0000));
+
+/** Masks formulas and code spans while preserving source offsets for matching. */
+function matchingText(text: string, blank: (s: string) => string): string {
+  const hidden: [number, number][] = [...text.matchAll(/<code>[\s\S]*?<\/code>/g)].map((m) => [m.index, m.index + m[0].length]);
+  const covered = (a: number, b: number) => hidden.some(([x, y]) => a < y && b > x);
+  let out = text.replace(TAG, blank);
+  for (const m of text.matchAll(INLINE_MATH)) {
+    if (!covered(m.index, m.index + m[0].length)) out = out.slice(0, m.index) + blank(m[0]) + out.slice(m.index + m[0].length);
+  }
+  for (const [a, b] of hidden) out = out.slice(0, a) + blank(text.slice(a, b)) + out.slice(b);
+  return out;
+}
 
 /** markLinks puts the marks of spans into a translation. */
 export function markLinks(text: string, spans: LinkSpan[]): string {
+  const original = text;
+  text = protectPUA(text);
+  const shift = (i: number) => original.slice(0, i).match(MARKS)?.length ?? 0;
   let out = "";
   let last = 0;
   for (const s of [...spans].sort((a, b) => a.start - b.start)) {
-    if (s.start < last || s.link > 0xeff) continue;
-    out += text.slice(last, s.start) + String.fromCharCode(OPEN + s.link) + text.slice(s.start, s.end) + String.fromCharCode(CLOSE);
-    last = s.end;
+    const start = s.start + shift(s.start);
+    const end = s.end + shift(s.end);
+    if (start < last || s.link > 0xeff) continue;
+    out += text.slice(last, start) + String.fromCharCode(OPEN + s.link) + text.slice(start, end) + String.fromCharCode(CLOSE);
+    last = end;
   }
   return out + text.slice(last);
 }
@@ -657,11 +677,11 @@ export interface LinkState {
  * state where the text before it left off, and leaves the state where it
  * ends. */
 export function linkParts(text: string, state: LinkState): { text: string; link?: number }[] {
-  if (!MARK.test(text)) return [{ text, ...(state.link !== undefined ? { link: state.link } : {}) }];
+  if (!MARK.test(text)) return [{ text: restorePUA(text), ...(state.link !== undefined ? { link: state.link } : {}) }];
   const out: { text: string; link?: number }[] = [];
   let last = 0;
   const flush = (end: number) => {
-    if (end > last) out.push({ text: text.slice(last, end), ...(state.link !== undefined ? { link: state.link } : {}) });
+    if (end > last) out.push({ text: restorePUA(text.slice(last, end)), ...(state.link !== undefined ? { link: state.link } : {}) });
   };
   for (const m of text.matchAll(MARKS)) {
     flush(m.index);
@@ -675,4 +695,4 @@ export function linkParts(text: string, state: LinkState): { text: string; link?
 }
 
 /** stripLinks takes the marks out of marked text. */
-export const stripLinks = (text: string) => text.replace(MARKS, "");
+export const stripLinks = (text: string) => restorePUA(text.replace(MARKS, ""));

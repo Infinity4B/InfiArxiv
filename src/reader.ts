@@ -1467,24 +1467,27 @@ export class Reader {
     const p = this.paper;
     const tr = this.translation();
     if (!p || !tr || tr.partial || this.saving) return;
+    const paperId = p.id;
+    const doc = this.left.document;
+    const origAnns = bilingual && this.exportIncludeAnnotations
+      ? this.annotations.annotations.filter((a) => !a.deleted && a.side === "original" && a.rects?.length)
+      : [];
     this.saving = true;
     const note = missing(tr, bilingual) || remakes(tr) ? toast("正在生成 PDF…", "info", 60000) : () => {};
     try {
       const paper = await ensurePDF(p.id, tr.language, { bilingual, urgent: true });
+      if (this.paper?.id !== paperId || this.left.document !== doc) throw new Error("阅读器已切换");
       note();
       const t = paper?.translations.find((x) => x.language === tr.language);
       const file = bilingual ? t?.bilingual : t?.file;
       if (!paper || !file) throw new Error("译文尚未完成");
       const suffix = bilingual ? "对照版" : languageNames[tr.language] ?? tr.language;
       const outName = `${p.arxivId ? p.arxivId + " " : ""}${texPlain(p.title)}（${suffix}）`;
-      const origAnns = bilingual && this.exportIncludeAnnotations
-        ? this.annotations.annotations.filter((a) => !a.deleted && a.side === "original" && a.rects?.length)
-        : [];
-      if (origAnns.length > 0 && this.left.document) {
+      if (origAnns.length > 0 && doc) {
         const resp = await fetch(paperURL(p.id, file));
         if (!resp.ok) throw new Error(`读取 PDF 失败（HTTP ${resp.status}）`);
         const raw = new Uint8Array(await resp.arrayBuffer());
-        const doc = this.left.document;
+        if (this.paper?.id !== paperId || this.left.document !== doc) throw new Error("阅读器已切换");
         const pages: Pick<ExportPage, "transform">[] = [];
         for (let i = 1; i <= doc.numPages; i++) {
           const pg = await doc.getPage(i);
@@ -2261,6 +2264,8 @@ export class Reader {
     this.setPeek(false);
     this.press.reset();
     this.hidePopover();
+    this.ovLeft.onStripChange = null;
+    this.ovRight.onStripChange = null;
     this.reset();
     clearTimeout(this.splitTimer);
     clearTimeout(this.saveTimer);
@@ -2406,6 +2411,15 @@ export function popupMenu(at: HTMLElement | { x: number; y: number }, items: Men
   }
   menu.style.top = `${Math.max(8, y)}px`;
   menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - w - 8))}px`;
-  setTimeout(() => document.addEventListener("mousedown", onDown, true));
+  let closed = false;
+  const originalClose = close;
+  close = () => {
+    if (closed) return;
+    closed = true;
+    originalClose();
+  };
+  setTimeout(() => {
+    if (!closed && menu.isConnected) document.addEventListener("mousedown", onDown, true);
+  });
   if (byKeyboard()) buttons.find((b) => !b.hasAttribute("aria-disabled"))?.focus();
 }

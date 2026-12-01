@@ -196,19 +196,25 @@ export function keepImages(div: HTMLElement, coords: ArrayLike<number> | null, o
   if (!on || !coords?.length || !wrapper) {
     prev?.cancel();
     jobs.delete(div);
-    wrapper?.querySelector(`:scope > .${LAYER}`)?.remove();
+    const old = wrapper?.querySelector<HTMLElement>(`:scope > .${LAYER}`);
+    old?.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => (c.width = c.height = 0));
+    old?.remove();
     return;
   }
   const src = wrapper.querySelector<HTMLCanvasElement>(":scope > canvas:not(.detailView):not(.peek-canvas):not(.peek-detail-canvas)");
   if (!src?.width || !src.height) {
     prev?.cancel();
     jobs.delete(div);
-    wrapper.querySelector(`:scope > .${LAYER}`)?.remove();
+    const old = wrapper.querySelector<HTMLElement>(`:scope > .${LAYER}`);
+    old?.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => (c.width = c.height = 0));
+    old?.remove();
     return;
   }
   if (prev && !prev.cancelled && prev.canvas === src && prev.coords === coords) return;
   prev?.cancel();
-  wrapper.querySelector(`:scope > .${LAYER}`)?.remove();
+  const old = wrapper.querySelector<HTMLElement>(`:scope > .${LAYER}`);
+  old?.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => (c.width = c.height = 0));
+  old?.remove();
 
   const W = src.width;
   const H = src.height;

@@ -149,7 +149,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
       if (c) page.drawRectangle({ x: l.cover.x, y: vp.height - l.cover.y - l.cover.h, width: l.cover.w, height: l.cover.h, color: rgb(c[0] / 255, c[1] / 255, c[2] / 255) });
       const set = drawBlock(page, vp.height, l.b, l, l.links);
       covers.push(l.cover);
-      for (const k of set.links) placed.push({ link: l.links[k.link]!, rect: k.rect });
+      for (const k of set.links) if (k.link >= 0 && k.link < l.links.length) placed.push({ link: l.links[k.link]!, rect: k.rect });
     }
     page.pushOperators(setCharacterSpacing(0), popGraphicsState());
     relink(page, vp.transform, covers, placed);
@@ -559,7 +559,7 @@ interface Run {
   link?: number;
 }
 
-const greek: Record<string, string> = {
+const greek: Record<string, string> = Object.assign(Object.create(null), {
   alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η", theta: "θ",
   vartheta: "ϑ", iota: "ι", kappa: "κ", varkappa: "ϰ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", omicron: "ο", pi: "π",
   varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ",
@@ -567,8 +567,8 @@ const greek: Record<string, string> = {
   Sigma: "Σ", Upsilon: "Υ", Phi: "Φ", Psi: "Ψ", Omega: "Ω",
   varGamma: "Γ", varDelta: "Δ", varTheta: "Θ", varLambda: "Λ", varXi: "Ξ", varPi: "Π", varSigma: "Σ",
   varUpsilon: "Υ", varPhi: "Φ", varPsi: "Ψ", varOmega: "Ω",
-};
-const symbols: Record<string, string> = {
+});
+const symbols: Record<string, string> = Object.assign(Object.create(null), {
   // Relations.
   le: "≤", leq: "≤", ge: "≥", geq: "≥", leqslant: "⩽", geqslant: "⩾", leqq: "≦", geqq: "≧", ll: "≪", gg: "≫",
   lll: "⋘", ggg: "⋙", ne: "≠", neq: "≠", approx: "≈", approxeq: "≊", sim: "∼", simeq: "≃", cong: "≅",
@@ -611,7 +611,7 @@ const symbols: Record<string, string> = {
   "%": "%", "#": "#", "&": "&", _: "_", "{": "{", "}": "}", $: "$", "\\": " ",
   quad: " ", qquad: "  ", ",": " ", ";": " ", ":": " ", ">": " ", " ": " ", "!": "", "/": "", "-": "",
   thinspace: " ", medspace: " ", thickspace: " ", enspace: " ", enskip: " ", negthinspace: "", negmedspace: "",
-};
+});
 /** Operators set as their names. */
 const named = new Set([
   "log", "ln", "lg", "exp", "max", "min", "arg", "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh",
@@ -622,10 +622,10 @@ const named = new Set([
 named.forEach((n) => (symbols[n] = n));
 symbols.bmod = "mod";
 /** \not before these. */
-const negated: Record<string, string> = {
+const negated: Record<string, string> = Object.assign(Object.create(null), {
   in: "∉", ni: "∌", "=": "≠", "<": "≮", ">": "≯", le: "≰", leq: "≰", ge: "≱", geq: "≱", subset: "⊄", supset: "⊅",
   subseteq: "⊈", supseteq: "⊉", equiv: "≢", sim: "≁", approx: "≉", mid: "∤", parallel: "∦", exists: "∄",
-};
+});
 /** Commands without a mark of their own: sizes and styles of the text
  * after them. \left and \right leave their delimiter. */
 const dropped = new Set([
@@ -636,7 +636,7 @@ const dropped = new Set([
   "mathclose", "mathinner", "small", "footnotesize", "scriptsize", "tiny", "normalsize", "large", "Large",
 ]);
 /** Commands whose argument is not set: \hspace{1em} stands for a space. */
-const consumed: Record<string, string> = { label: "", hspace: " ", vspace: "", phantom: "", hphantom: "", vphantom: "", color: "", begin: "", end: "", tag: "" };
+const consumed: Record<string, string> = Object.assign(Object.create(null), { label: "", hspace: " ", vspace: "", phantom: "", hphantom: "", vphantom: "", color: "", begin: "", end: "", tag: "" });
 /** Commands that set their argument as it is. */
 const wrappers = new Set([
   "text", "textrm", "textnormal", "textup", "textsf", "texttt", "textit", "textsl", "textsc", "emph", "mbox", "hbox",
