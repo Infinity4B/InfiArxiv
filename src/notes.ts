@@ -965,6 +965,18 @@ export class NotesPanel {
     );
   }
 
+  private async appendConflictCopy(id: string, selected: NoteConflict): Promise<boolean> {
+    const ok = await this.appendMarkdown(id, selected.text);
+    if (!ok || this.paperId !== id) return false;
+    const updated = await NotesService.deleteConflict(id, selected.name);
+    if (this.paperId === id) {
+      this.conflicts = updated.conflicts ?? [];
+      this.renderBanners();
+    }
+    toast("已将冲突副本追加到笔记末尾并删除副本", "success", 2800);
+    return true;
+  }
+
   private openSyncConflictModal(conflict: NoteConflict) {
     const id = this.paperId;
     if (!id) return;
@@ -1024,15 +1036,7 @@ export class NotesPanel {
             {
               type: "button",
               onclick: () => void run(async () => {
-                const ok = await this.appendMarkdown(id, selected.text);
-                if (!ok || this.paperId !== id) return;
-                const updated = await NotesService.deleteConflict(id, selected.name);
-                if (this.paperId === id) {
-                  this.conflicts = updated.conflicts ?? [];
-                  this.renderBanners();
-                }
-                toast("已将冲突副本追加到笔记末尾并删除副本", "success", 2800);
-                close();
+                if (await this.appendConflictCopy(id, selected)) close();
               }),
             },
             "追加副本到末尾",
