@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -116,6 +117,8 @@ type Library struct {
 	annCounts  map[string]annCount
 	annDecodes atomic.Int64
 }
+
+var renameFile = os.Rename
 
 // Open loads the library in the folder root, creating it when absent.
 func Open(root string) (*Library, error) {
@@ -337,12 +340,13 @@ func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
 	}
 	dest := filepath.Join(dir, p.File)
 	if move {
-		if err := os.Rename(src, dest); err != nil {
+		if err := renameFile(src, dest); err != nil {
 			if copyErr := copyFileAtomic(src, dest); copyErr != nil {
-				return Paper{}, err
+				return Paper{}, fmt.Errorf("move %s: rename=%v; copy=%w", src, err, copyErr)
 			}
 			if removeErr := os.Remove(src); removeErr != nil {
-				return Paper{}, removeErr
+				_ = os.Remove(dest)
+				return Paper{}, fmt.Errorf("move %s: copied to %s but removing source failed: %w", src, dest, removeErr)
 			}
 		}
 	} else if err := copyFile(src, dest); err != nil {
@@ -386,6 +390,9 @@ func copyFile(src, dest string) error {
 }
 
 func copyFileAtomic(src, dest string) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err

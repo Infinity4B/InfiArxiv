@@ -293,7 +293,6 @@ func (s *Store) SaveProvider(p Provider, key string, clearKey bool) (Provider, e
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if p.ID != "" && existed {
 		stillExists := false
 		for _, current := range s.settings.Providers {
@@ -303,6 +302,7 @@ func (s *Store) SaveProvider(p Provider, key string, clearKey bool) (Provider, e
 			}
 		}
 		if !stillExists {
+			s.mu.Unlock()
 			if key != "" {
 				_ = s.keys.Delete(keyName(p.ID))
 			}
@@ -331,8 +331,10 @@ func (s *Store) SaveProvider(p Provider, key string, clearKey bool) (Provider, e
 	}
 	if err := s.save(); err != nil {
 		s.settings = previous
+		s.mu.Unlock()
 		return Provider{}, err
 	}
+	s.mu.Unlock()
 	return p, nil
 }
 

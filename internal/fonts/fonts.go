@@ -105,6 +105,8 @@ var symbols = []Face{
 // unless there already, and returns its file name in dir, or "" when the
 // system has none: exported PDFs then use stand-ins for those symbols.
 func PrepareSymbols(dir string) string {
+	prepareMu.Lock()
+	defer prepareMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return ""
 	}
