@@ -262,7 +262,7 @@ func (l *Library) SetTags(id string, tags []string) (Paper, error) {
 		p.Tags = nil
 	}
 	p.ModifiedAt = time.Now()
-	return clone(p), l.saveWithCategoriesLocked(listed)
+	return l.clonePaper(p), l.saveWithCategoriesLocked(listed)
 }
 
 // AddTag puts a paper in a category, creating it when new.
@@ -285,7 +285,7 @@ func (l *Library) AddTag(id, name string) (Paper, error) {
 		p.Tags = append(slices.Clone(p.Tags), name)
 		p.ModifiedAt = time.Now()
 	}
-	return clone(p), l.saveWithCategoriesLocked(listed)
+	return l.clonePaper(p), l.saveWithCategoriesLocked(listed)
 }
 
 // CreateCategory adds an empty category at the end of the list. A

@@ -632,8 +632,9 @@ func cmdRm(ctx context.Context, args []string, env *cliEnv, res ctxResolver) err
 		return errors.New("非交互终端删除论文需要加上 --yes 参数")
 	}
 
-	return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
-		// Resolve targets first so we can show their titles before confirming.
+	// Resolve targets under the lock, then release it while waiting for input.
+	var targets []library.Paper
+	err = withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
 		var listResp control.PapersResponse
 		if client != nil {
 			listResp, err = client.Papers(ctx)
@@ -643,7 +644,6 @@ func cmdRm(ctx context.Context, args []string, env *cliEnv, res ctxResolver) err
 		if err != nil {
 			return err
 		}
-		var targets []library.Paper
 		seen := map[string]bool{}
 		for _, ref := range pf.args {
 			p, err := control.ResolvePaper(listResp.Papers, ref)
@@ -656,24 +656,28 @@ func cmdRm(ctx context.Context, args []string, env *cliEnv, res ctxResolver) err
 			seen[p.ID] = true
 			targets = append(targets, p)
 		}
-
-		if !yes {
-			fmt.Fprintf(env.stderr, "即将从文献库永久删除以下 %d 篇论文：\n", len(targets))
-			for _, p := range targets {
-				fmt.Fprintf(env.stderr, "  - %s  %s\n", p.ID, p.Title)
-			}
-			fmt.Fprint(env.stderr, "确认删除？[y/N] ")
-			line, _ := bufio.NewReader(env.stdin).ReadString('\n')
-			ans := strings.ToLower(strings.TrimSpace(line))
-			if ans != "y" && ans != "yes" {
-				if asJSON {
-					return writeJSON(env.stdout, RemoveOutput{Removed: []control.RemovedPaper{}, Cancelled: true})
-				}
-				fmt.Fprintln(env.stdout, "已取消。")
-				return nil
-			}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !yes {
+		fmt.Fprintf(env.stderr, "即将从文献库永久删除以下 %d 篇论文：\n", len(targets))
+		for _, p := range targets {
+			fmt.Fprintf(env.stderr, "  - %s  %s\n", p.ID, p.Title)
 		}
-
+		fmt.Fprint(env.stderr, "确认删除？[y/N] ")
+		line, _ := bufio.NewReader(env.stdin).ReadString('\n')
+		ans := strings.ToLower(strings.TrimSpace(line))
+		if ans != "y" && ans != "yes" {
+			if asJSON {
+				return writeJSON(env.stdout, RemoveOutput{Removed: []control.RemovedPaper{}, Cancelled: true})
+			}
+			fmt.Fprintln(env.stdout, "已取消。")
+			return nil
+		}
+	}
+	return withBackend(ctx, dataDir, func(client *control.Client, local *control.LocalHandler) error {
 		ids := make([]string, len(targets))
 		for i, p := range targets {
 			ids[i] = p.ID

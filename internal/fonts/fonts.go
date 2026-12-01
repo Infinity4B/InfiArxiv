@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"unicode/utf16"
 )
+
+var prepareMu sync.Mutex
 
 // Face is a font face inside a file: a TrueType collection holds several.
 type Face struct {
@@ -63,6 +66,8 @@ func order(family string) []int {
 // into dir, unless there already, and returns their file names in dir.
 // Where the system lacks the family's fonts, another is used.
 func Prepare(dir, family string) (regular, bold string, err error) {
+	prepareMu.Lock()
+	defer prepareMu.Unlock()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
@@ -115,23 +120,43 @@ func PrepareSymbols(dir string) string {
 	return ""
 }
 
-func write(f Face, dest string) error {
+func write(face Face, dest string) error {
 	if st, err := os.Stat(dest); err == nil && st.Size() > 0 {
 		return nil
 	}
-	data, err := os.ReadFile(f.File)
+	data, err := os.ReadFile(face.File)
 	if err != nil {
 		return err
 	}
-	out, err := Extract(data, f.Name)
+	out, err := Extract(data, face.Name)
 	if err != nil {
 		return err
 	}
-	tmp := dest + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(dest), ".infiarxiv-font-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, dest)
+	tmp := tmpFile.Name()
+	defer os.Remove(tmp)
+	if err := tmpFile.Chmod(0o600); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(out); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Extract returns the face named name (a PostScript name; "" for the

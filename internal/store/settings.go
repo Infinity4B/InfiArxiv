@@ -263,20 +263,22 @@ func (s *Store) SaveProvider(p Provider, key string, clearKey bool) (Provider, e
 		return Provider{}, err
 	}
 	s.mu.Lock()
-	var old *Provider
+	var oldHasKey bool
+	existed := false
 	for i := range s.settings.Providers {
 		if s.settings.Providers[i].ID == p.ID {
-			old = &s.settings.Providers[i]
+			existed = true
+			oldHasKey = s.settings.Providers[i].HasKey
 		}
 	}
 	s.mu.Unlock()
-	if p.ID != "" && old == nil {
+	if p.ID != "" && !existed {
 		return Provider{}, errors.New("服务不存在")
 	}
 	if p.ID == "" {
 		p.ID = newID()
 	}
-	p.HasKey = old != nil && old.HasKey
+	p.HasKey = oldHasKey
 	// The key store may ask the user; keep the settings unlocked meanwhile.
 	key = strings.TrimSpace(key)
 	switch {
@@ -292,6 +294,24 @@ func (s *Store) SaveProvider(p Provider, key string, clearKey bool) (Provider, e
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if p.ID != "" && existed {
+		stillExists := false
+		for _, current := range s.settings.Providers {
+			if current.ID == p.ID {
+				stillExists = true
+				break
+			}
+		}
+		if !stillExists {
+			if key != "" {
+				_ = s.keys.Delete(keyName(p.ID))
+			}
+			return Provider{}, errors.New("服务已被删除")
+		}
+	}
+	previous := s.settings
+	previous.Providers = slices.Clone(s.settings.Providers)
+	previous.Prices = maps.Clone(s.settings.Prices)
 	replaced := false
 	for i := range s.settings.Providers {
 		if s.settings.Providers[i].ID == p.ID {
@@ -310,6 +330,7 @@ func (s *Store) SaveProvider(p Provider, key string, clearKey bool) (Provider, e
 		s.settings.Ask.ProviderID = p.ID
 	}
 	if err := s.save(); err != nil {
+		s.settings = previous
 		return Provider{}, err
 	}
 	return p, nil
