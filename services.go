@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -127,6 +128,9 @@ func (SettingsService) SaveTranslation(t store.TranslationSettings) error {
 	}
 	if !contains(llm.ThinkingModes, t.ThinkingMode) {
 		return errors.New("思考模式无效")
+	}
+	if (t.SourceLanguage != "auto" && !validLanguage(t.SourceLanguage)) || !validLanguage(t.TargetLanguage) {
+		return errors.New("语言标签无效")
 	}
 	return c.settings.SaveTranslation(t)
 }
@@ -303,6 +307,9 @@ func (s *LibraryService) AddArxiv(ctx context.Context, meta arxiv.Paper) (librar
 	c, err := app.get()
 	if err != nil {
 		return library.Paper{}, err
+	}
+	if !library.ValidID(library.IDForArxiv(meta.ID)) {
+		return library.Paper{}, errors.New("论文 ID 无效")
 	}
 	id := library.IDForArxiv(meta.ID)
 	if p, err := c.lib.Get(id); err == nil && (meta.Version == "" || p.Version == meta.Version) {
@@ -1084,6 +1091,9 @@ func keptFont(font string) string {
 // made earlier of the same translation is kept when none is given, if it
 // is in the same font.
 func (TranslatorService) SaveExport(paperID, language, createdAt, font string, translated, bilingual []byte) (library.Paper, error) {
+	if !library.ValidID(paperID) || !validLanguage(language) {
+		return library.Paper{}, errors.New("论文 ID 或语言标签无效")
+	}
 	c, err := app.get()
 	if err != nil {
 		return library.Paper{}, err
@@ -1174,6 +1184,9 @@ type Paragraphs struct {
 // Paragraphs returns a paper's paragraphs and their translations into
 // language.
 func (TranslatorService) Paragraphs(paperID, language string) (Paragraphs, error) {
+	if !library.ValidID(paperID) || !validLanguage(language) {
+		return Paragraphs{}, errors.New("论文 ID 或语言标签无效")
+	}
 	c, err := app.get()
 	if err != nil {
 		return Paragraphs{}, err
@@ -1196,6 +1209,10 @@ func (TranslatorService) Paragraphs(paperID, language string) (Paragraphs, error
 	}
 	return doc, nil
 }
+
+var languageTag = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
+
+func validLanguage(language string) bool { return languageTag.MatchString(language) }
 
 // Start queues a translation of a paper with the current settings,
 // starting at page startPage, the one the reader shows (0: the first), and

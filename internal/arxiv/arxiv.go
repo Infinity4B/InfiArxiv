@@ -367,7 +367,17 @@ func Download(ctx context.Context, pdfURL, dest string, progress func(done, tota
 		return err
 	}
 	req.Header.Set("User-Agent", userAgent)
-	dl := &http.Client{Timeout: 10 * time.Minute}
+	dl := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		u := req.URL
+		ok := u.Scheme == "https" && (u.Host == "arxiv.org" || u.Host == "export.arxiv.org" || u.Host == "www.arxiv.org")
+		if allowTestHost != "" && u.Host == allowTestHost && (u.Scheme == "http" || u.Scheme == "https") {
+			ok = true
+		}
+		if !ok {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
 	resp, err := dl.Do(req)
 	if err != nil {
 		return fmt.Errorf("PDF 下载失败：%w", err)

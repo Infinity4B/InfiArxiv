@@ -86,7 +86,19 @@ type Usage struct {
 	ReasoningChars int `json:"reasoningChars,omitempty"`
 }
 
-var httpClient = &http.Client{}
+var httpClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	prev := via[len(via)-1].URL
+	if !strings.EqualFold(prev.Hostname(), req.URL.Hostname()) || (prev.Scheme == "https" && req.URL.Scheme != "https") {
+		return http.ErrUseLastResponse
+	}
+	if err := ValidateBaseURL(req.URL.Scheme + "://" + req.URL.Host); err != nil {
+		return err
+	}
+	return nil
+}}
 
 // ValidateBaseURL rejects URLs that would leak credentials or send keys over
 // plain HTTP to a remote host. Plain HTTP is allowed for loopback services
@@ -99,7 +111,10 @@ func ValidateBaseURL(raw string) error {
 	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("API 地址不能包含凭据、查询参数或片段")
 	}
-	host := u.Hostname()
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return errors.New("请输入有效的 API 地址")
+	}
 	local := host == "localhost" || host == "127.0.0.1" || host == "::1"
 	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
 		return errors.New("远程 API 地址必须使用 HTTPS，本地服务可以使用 HTTP")

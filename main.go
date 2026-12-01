@@ -206,7 +206,9 @@ func main() {
 		})
 		notifier.setWindow(win)
 		keepOnApp(win)
-		startDebugServer(win)
+		if mygo.IsDev() {
+			startDebugServer(win)
+		}
 	})
 	err := mygo.App.Run()
 	app.close()

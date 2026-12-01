@@ -296,6 +296,9 @@ func (l *Library) Has(id string) bool {
 // the file into the library.
 func (l *Library) AddArxiv(meta arxiv.Paper, pdfPath string) (Paper, error) {
 	id := IDForArxiv(meta.ID)
+	if !validID(id) {
+		return Paper{}, errors.New("论文 ID 无效")
+	}
 	p := &Paper{
 		ID: id, ArxivID: meta.ID, Version: meta.Version,
 		Title: meta.Title, Authors: meta.Authors, Abstract: meta.Abstract,
@@ -329,6 +332,9 @@ func (l *Library) Import(path string) (Paper, error) {
 }
 
 func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
+	if !validID(p.ID) {
+		return Paper{}, errors.New("论文 ID 无效")
+	}
 	l.files.RLock()
 	defer l.files.RUnlock()
 	dir := l.Dir(p.ID)

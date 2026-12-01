@@ -32,3 +32,16 @@ func TestLeavesApp(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedInternalURL(t *testing.T) {
+	for _, raw := range []string{"mygo://localhost/", "paper://localhost/a", "font://localhost/a", "blob:mygo://localhost/a", "about:blank"} {
+		if !allowedInternalURL(raw, "") {
+			t.Errorf("allowedInternalURL(%q) = false", raw)
+		}
+	}
+	for _, raw := range []string{"file:///tmp/a", "data:text/html,x", "javascript:alert(1)", "mailto:a@example.com", "ftp://example.com/a"} {
+		if allowedInternalURL(raw, "") {
+			t.Errorf("allowedInternalURL(%q) = true", raw)
+		}
+	}
+}

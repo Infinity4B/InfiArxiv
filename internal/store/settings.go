@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -527,8 +528,12 @@ func (s *Store) SaveSync(sync SyncSettings, password string, clearPassword bool)
 		return SyncSettings{}, errors.New("请先填写 WebDAV 地址")
 	}
 	s.mu.Lock()
+	previousURL := s.settings.Sync.URL
 	sync.HasPassword = s.settings.Sync.HasPassword
 	s.mu.Unlock()
+	if !sameSyncOrigin(previousURL, sync.URL) && password == "" {
+		clearPassword = true
+	}
 	// The key store may ask the user; keep the settings unlocked meanwhile.
 	switch {
 	case password != "":
@@ -547,6 +552,12 @@ func (s *Store) SaveSync(sync SyncSettings, password string, clearPassword bool)
 		return SyncSettings{}, err
 	}
 	return sync, nil
+}
+
+func sameSyncOrigin(a, b string) bool {
+	ua, ea := url.Parse(strings.TrimSpace(a))
+	ub, eb := url.Parse(strings.TrimSpace(b))
+	return ea == nil && eb == nil && strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) && ua.Host != ""
 }
 
 // SyncPassword returns the saved WebDAV password, "" for none.

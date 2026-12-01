@@ -236,7 +236,7 @@ export class Reader {
     );
     this.outline = new OutlinePanel({
       goToDest: (dest) => void this.goToOutlineDest(dest),
-      openUrl: (url) => void LibraryService.openExternal(url),
+      openUrl: (url) => void LibraryService.openExternal(url).catch(() => {}),
       onToggle: (open) => {
         this.outlineBtn.classList.toggle("active", open);
         this.outlineBtn.setAttribute("aria-pressed", String(open));
