@@ -100,15 +100,16 @@ func withoutFailedAnswer(turns []Turn, question string) []Turn {
 // Assistant answers questions and keeps the threads of each paper, in a
 // folder of their own apart from the library: <dir>/<paperId>.json.
 type Assistant struct {
-	lib     *library.Library
-	dir     string
-	mu      sync.Mutex
-	deleted map[string]bool
+	lib       *library.Library
+	dir       string
+	mu        sync.Mutex
+	deleted   map[string]bool
+	deletedAt map[string]time.Time
 }
 
 // New returns an assistant over lib that keeps conversations in dir.
 func New(lib *library.Library, dir string) *Assistant {
-	return &Assistant{lib: lib, dir: dir, deleted: map[string]bool{}}
+	return &Assistant{lib: lib, dir: dir, deleted: map[string]bool{}, deletedAt: map[string]time.Time{}}
 }
 
 // ConversationFile is the file of a paper's threads in the conversations
@@ -192,6 +193,13 @@ func (a *Assistant) Count(paperID string) int {
 func (a *Assistant) DeleteAll(paperID string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.deleted == nil {
+		a.deleted = map[string]bool{}
+	}
+	if a.deletedAt == nil {
+		a.deletedAt = map[string]time.Time{}
+	}
+	a.deletedAt[paperID] = time.Now()
 	ts, err := a.load(paperID)
 	if err != nil {
 		return err
@@ -364,6 +372,9 @@ func (a *Assistant) DeleteThread(paperID, threadID string) error {
 	if err != nil {
 		return err
 	}
+	if a.deleted == nil {
+		a.deleted = map[string]bool{}
+	}
 	out := ts[:0]
 	for _, t := range ts {
 		if t.ID != threadID {
@@ -384,7 +395,7 @@ func (a *Assistant) save(t Thread) error {
 	if err != nil {
 		return err
 	}
-	if a.deleted[t.PaperID+"/"+t.ID] {
+	if a.deleted[t.PaperID+"/"+t.ID] || (!a.deletedAt[t.PaperID].IsZero() && t.CreatedAt.Before(a.deletedAt[t.PaperID])) {
 		return nil
 	}
 	found := false

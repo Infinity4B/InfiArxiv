@@ -616,10 +616,12 @@ func (t *Translator) adapt(err error, usedBudget int, usedExtra map[string]any) 
 	t.mu.Lock()
 	body := apiErr.Body
 	if tokenLimitRE.MatchString(body) && usedBudget > minBudget {
-		if usedBudget <= t.budget {
-			t.budget = max(usedBudget/2, minBudget)
+		if usedBudget > t.budget {
+			t.mu.Unlock()
+			return true
 		}
-		log, args = "服务不接受这么大的输出额度，降到 %d tokens 后重试", []any{max(usedBudget/2, minBudget)}
+		t.budget = max(usedBudget/2, minBudget)
+		log, args = "服务不接受这么大的输出额度，降到 %d tokens 后重试", []any{t.budget}
 		t.mu.Unlock()
 		t.logf(log, args...)
 		return true
@@ -734,10 +736,12 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 	got := map[int]bool{}
 	var buf strings.Builder
 	parsed := 0
-	flush := func() {
+	var flush func()
+	flush = func() {
 		text := buf.String()[parsed:]
 		ms := segRE.FindAllStringSubmatchIndex(text, -1)
 		var segs []Segment
+		malformedAdvance := -1
 		for _, m := range ms {
 			attrs := text[m[0]:m[1]]
 			openEnd := strings.IndexByte(attrs, '>')
@@ -768,8 +772,8 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 			body := text[bodyStart:bodyEnd]
 			if nested := strings.Index(strings.ToLower(body), "<seg"); nested >= 0 {
 				// A missing closing tag must not consume the next segment.
-				parsed = m[1] + nested
-				continue
+				malformedAdvance = m[2] + nested
+				break
 			}
 			body = cleanSegment(body, keep, keepLines, colors...)
 			if body == "" {
@@ -788,11 +792,16 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 				segs = append(segs, Segment{ID: bid, Text: parts[i]})
 			}
 		}
-		if len(ms) > 0 && parsed < ms[len(ms)-1][1] {
-			parsed = ms[len(ms)-1][1]
+		if malformedAdvance >= 0 {
+			parsed += malformedAdvance
+		} else if len(ms) > 0 {
+			parsed += ms[len(ms)-1][1]
 		}
 		if len(segs) > 0 {
 			onSegments(segs)
+		}
+		if malformedAdvance >= 0 {
+			flush()
 		}
 	}
 	t.mu.Lock()

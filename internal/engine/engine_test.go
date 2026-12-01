@@ -18,6 +18,44 @@ import (
 	"infiarxiv/internal/llm"
 )
 
+func TestSegmentParsingDoesNotSwallowNextSegment(t *testing.T) {
+	text := `<SEG foo="x" id='1'>a<seg id="2">b</seg>`
+	m := segRE.FindStringSubmatchIndex(text)
+	if len(m) == 0 {
+		t.Fatal("segment not found")
+	}
+	body := text[m[2]:m[3]]
+	nested := strings.Index(strings.ToLower(body), "<seg")
+	if nested < 0 {
+		t.Fatal("nested segment not detected")
+	}
+	advance := m[2] + nested
+	next := text[advance:]
+	m = segRE.FindStringSubmatchIndex(next)
+	if len(m) == 0 || segIDRE.FindStringSubmatch(next[m[0]:m[1]])[1] != "2" {
+		t.Fatalf("next segment was not recovered from %q", next)
+	}
+}
+
+func TestAdaptUsesRequestSnapshot(t *testing.T) {
+	tr := &Translator{budget: 16384, extra: map[string]any{"thinking": map[string]any{"type": "disabled"}}}
+	err := &llm.APIError{Status: 422, Body: `{"error":"unsupported thinking"}`}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !tr.adapt(err, 16384, map[string]any{"thinking": true}) {
+				t.Error("adapt rejected snapshot")
+			}
+		}()
+	}
+	wg.Wait()
+	if tr.extra != nil {
+		t.Fatal("extra fields were not removed")
+	}
+}
+
 func testLayout(n int) *Layout {
 	l := &Layout{Version: LayoutVersion, Pages: []Page{{W: 612, H: 792}}}
 	for i := range n {
