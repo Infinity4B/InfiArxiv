@@ -115,7 +115,7 @@ var unknownFieldRE = regexp.MustCompile(`(?i)unrecognized|unknown|not supported|
 // the same request can go again without them.
 func RejectsExtra(err error, extra map[string]any) bool {
 	var apiErr *APIError
-	if len(extra) == 0 || !errors.As(err, &apiErr) || apiErr.Status != 400 {
+	if len(extra) == 0 || !errors.As(err, &apiErr) || (apiErr.Status != 400 && apiErr.Status != 422) {
 		return false
 	}
 	if unknownFieldRE.MatchString(apiErr.Body) {

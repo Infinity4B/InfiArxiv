@@ -174,7 +174,8 @@ func (e *APIError) Error() string {
 		}
 	}
 	if len(msg) > 500 {
-		msg = msg[:500] + "…"
+		r := []rune(msg)
+		msg = string(r[:min(500, len(r))]) + "…"
 	}
 	return fmt.Sprintf("模型服务返回 HTTP %d：%s", e.Status, strings.TrimSpace(msg))
 }
@@ -275,7 +276,7 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 		full.Usage.into(&usage)
 		if len(full.Choices) > 0 {
 			usage.Truncated = full.Choices[0].FinishReason == "length"
-			usage.ReasoningChars = len([]rune(full.Choices[0].Message.ReasoningContent))
+			usage.ReasoningChars = len([]rune(reasoningDelta(full.Choices[0].Message.ReasoningContent, full.Choices[0].Message.Reasoning)))
 		}
 		return out.String(), usage, nil
 	}
@@ -307,7 +308,7 @@ func (e Endpoint) streamOpenAI(ctx context.Context, r Request, onDelta func(stri
 		}
 		chunk.Usage.into(&usage)
 		for _, c := range chunk.Choices {
-			usage.ReasoningChars += len([]rune(c.Delta.ReasoningContent)) + len([]rune(c.Delta.Reasoning))
+			usage.ReasoningChars += len([]rune(reasoningDelta(c.Delta.ReasoningContent, c.Delta.Reasoning)))
 			if think := reasoningDelta(c.Delta.ReasoningContent, c.Delta.Reasoning); think != "" && r.OnReasoning != nil {
 				r.OnReasoning(think)
 			}
@@ -382,7 +383,7 @@ func (e Endpoint) streamAnthropic(ctx context.Context, r Request, onDelta func(s
 		case "message_delta":
 			// Final counts; some services only send them here.
 			ev.Usage.into(&usage)
-			usage.Truncated = ev.Delta.StopReason == "max_tokens"
+			usage.Truncated = usage.Truncated || ev.Delta.StopReason == "max_tokens"
 		case "message_stop":
 			return ErrStop
 		case "error":
@@ -420,7 +421,9 @@ func (a anthropicUsage) into(u *Usage) {
 	// A later event may repeat the input count as 0; keep the real one.
 	if a.InputTokens != nil && (*a.InputTokens > 0 || u.InputTokens == 0) {
 		u.InputTokens = *a.InputTokens + a.CacheRead + a.CacheWrite
-		u.CachedTokens = a.CacheRead
+		if a.CacheRead > 0 {
+			u.CachedTokens = a.CacheRead
+		}
 	}
 	if a.OutputTokens != nil {
 		u.OutputTokens = *a.OutputTokens
@@ -489,6 +492,12 @@ func ReadSSE(r io.Reader, fn func(event, data string) error) error {
 				return err
 			}
 		case strings.HasPrefix(line, ":"):
+			if err := fn("", ""); err != nil {
+				if errors.Is(err, ErrStop) {
+					return nil
+				}
+				return err
+			}
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(line[len("event:"):])
 		case strings.HasPrefix(line, "data:"):

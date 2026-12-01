@@ -342,11 +342,58 @@ func (q *Queue) Retry(id string) error {
 		q.mu.Unlock()
 		return nil
 	}
+	for _, other := range q.tasks {
+		if other != t && other.PaperID == t.PaperID && other.Target == t.Target && other.Status.active() {
+			q.mu.Unlock()
+			return errors.New("该论文已有翻译任务正在处理")
+		}
+	}
 	q.requeueLocked(t, 0)
 	q.mu.Unlock()
 	q.changed(t, true)
 	q.poke()
 	return nil
+}
+
+// CancelFor cancels every queued or running translation for a paper. It is
+// used before deleting the paper so an in-flight save cannot race deletion.
+func (q *Queue) CancelFor(paperID string) {
+	q.mu.Lock()
+	var changed []*Task
+	for _, t := range q.tasks {
+		if t.PaperID != paperID {
+			continue
+		}
+		if cancel, ok := q.cancel[t.ID]; ok {
+			cancel()
+		} else if t.Status == StatusQueued {
+			t.Status, t.Message = StatusCancelled, "已取消"
+			changed = append(changed, t)
+		}
+	}
+	q.mu.Unlock()
+	for _, t := range changed {
+		q.changed(t, true)
+	}
+	// Deletion follows this call, so wait until a running worker has removed
+	// its cancel handle and finished its final save.
+	for {
+		q.mu.Lock()
+		pending := false
+		for _, t := range q.tasks {
+			if t.PaperID == paperID {
+				if _, ok := q.cancel[t.ID]; ok {
+					pending = true
+					break
+				}
+			}
+		}
+		q.mu.Unlock()
+		if !pending {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // requeueLocked queues a task again, keeping what it translated, from page
@@ -391,29 +438,27 @@ func (q *Queue) ClearFinished() {
 	q.persistLocked()
 }
 
-func (q *Queue) next() *Task {
+func (q *Queue) claim() (*Task, context.Context, context.CancelFunc) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, t := range q.tasks {
 		if t.Status == StatusQueued {
-			return t
+			ctx, cancel := context.WithCancel(context.Background())
+			q.cancel[t.ID] = cancel
+			t.Status, t.Message, t.Percent = StatusPreparing, "准备翻译", -1
+			return t, ctx, cancel
 		}
 	}
-	return nil
+	return nil, nil, nil
 }
 
 func (q *Queue) worker() {
 	for {
-		t := q.next()
+		t, ctx, cancel := q.claim()
 		if t == nil {
 			<-q.wake
 			continue
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		q.mu.Lock()
-		q.cancel[t.ID] = cancel
-		t.Status, t.Message, t.Percent = StatusPreparing, "准备翻译", -1
-		q.mu.Unlock()
 		q.changed(t, true)
 
 		err := q.execute(ctx, t)
@@ -427,7 +472,9 @@ func (q *Queue) worker() {
 		default:
 			t.Status, t.Message = StatusFailed, err.Error()
 		}
-		t.Percent = -1
+		if t.Status != StatusCompleted && t.Status != StatusReview {
+			t.Percent = -1
+		}
 		q.mu.Unlock()
 		cancel()
 		q.changed(t, true)
@@ -742,7 +789,9 @@ func (q *Queue) translate(ctx context.Context, t *Task, p library.Paper) error {
 	default:
 		tr.Message = fmt.Sprintf("已完成 %d 段，共 %d 个请求", pr.Total, pr.Requests)
 	}
-	if paper, err := q.lib.SetTranslation(t.PaperID, tr); err == nil && q.OnPaper != nil {
+	if paper, err := q.lib.SetTranslation(t.PaperID, tr); err != nil {
+		return err
+	} else if q.OnPaper != nil {
 		q.OnPaper(paper)
 	}
 	if runErr != nil {

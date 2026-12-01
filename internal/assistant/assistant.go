@@ -100,13 +100,16 @@ func withoutFailedAnswer(turns []Turn, question string) []Turn {
 // Assistant answers questions and keeps the threads of each paper, in a
 // folder of their own apart from the library: <dir>/<paperId>.json.
 type Assistant struct {
-	lib *library.Library
-	dir string
-	mu  sync.Mutex
+	lib     *library.Library
+	dir     string
+	mu      sync.Mutex
+	deleted map[string]bool
 }
 
 // New returns an assistant over lib that keeps conversations in dir.
-func New(lib *library.Library, dir string) *Assistant { return &Assistant{lib: lib, dir: dir} }
+func New(lib *library.Library, dir string) *Assistant {
+	return &Assistant{lib: lib, dir: dir, deleted: map[string]bool{}}
+}
 
 // ConversationFile is the file of a paper's threads in the conversations
 // folder dir.
@@ -189,6 +192,13 @@ func (a *Assistant) Count(paperID string) int {
 func (a *Assistant) DeleteAll(paperID string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	ts, err := a.load(paperID)
+	if err != nil {
+		return err
+	}
+	for _, t := range ts {
+		a.deleted[paperID+"/"+t.ID] = true
+	}
 	return a.store(paperID, nil)
 }
 
@@ -360,6 +370,7 @@ func (a *Assistant) DeleteThread(paperID, threadID string) error {
 			out = append(out, t)
 		}
 	}
+	a.deleted[paperID+"/"+threadID] = true
 	return a.store(paperID, out)
 }
 
@@ -373,9 +384,24 @@ func (a *Assistant) save(t Thread) error {
 	if err != nil {
 		return err
 	}
+	if a.deleted[t.PaperID+"/"+t.ID] {
+		return nil
+	}
 	found := false
 	for i := range ts {
 		if ts[i].ID == t.ID {
+			// Preserve turns added by another concurrent Ask. The common
+			// prefix is the snapshot both requests started from.
+			common := 0
+			for common < len(ts[i].Turns) && common < len(t.Turns) && ts[i].Turns[common] == t.Turns[common] {
+				common++
+			}
+			retrying := (common > 0 && ts[i].Turns[common-1].Error != "") || (common < len(ts[i].Turns)-1 && ts[i].Turns[common+1].Error != "")
+			if common < len(ts[i].Turns) && common < len(t.Turns) && !retrying && ts[i].Turns[common].Role == "user" && t.Turns[common].Role == "user" {
+				t.Turns = append(append([]Turn{}, ts[i].Turns...), t.Turns[common:]...)
+			} else if !retrying && common == len(t.Turns) && len(ts[i].Turns) > len(t.Turns) {
+				t.Turns = ts[i].Turns
+			}
 			ts[i] = t
 			found = true
 		}
