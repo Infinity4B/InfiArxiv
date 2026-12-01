@@ -180,7 +180,10 @@ func (l *Library) Commit(next func(root string, current []Paper) (papers []Paper
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, p := range l.papers {
-		before = append(before, clone(p))
+		// Keep derived fields in the before snapshot symmetric with the after
+		// snapshot. They are not persisted in library.json, but diff consumers
+		// compare the returned Paper values.
+		before = append(before, l.clonePaper(p))
 	}
 	list, remove, err := next(l.Root(), slices.Clone(before))
 	if err != nil {

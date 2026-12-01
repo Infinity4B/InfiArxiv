@@ -64,6 +64,7 @@ type Manager struct {
 	mu      sync.Mutex
 	running bool
 	cancel  context.CancelFunc
+	gen     uint64
 	status  Status
 }
 
@@ -118,6 +119,10 @@ func (m *Manager) NoteDeleted(id string) {
 // sync, as when syncing with another server: the next sync compares every
 // file afresh.
 func (m *Manager) Forget() {
+	m.Cancel()
+	m.mu.Lock()
+	m.gen++
+	m.mu.Unlock()
 	_ = m.st.update(func(s *State) { *s = State{Device: s.Device} })
 	_ = m.st.flush()
 	m.set(func(s *Status) { *s = Status{Running: s.Running} })
@@ -150,6 +155,8 @@ func (m *Manager) Run(ctx context.Context, cfg Config) (*Result, error) {
 		return nil, ErrRunning
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	m.gen++
+	runGen := m.gen
 	m.running, m.cancel = true, cancel
 	m.status.Running, m.status.Progress = true, Progress{}
 	s := m.status
@@ -177,26 +184,37 @@ func (m *Manager) Run(ctx context.Context, cfg Config) (*Result, error) {
 	if err != nil {
 		msg = err.Error()
 	}
-	_ = m.st.update(func(s *State) {
-		s.LastError = msg
-		if err != nil {
-			s.LastErrorAt = now
-		}
-	})
-	_ = m.st.flush()
 	m.mu.Lock()
-	m.running, m.cancel = false, nil
+	current := m.gen == runGen
+	if current {
+		_ = m.st.update(func(s *State) {
+			s.LastError = msg
+			if err != nil {
+				s.LastErrorAt = now
+			}
+		})
+		_ = m.st.flush()
+	}
 	m.mu.Unlock()
-	m.set(func(s *Status) {
-		s.Running = false
-		s.LastError = msg
-		s.Last = res
-		if err == nil {
-			s.LastSync = now
-		} else {
-			s.LastErrorAt = now
-		}
-	})
+	m.mu.Lock()
+	if m.gen != runGen {
+		m.mu.Unlock()
+		return res, err
+	}
+	m.running, m.cancel = false, nil
+	m.status.Running = false
+	m.status.LastError = msg
+	m.status.Last = res
+	if err == nil {
+		m.status.LastSync = now
+	} else {
+		m.status.LastErrorAt = now
+	}
+	doneStatus := m.status
+	m.mu.Unlock()
+	if m.OnStatus != nil {
+		m.OnStatus(doneStatus)
+	}
 	return res, err
 }
 

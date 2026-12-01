@@ -697,6 +697,9 @@ func TestNotesAndImagesSyncAndConflict(t *testing.T) {
 	// Device A uploads notes.md and note-*.png; device B downloads both.
 	a.sync(t)
 	b.sync(t)
+	if res := a.sync(t); len(res.Changed) != 0 {
+		t.Fatalf("notes-only no-op sync changed papers: %+v", res.Changed)
+	}
 
 	bNote, err := b.lib.Note("2401.00001")
 	if err != nil {
@@ -754,6 +757,9 @@ func TestAnnotationsSyncMerge(t *testing.T) {
 	a.add(t, "2401.00001", "Annotated Paper")
 	a.sync(t)
 	b.sync(t)
+	if res := a.sync(t); len(res.Changed) != 0 {
+		t.Fatalf("annotations-only no-op sync changed papers: %+v", res.Changed)
+	}
 
 	// 1. Both devices add different annotations concurrently without base annotations.json.
 	writeAnns := func(d *device, items []library.Annotation) {

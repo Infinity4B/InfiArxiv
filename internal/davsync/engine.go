@@ -118,8 +118,12 @@ type run struct {
 	base  State
 	tree  *remoteTree
 	local map[string]localFile
-	stage string
-	res   *Result
+	// paperFiles groups the three file snapshots by paper so planning does not
+	// rescan every file for every paper.
+	paperFiles  map[string]map[string]bool
+	localPapers map[string]bool
+	stage       string
+	res         *Result
 
 	done, total int
 }
@@ -186,6 +190,7 @@ func (r *run) sync() error {
 	if err := r.scanLocal(); err != nil {
 		return err
 	}
+	r.indexPaperFiles()
 	remoteData, remoteIdx, err := r.remoteIndex()
 	if err != nil {
 		return err
@@ -282,8 +287,10 @@ func (r *run) sync() error {
 		s.LastSync = r.opts.Now()
 		// Deletions noted before this sync are recorded now, or were of
 		// papers added again.
-		for id := range r.base.Deleted {
-			delete(s.Deleted, id)
+		for id, at := range r.base.Deleted {
+			if current, ok := s.Deleted[id]; ok && current.Equal(at) {
+				delete(s.Deleted, id)
+			}
 		}
 	})
 }
@@ -587,6 +594,33 @@ func (r *run) scanLocal() error {
 	})
 }
 
+func (r *run) indexPaperFiles() {
+	r.paperFiles = map[string]map[string]bool{}
+	r.localPapers = map[string]bool{}
+	add := func(rel string, local bool) {
+		id, _, ok := strings.Cut(rel, "/")
+		if !ok || !library.ValidID(id) {
+			return
+		}
+		if r.paperFiles[id] == nil {
+			r.paperFiles[id] = map[string]bool{}
+		}
+		r.paperFiles[id][rel] = true
+		if local {
+			r.localPapers[id] = true
+		}
+	}
+	for rel := range r.local {
+		add(rel, true)
+	}
+	for rel := range r.tree.files {
+		add(rel, false)
+	}
+	for rel := range r.base.Files {
+		add(rel, false)
+	}
+}
+
 // deletions are the papers deleted here since the last sync, with when.
 func (r *run) deletions(local []library.Paper) map[string]time.Time {
 	out := map[string]time.Time{}
@@ -685,30 +719,9 @@ func remoteSame(e Entry, b FileState) bool {
 // planPaper works out what to do with the files of a paper.
 func (r *run) planPaper(p library.Paper) ([]op, error) {
 	id := p.ID
-	names := map[string]bool{}
+	names := r.paperFiles[id]
 	prefix := id + "/"
-	for rel := range r.local {
-		if strings.HasPrefix(rel, prefix) {
-			names[rel] = true
-		}
-	}
-	for rel := range r.tree.files {
-		if strings.HasPrefix(rel, prefix) {
-			names[rel] = true
-		}
-	}
-	for rel := range r.base.Files {
-		if strings.HasPrefix(rel, prefix) {
-			names[rel] = true
-		}
-	}
-	localDir := false
-	for rel := range r.local {
-		if strings.HasPrefix(rel, prefix) {
-			localDir = true
-			break
-		}
-	}
+	localDir := r.localPapers[id]
 	main := prefix + filepath.Base(p.File)
 	ann := prefix + library.AnnotationsFile
 	var ops []op
@@ -1468,6 +1481,20 @@ func (r *run) putRootFile(name string, data []byte) error {
 	return r.remember(name, data, e)
 }
 
+// putRootFileCAS writes a root file only if the entry still matches the
+// snapshot used to merge it. This prevents a concurrent device from being
+// silently overwritten when syncing categories or tag colors.
+func (r *run) putRootFileCAS(name string, data []byte, ref Entry, present bool) error {
+	e, err := r.c.Stat(r.ctx, name)
+	if err != nil && !IsNotFound(err) {
+		return err
+	}
+	if (err == nil) != present || present && !sameEntry(e, ref) {
+		return errChanged
+	}
+	return r.putRootFile(name, data)
+}
+
 // diff records the papers that changed here.
 func (r *run) diff(before, after []library.Paper) {
 	old := map[string]library.Paper{}
@@ -1501,6 +1528,7 @@ func (r *run) diff(before, after []library.Paper) {
 // name: a name added on either side is kept, and one removed on either
 // side since the last sync is removed.
 func (r *run) syncCategories() error {
+	ref, present := r.tree.files[library.CategoriesFile]
 	remoteData, err := r.rootFile(library.CategoriesFile)
 	if err != nil {
 		return err
@@ -1543,7 +1571,7 @@ func (r *run) syncCategories() error {
 	if err != nil {
 		return err
 	}
-	if err := r.putRootFile(library.CategoriesFile, data); err != nil {
+	if err := r.putRootFileCAS(library.CategoriesFile, data, ref, present); err != nil {
 		return err
 	}
 	return r.st.update(func(s *State) { s.Categories = merged })
@@ -1584,6 +1612,7 @@ func MergeList(base, local, remote []string, trust bool) []string {
 // a color set or cleared on one side is kept, and conflicts resolve to the
 // server's value so every device converges identically.
 func (r *run) syncTagColors() error {
+	ref, present := r.tree.files[library.TagColorsFile]
 	remoteData, err := r.rootFile(library.TagColorsFile)
 	if err != nil {
 		return err
@@ -1626,7 +1655,7 @@ func (r *run) syncTagColors() error {
 	if err != nil {
 		return err
 	}
-	if err := r.putRootFile(library.TagColorsFile, data); err != nil {
+	if err := r.putRootFileCAS(library.TagColorsFile, data, ref, present); err != nil {
 		return err
 	}
 	return r.st.update(func(s *State) { s.TagColors = merged })
