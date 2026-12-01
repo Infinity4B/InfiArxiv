@@ -636,12 +636,12 @@ async function newCategory() {
 async function renameCategory(c: string) {
   const name = await promptName("重命名标签", c, "重命名");
   if (!name || name === c) return;
-  const hadSelected = libraryView.value.tags.includes(c);
+  const prevTags = libraryView.value.tags.slice();
   const list = await run(() => LibraryService.renameCategory(c, name));
   if (!list) return;
   setCategories(list);
-  if (hadSelected) {
-    const next = libraryView.value.tags.map((t) => (t === c ? name : t)).filter((t, idx, arr) => list.includes(t) && arr.indexOf(t) === idx);
+  if (prevTags.includes(c)) {
+    const next = prevTags.map((t) => (t === c ? name : t)).filter((t, idx, arr) => list.includes(t) && arr.indexOf(t) === idx);
     setLibraryView({ tags: next });
   }
 }

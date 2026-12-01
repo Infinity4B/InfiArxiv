@@ -948,6 +948,7 @@ func (s *LibraryService) relocate(ctx context.Context, c *core, target library.T
 		// Deletions belong to the library that was open when they were
 		// recorded. A switched-in library must start with a clean sync base.
 		c.sync.m.Forget()
+		categoriesChanged(c)
 		return LocationChange{Location: location(c), Result: "switched"}, nil
 	}
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{

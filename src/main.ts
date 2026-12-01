@@ -23,7 +23,7 @@ import { openSettings } from "./opensettings";
 import { TabBar } from "./tabbar";
 import { MAX_LOADED_TABS, TABS_STORAGE_KEY, TabModel, parseTabs, type HomeView } from "./tabs";
 import { batchTranslateSummary, planBatchTranslate } from "./selection";
-import { isActive, languageNames, openPaperId, paperById, paperURL, papers, setAllNoteTexts, setNoteText, setPapers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
+import { isActive, languageNames, libraryGeneration, openPaperId, paperById, paperURL, papers, setAllNoteTexts, setNoteText, setPapers, settings, taskShape, tasks, upsertPaper, upsertTask } from "./state";
 import { clear, confirmDialog, errorMessage, estimateText, h, icon, iconButton, relTime, run, setText, toast, usageText, type Toast } from "./ui";
 import { quitSyncText } from "./toastflow";
 import { interruptedText, taskNotice, tasksBadge } from "./taskflow";
@@ -1038,6 +1038,19 @@ papers.on(() => {
       if (res.activeChanged) void syncActiveView();
     }
   }
+  renderTabs();
+});
+libraryGeneration.on(() => {
+  for (const id of tabs.tabs.map((t) => t.paperId)) {
+    tabs.close(id);
+    disposeReader(id, false);
+  }
+  tabs.save(globalThis.localStorage);
+  assistantPaperId = null;
+  notesPaperId = null;
+  void assistant.setPaper(null);
+  void notes.setPaper(null);
+  openPaperId.set(null);
   renderTabs();
 });
 tasks.on((list) => {

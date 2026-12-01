@@ -23,6 +23,8 @@ export const tasks = new Signal<Task[]>([]);
 export const settings = new Signal<Settings | null>(null);
 /** The paper open in the reader, or null for the home view. */
 export const openPaperId = new Signal<string | null>(null);
+/** Increments when the active library folder changes. */
+export const libraryGeneration = new Signal(0);
 /** Cached note text per paper ID for synchronous keyword filtering on the library page. */
 export const noteTexts = new Signal<ReadonlyMap<string, string>>(new Map());
 

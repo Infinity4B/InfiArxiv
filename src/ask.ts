@@ -50,6 +50,9 @@ export class AssistantPanel {
   private sendBtn: HTMLButtonElement;
   private quote: HTMLElement;
   private paperId: string | null = null;
+  /** Generation of paper changes, used to discard stale async UI work. */
+  private paperSeq = 0;
+  private orphanSeq = 0;
   private threads: Thread[] = [];
   private current: Thread | null = null;
   private draft: Draft | null = null;
@@ -65,6 +68,7 @@ export class AssistantPanel {
   /** Why the last first question failed before its thread was saved. */
   private draftError: string | null = null;
   private closeModelMenu: (() => void) | null = null;
+  private leaving: Promise<void> | null = null;
   /** Conversations of papers no longer in the library, listed while no
    * paper is open. */
   private orphans: Conversation[] = [];
@@ -198,9 +202,11 @@ export class AssistantPanel {
   }
 
   async setPaper(id: string | null) {
-    // Another paper's panel need not wait for the answer to be saved.
-    void this.leave();
+    const seq = ++this.paperSeq;
+    this.orphanSeq++;
     this.closeModelMenu?.();
+    await this.leave();
+    if (seq !== this.paperSeq) return;
     this.paperId = id;
     this.orphan = null;
     this.current = null;
@@ -209,9 +215,12 @@ export class AssistantPanel {
     this.threads = [];
     this.showList = false;
     this.render();
-    if (!id) return this.loadOrphans();
+    if (!id) {
+      await this.loadOrphans();
+      return;
+    }
     const ts = await run(() => AssistantService.threads(id));
-    if (this.paperId !== id || !ts) return;
+    if (seq !== this.paperSeq || this.paperId !== id || !ts) return;
     this.threads = ts;
     this.render();
   }
@@ -246,8 +255,9 @@ export class AssistantPanel {
 
   /** openOrphan shows the conversations of a deleted paper. */
   private async openOrphan(c: Conversation) {
+    const seq = ++this.orphanSeq;
     const ts = await run(() => AssistantService.threads(c.paperId));
-    if (!ts || (this.paperId && !this.orphan)) return;
+    if (seq !== this.orphanSeq || !ts || (this.paperId && !this.orphan)) return;
     this.paperId = c.paperId;
     this.orphan = c;
     this.threads = ts;
@@ -275,13 +285,17 @@ export class AssistantPanel {
    * thread.
    */
   private async leave() {
+    if (this.leaving) return this.leaving;
     if (!this.gen.active) return;
     toast("已停止正在生成的回答，已生成的部分保留在原对话中");
-    await this.gen.stop();
+    this.leaving = this.gen.stop().then(() => undefined).finally(() => (this.leaving = null));
+    await this.leaving;
   }
 
   async newThread() {
+    const seq = this.paperSeq;
     await this.leave();
+    if (seq !== this.paperSeq) return;
     this.current = null;
     this.draft = null;
     this.draftError = null;
@@ -294,7 +308,10 @@ export class AssistantPanel {
    * given. */
   async askAbout(selection: Selection, action?: QuickAction) {
     this.onShow?.();
+    const paperId = this.paperId;
+    const seq = this.paperSeq;
     await this.leave();
+    if (paperId !== this.paperId || seq !== this.paperSeq) return;
     this.current = null;
     this.draft = { selection };
     this.draftError = null;
@@ -306,7 +323,10 @@ export class AssistantPanel {
 
   /** openThread shows a thread of the list. */
   private async openThread(t: Thread) {
+    const paperId = this.paperId;
+    const seq = this.paperSeq;
     if (this.gen.thread !== t) await this.leave();
+    if (paperId !== this.paperId || seq !== this.paperSeq) return;
     this.current = this.threads.find((x) => x.id === t.id) ?? t;
     this.draft = null;
     this.showList = false;
