@@ -320,6 +320,34 @@ func TestInterruptedDownloadLeavesLibraryWhole(t *testing.T) {
 	}
 }
 
+func TestManagerForgetDuringRunReleasesManager(t *testing.T) {
+	srv := newServer(t)
+	a := newDevice(t, srv, "A")
+	forgot := false
+	a.m.OnStatus = func(s Status) {
+		if s.Running && !forgot {
+			forgot = true
+			a.m.Forget()
+		}
+	}
+	_, err := a.m.Run(context.Background(), a.config())
+	if !errors.Is(err, ErrCanceled) {
+		t.Fatalf("Run error = %v, want ErrCanceled", err)
+	}
+	if !forgot {
+		t.Fatal("Forget was not called while the sync was running")
+	}
+	if st := a.m.Status(); st.Running {
+		t.Fatalf("status after Forget = %+v, still running", st)
+	}
+	// The canceled run must not write its error back after Forget cleared the
+	// state, and a subsequent run must be allowed to start.
+	a.m.OnStatus = nil
+	if _, err := a.m.Run(context.Background(), a.config()); err != nil {
+		t.Fatalf("subsequent Run = %v", err)
+	}
+}
+
 func TestWrongPassword(t *testing.T) {
 	srv := newServer(t)
 	a := newDevice(t, srv, "A")

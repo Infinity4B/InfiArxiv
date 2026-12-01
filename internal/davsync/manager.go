@@ -195,20 +195,20 @@ func (m *Manager) Run(ctx context.Context, cfg Config) (*Result, error) {
 		})
 		_ = m.st.flush()
 	}
-	m.mu.Unlock()
-	m.mu.Lock()
-	if m.gen != runGen {
-		m.mu.Unlock()
-		return res, err
-	}
+	// Forget may invalidate this generation while the sync is unwinding. The
+	// run still owns the active slot because a new Run cannot start while it
+	// is set, so always release it, while only the current generation records
+	// completion details.
 	m.running, m.cancel = false, nil
 	m.status.Running = false
-	m.status.LastError = msg
-	m.status.Last = res
-	if err == nil {
-		m.status.LastSync = now
-	} else {
-		m.status.LastErrorAt = now
+	if current {
+		m.status.LastError = msg
+		m.status.Last = res
+		if err == nil {
+			m.status.LastSync = now
+		} else {
+			m.status.LastErrorAt = now
+		}
 	}
 	doneStatus := m.status
 	m.mu.Unlock()
