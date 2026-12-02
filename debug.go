@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"strings"
 
@@ -16,6 +17,9 @@ import (
 // JavaScript in the page, GET /shot returns a PNG of it. It only runs when
 // INFIARXIV_DEBUG_ADDR names a loopback address, e.g. 127.0.0.1:18790.
 func startDebugServer(win *mygo.Window) {
+	if !mygo.IsDev() {
+		return
+	}
 	addr := os.Getenv("INFIARXIV_DEBUG_ADDR")
 	if addr == "" {
 		return
@@ -26,6 +30,15 @@ func startDebugServer(win *mygo.Window) {
 		return
 	}
 	mux := http.NewServeMux()
+	guard := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !debugRequestAllowed(r) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 	mux.HandleFunc("POST /eval", func(w http.ResponseWriter, r *http.Request) {
 		code, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		v, err := win.Page().EvalContext(r.Context(), string(code))
@@ -71,8 +84,25 @@ func startDebugServer(win *mygo.Window) {
 	})
 	go func() {
 		log.Printf("debug server on http://%s", addr)
-		if err := http.ListenAndServe(addr, mux); err != nil && !strings.Contains(err.Error(), "closed") {
+		if err := http.ListenAndServe(addr, guard(mux)); err != nil && !strings.Contains(err.Error(), "closed") {
 			log.Printf("debug: %v", err)
 		}
 	}()
+}
+
+func debugRequestAllowed(r *http.Request) bool {
+	host, _, _ := net.SplitHostPort(r.Host)
+	if host == "" {
+		host = r.Host
+	}
+	if host != "127.0.0.1" && host != "localhost" && host != "[::1]" && host != "::1" {
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := neturl.Parse(origin)
+		if err != nil || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
+			return false
+		}
+	}
+	return r.Header.Get("Sec-Fetch-Site") != "cross-site"
 }

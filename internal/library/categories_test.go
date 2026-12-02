@@ -23,6 +23,22 @@ func addPaper(t *testing.T, l *Library, id string) Paper {
 	return p
 }
 
+func TestAddArxivRejectsUnsafeIDs(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "library"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"..", ".", "", "library.json", "../escape", "a/b"} {
+		src := filepath.Join(t.TempDir(), "paper.pdf")
+		if err := os.WriteFile(src, []byte("%PDF-1.4\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.AddArxiv(arxiv.Paper{ID: id, Title: "unsafe"}, src); err == nil {
+			t.Errorf("AddArxiv(%q) succeeded", id)
+		}
+	}
+}
+
 func tagsOf(t *testing.T, l *Library, id string) []string {
 	t.Helper()
 	p, err := l.Get(id)

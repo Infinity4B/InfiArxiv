@@ -22,6 +22,11 @@ func keepOnApp(win *mygo.Window) {
 			return
 		}
 		if !leavesApp(e.URL, own) {
+			if allowedInternalURL(e.URL, own) {
+				return
+			}
+			e.PreventDefault()
+			log.Printf("navigate: blocked %s", e.URL)
 			return
 		}
 		e.PreventDefault()
@@ -36,6 +41,18 @@ func keepOnApp(win *mygo.Window) {
 			}
 		}()
 	})
+}
+
+func allowedInternalURL(raw, own string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "mygo" || scheme == "paper" || scheme == "font" || scheme == "blob" || (scheme == "about" && strings.EqualFold(raw, "about:blank")) {
+		return true
+	}
+	return (scheme == "http" || scheme == "https") && own != "" && !leavesApp(raw, own)
 }
 
 // appOrigin is the origin of the app's pages when they come over http:

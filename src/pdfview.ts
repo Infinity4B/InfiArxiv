@@ -590,7 +590,7 @@ export class PdfView {
       return p;
     },
     follow: (l) => {
-      if (l.url) void LibraryService.openExternal(l.url);
+      if (l.url) void LibraryService.openExternal(l.url).catch(() => {});
       else if (l.dest && this.doc) this.linkService.goToDestination(l.dest as string | unknown[]).catch(() => {});
     },
   };

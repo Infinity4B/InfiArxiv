@@ -79,10 +79,16 @@ func SocketPath(dataDir string) string {
 	clean := filepath.Clean(dataDir)
 	sum := sha256.Sum256([]byte(clean))
 	name := fmt.Sprintf("infiarxiv-%d-%s.sock", os.Getuid(), hex.EncodeToString(sum[:8]))
-	if tmp := filepath.Join(os.TempDir(), name); len(tmp) <= maxUnixSocketPath {
+	// Keep the fallback socket out of the shared /tmp namespace. The private
+	// directory also prevents a different user from racing the socket before
+	// the listener can apply its file mode.
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("infiarxiv-%d", os.Getuid()))
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.Chmod(dir, 0o700)
+	if tmp := filepath.Join(dir, name); len(tmp) <= maxUnixSocketPath {
 		return tmp
 	}
-	return filepath.Join("/tmp", name)
+	return filepath.Join(os.TempDir(), name)
 }
 
 // LockPath returns the lock file path inside dataDir.

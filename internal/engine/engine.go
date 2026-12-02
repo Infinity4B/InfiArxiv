@@ -152,12 +152,18 @@ type Result struct {
 }
 
 // ResultFile is the name of the translation into language.
-func ResultFile(language string) string { return "translation." + language + ".json" }
+func ResultFile(language string) string {
+	if !regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$`).MatchString(language) {
+		return ""
+	}
+	return "translation." + language + ".json"
+}
 
 // LoadResult reads the translation into language, or nil.
 func LoadResult(dir, language string) *Result {
 	var r Result
-	if readJSON(filepath.Join(dir, ResultFile(language)), &r) != nil {
+	name := ResultFile(language)
+	if name == "" || readJSON(filepath.Join(dir, name), &r) != nil {
 		return nil
 	}
 	if r.Items == nil {

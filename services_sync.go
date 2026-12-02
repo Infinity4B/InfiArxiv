@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -308,7 +309,7 @@ func (SyncService) Test(ctx context.Context, st store.SyncSettings, password str
 	if err != nil {
 		return "", err
 	}
-	if password == "" {
+	if password == "" && sameSyncOrigin(st.URL, s.c.settings.Get().Sync.URL) {
 		password = s.c.settings.SyncPassword()
 	}
 	folder := strings.Trim(strings.TrimSpace(st.Folder), "/")
@@ -316,6 +317,12 @@ func (SyncService) Test(ctx context.Context, st store.SyncSettings, password str
 		folder = store.DefaultSyncFolder
 	}
 	return davsync.Test(ctx, davsync.Config{URL: strings.TrimSpace(st.URL), Folder: folder, Username: strings.TrimSpace(st.Username), Password: password})
+}
+
+func sameSyncOrigin(a, b string) bool {
+	ua, ea := url.Parse(strings.TrimSpace(a))
+	ub, eb := url.Parse(strings.TrimSpace(b))
+	return ea == nil && eb == nil && strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) && ua.Host != ""
 }
 
 // SyncNow syncs the library now and returns the status after.
