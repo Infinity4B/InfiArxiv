@@ -649,12 +649,12 @@ const bolds = new Set(["textbf", "mathbf", "boldsymbol", "bm", "pmb", "mathbfit"
 const doubleStruck = new Set(["mathbb", "Bbb", "mathds", "mathbbm"]);
 /** Accents, by the mark set after a base they do not compose with, and
  * the combining mark that composes them (ŷ). */
-const accents: Record<string, [string, string?]> = {
+const accents: Record<string, [string, string?]> = Object.assign(Object.create(null), {
   hat: ["ˆ", "̂"], widehat: ["ˆ", "̂"], tilde: ["˜", "̃"], widetilde: ["˜", "̃"],
   bar: ["¯", "̄"], overline: ["¯", "̄"], vec: ["→"], overrightarrow: ["→"], overleftarrow: ["←"],
   dot: ["˙", "̇"], ddot: ["¨", "̈"], check: ["ˇ", "̌"], widecheck: ["ˇ", "̌"],
   breve: ["˘", "̆"], acute: ["´", "́"], grave: ["`", "̀"], mathring: ["˚", "̊"],
-};
+});
 const struck: Record<string, string> = { C: "ℂ", H: "ℍ", N: "ℕ", P: "ℙ", Q: "ℚ", R: "ℝ", Z: "ℤ" };
 /** toStruck turns letters and digits into their double-struck forms. */
 const toStruck = (s: string) =>

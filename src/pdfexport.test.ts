@@ -551,6 +551,11 @@ describe("formulas", () => {
     expect(text("\\operatorname*{argmax}_i \\sigma*")).toBe("argmaxi σ*");
   });
 
+  it("ignores names inherited from Object.prototype", () => {
+    expect(latex("\\toString+\\constructor+\\valueOf").map((r) => r.text).join("")).not.toContain("native code");
+    expect(runsOf("$\\toString$ $\\constructor$ $\\not\\valueOf$").map((r) => r.text).join("")).not.toContain("native code");
+  });
+
   it("sets the argument of a command it does not know, and nothing for its name", () => {
     expect(text("\\mathscr{A} \\frob x")).toBe("A  x");
   });

@@ -1524,7 +1524,13 @@ export class PdfView {
           settle();
         },
         settle,
-      );
+      ).finally(() => {
+        const pending = this.peekTasks.get(page);
+        if (!pending) return;
+        const i = pending.indexOf(task);
+        if (i >= 0) pending.splice(i, 1);
+        if (pending.length === 0) this.peekTasks.delete(page);
+      });
     };
 
     let cached = this.peekCanvases.get(page);
