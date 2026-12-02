@@ -77,6 +77,9 @@ export class NotesPanel {
 
   private paperId: string | null = null;
   private loadSeq = 0;
+  private saveSeq = 0;
+  private loadingPromise: Promise<void> | null = null;
+  private loading = false;
   private baseHash = "";
   private diskText = "";
   private noteExists = false;
@@ -217,10 +220,13 @@ export class NotesPanel {
 
   /** setPaper flushes the previous paper's note and loads id's notes.md. */
   async setPaper(id: string | null) {
-    if (this.paperId && this.paperId !== id && this.saver.dirty && !this.externalConflict) {
+    const seq = ++this.loadSeq;
+    const prevId = this.paperId;
+    this.saveSeq++;
+    if (prevId && prevId !== id && this.saver.dirty && !this.externalConflict) {
       await this.saver.flush();
     }
-    const seq = ++this.loadSeq;
+    if (seq !== this.loadSeq) return;
     this.paperId = id;
     this.saver.reset();
     this.baseHash = "";
@@ -231,6 +237,8 @@ export class NotesPanel {
     this.paperAnnotations = [];
     this.staleAnnotationIds.clear();
     this.editor.value = "";
+    this.loading = !!id;
+    this.editor.readOnly = this.loading;
     this.renderBanners();
     this.renderVisibility();
     this.renderPreview();
@@ -238,23 +246,36 @@ export class NotesPanel {
     this.saveStatus = "empty";
     this.renderStatus();
 
-    if (!id) return;
-
-    const [note, anns] = await Promise.all([
-      NotesService.get(id).catch((err) => {
-        toast(`读取笔记失败：${errorMessage(err)}`, "error", 5000);
-        return null;
-      }),
-      AnnotationsService.list(id).catch(() => null),
-    ]);
-    if (seq !== this.loadSeq || this.paperId !== id) return;
-    if (anns) {
-      this.paperAnnotations = anns;
-      this.renderAnnotationsList();
+    if (!id) {
+      this.loadingPromise = null;
+      return;
     }
-    if (!note) return;
 
-    this.applyLoadedNote(note);
+    const loadingPromise = (async () => {
+      const [note, anns] = await Promise.all([
+        NotesService.get(id).catch((err) => {
+          toast(`读取笔记失败：${errorMessage(err)}`, "error", 5000);
+          return null;
+        }),
+        AnnotationsService.list(id).catch(() => null),
+      ]);
+      if (seq !== this.loadSeq || this.paperId !== id) return;
+      if (anns) {
+        this.paperAnnotations = anns;
+        this.renderAnnotationsList();
+      }
+      if (note) this.applyLoadedNote(note);
+    })();
+    this.loadingPromise = loadingPromise;
+    try {
+      await loadingPromise;
+    } finally {
+      if (seq === this.loadSeq && this.paperId === id) {
+        this.loading = false;
+        this.loadingPromise = null;
+        this.editor.readOnly = false;
+      }
+    }
   }
 
   private applyLoadedNote(note: NoteData) {
@@ -277,10 +298,13 @@ export class NotesPanel {
   async checkExternal(targetPaperId?: string) {
     const id = this.paperId;
     if (!id || (targetPaperId && targetPaperId !== id)) return;
-    if (this.checkingExternal || this.saver.saving) return;
+    if (this.checkingExternal || this.saver.saving || this.loading) return;
+    const seenSaveSeq = this.saveSeq;
+    const seenLoadSeq = this.loadSeq;
     this.checkingExternal = true;
     try {
       const fresh = await NotesService.get(id);
+      if (seenSaveSeq !== this.saveSeq || seenLoadSeq !== this.loadSeq || this.saver.saving || this.loading) return;
       if (this.paperId !== id) return;
       const hashChanged = (fresh.hash || "") !== this.baseHash;
       const conflictsChanged =
@@ -352,7 +376,8 @@ export class NotesPanel {
    * in paperId's notes.md, skipping overwrite if manually edited by the user. */
   async upsertAnnotationBlock(paperId: string, next: AnnotationNoteInput, prev?: AnnotationNoteInput): Promise<boolean> {
     if (paperId === this.paperId) {
-      if (this.externalConflict) return false;
+      if (this.loadingPromise) await this.loadingPromise;
+      if (paperId !== this.paperId || this.loading || this.externalConflict) return false;
       const res = upsertAnnotationInNote(this.editor.value, paperId, next, prev);
       if (res.status === "skipped-manual" || res.text === this.editor.value) return false;
       this.editor.value = res.text;
@@ -408,10 +433,12 @@ export class NotesPanel {
    * and saves immediately; otherwise appends on the Go side. */
   async appendMarkdown(paperId: string, block: string): Promise<boolean> {
     if (paperId === this.paperId) {
+      if (this.loadingPromise) await this.loadingPromise;
+      if (paperId !== this.paperId || this.loading) return false;
       if (this.externalConflict) {
         // Disk already diverged; append directly on disk and refresh conflict snapshot.
         const appended = await run(() => NotesService.append(paperId, block));
-        if (!appended) return false;
+        if (!appended || this.paperId !== paperId) return false;
         this.externalConflict = appended;
         this.onNoteTextUpdated?.(paperId, appended.text);
         this.renderBanners();
@@ -615,13 +642,14 @@ export class NotesPanel {
   private async persistCurrent(): Promise<boolean> {
     const id = this.paperId;
     if (!id) return true;
+    const saveSeq = ++this.saveSeq;
     const text = this.editor.value;
     const expectedHash = this.baseHash;
     this.saveStatus = "saving";
     this.renderStatus();
     try {
       const res = await NotesService.save(id, text, expectedHash);
-      if (this.paperId !== id) return true;
+      if (this.paperId !== id || saveSeq !== this.saveSeq) return true;
       if (res.conflict) {
         this.externalConflict = res.note;
         this.conflicts = res.note.conflicts ?? [];
@@ -641,12 +669,14 @@ export class NotesPanel {
       this.renderStatus();
       return true;
     } catch (err) {
-      if (this.paperId === id) {
+      if (this.paperId === id && saveSeq === this.saveSeq) {
         this.saveStatus = "error";
         this.renderStatus();
         toast(`保存笔记失败：${errorMessage(err)}`, "error", 5000);
       }
       return false;
+    } finally {
+      if (saveSeq === this.saveSeq) this.saveSeq++;
     }
   }
 
@@ -935,6 +965,18 @@ export class NotesPanel {
     );
   }
 
+  private async appendConflictCopy(id: string, selected: NoteConflict): Promise<boolean> {
+    const ok = await this.appendMarkdown(id, selected.text);
+    if (!ok || this.paperId !== id) return false;
+    const updated = await NotesService.deleteConflict(id, selected.name);
+    if (this.paperId === id) {
+      this.conflicts = updated.conflicts ?? [];
+      this.renderBanners();
+    }
+    toast("已将冲突副本追加到笔记末尾并删除副本", "success", 2800);
+    return true;
+  }
+
   private openSyncConflictModal(conflict: NoteConflict) {
     const id = this.paperId;
     if (!id) return;
@@ -994,14 +1036,7 @@ export class NotesPanel {
             {
               type: "button",
               onclick: () => void run(async () => {
-                await this.appendMarkdown(id, selected.text);
-                const updated = await NotesService.deleteConflict(id, selected.name);
-                if (this.paperId === id) {
-                  this.conflicts = updated.conflicts ?? [];
-                  this.renderBanners();
-                }
-                toast("已将冲突副本追加到笔记末尾并删除副本", "success", 2800);
-                close();
+                if (await this.appendConflictCopy(id, selected)) close();
               }),
             },
             "追加副本到末尾",
@@ -1011,11 +1046,12 @@ export class NotesPanel {
             {
               type: "button",
               onclick: () => void run(async () => {
+                if (this.paperId !== id) return;
                 this.editor.value = selected.text;
                 this.saver.markDirty();
                 this.renderPreview();
                 const ok = await this.saver.flush();
-                if (!ok) return;
+                if (!ok || this.paperId !== id) return;
                 const updated = await NotesService.deleteConflict(id, selected.name);
                 if (this.paperId === id) {
                   this.conflicts = updated.conflicts ?? [];
