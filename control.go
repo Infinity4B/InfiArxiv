@@ -14,6 +14,7 @@ func startControlServer(c *core) (*control.Server, error) {
 		Paths:   c.paths,
 		Lib:     c.lib,
 		Asst:    c.assistant,
+		Queue:   c.queue,
 		SyncEnabled: func() bool {
 			return c.settings.Get().Sync.URL != ""
 		},

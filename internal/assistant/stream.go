@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"infiarxiv/internal/llm"
 )
@@ -33,10 +34,42 @@ func stream(ctx context.Context, ep llm.Endpoint, req llm.Request, thinkingMode 
 		req.Extra = llm.ThinkingExtra(llm.ResolveThinking(thinkingMode, ep.BaseURL, req.Model))
 	}
 	req.OnReasoning = onReasoning
+	// Reasoning-heavy answers may be silent for a while, but a stream that
+	// stops making any progress must eventually release the conversation.
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	alive := make(chan struct{}, 1)
+	req.OnActivity = func() {
+		select {
+		case alive <- struct{}{}:
+		default:
+		}
+	}
+	go func() {
+		timer := time.NewTimer(2 * time.Minute)
+		defer timer.Stop()
+		for {
+			select {
+			case <-streamCtx.Done():
+				return
+			case <-alive:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(2 * time.Minute)
+			case <-timer.C:
+				cancel()
+				return
+			}
+		}
+	}()
 	var tot llm.Totals
 	first := req.MaxTokens
 	for {
-		answer, usage, err := ep.Stream(ctx, req, onDelta)
+		answer, usage, err := ep.Stream(streamCtx, req, onDelta)
 		// A request the service refused costs nothing; one it began
 		// answering does.
 		if err == nil || usage.InputTokens > 0 || usage.OutputTokens > 0 {

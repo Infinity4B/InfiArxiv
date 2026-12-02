@@ -135,7 +135,10 @@ func locate(page, sel string) (before, after string, ok bool) {
 			return p[:i], p[j+len(end):], true
 		}
 		if i >= 0 {
-			return p[:i], p[min(len(p), i+len(s)):], true
+			start := utf8.RuneCountInString(p[:i])
+			runes := []rune(p)
+			end := min(len(runes), start+len(rs))
+			return p[:i], string(runes[end:]), true
 		}
 	}
 	return "", "", false
@@ -145,7 +148,7 @@ var headingRE = regexp.MustCompile(`^(?:(?:\d+(?:\.\d+){0,3}\.?|[IVX]{1,5}\.|[A-
 
 func isHeading(line string) bool {
 	line = strings.TrimSpace(line)
-	if len(line) < 3 || len(line) > 100 || strings.HasSuffix(line, ".") && !regexp.MustCompile(`^[IVX]+\.$|^\d+\.$`).MatchString(line) {
+	if utf8.RuneCountInString(line) < 3 || utf8.RuneCountInString(line) > 100 || strings.HasSuffix(line, ".") && !regexp.MustCompile(`^[IVX]+\.$|^\d+\.$`).MatchString(line) {
 		return false
 	}
 	// Numbered lines that are really numbers in a table or an equation.
@@ -318,7 +321,8 @@ func FirstPrompt(m Material, sel Selection, question string, o Options) string {
 		b.WriteString("\n")
 	}
 	if p.Published != "" && len(p.Published) >= 10 {
-		fmt.Fprintf(&b, "发表日期：%s\n", p.Published[:10])
+		published := []rune(p.Published)
+		fmt.Fprintf(&b, "发表日期：%s\n", string(published[:min(10, len(published))]))
 	}
 	if p.Abstract != "" {
 		fmt.Fprintf(&b, "摘要：%s\n", p.Abstract)

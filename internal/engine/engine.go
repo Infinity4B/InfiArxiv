@@ -465,7 +465,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 					prog.ActiveBatches++
 					mu.Unlock()
 					report()
-					got, usage, err := t.request(ctx, system, l, b, func(seg []Segment) {
+					got, usage, err, usedBudget, usedExtra := t.request(ctx, system, l, b, func(seg []Segment) {
 						mu.Lock()
 						fresh := seg[:0:0]
 						for _, sg := range seg {
@@ -496,7 +496,7 @@ func (t *Translator) Run(ctx context.Context, l *Layout, res *Result) error {
 					var retry []*batch
 					switch {
 					case ctx.Err() != nil:
-					case err != nil && t.adapt(err):
+					case err != nil && t.adapt(err, usedBudget, usedExtra):
 						retry = []*batch{b} // the same request, changed; not an attempt
 					case err != nil && fatalError(err):
 						fatalOnce.Do(func() { fatal = err; cancel() })
@@ -606,24 +606,35 @@ var tokenLimitRE = regexp.MustCompile(`(?i)max_(completion_)?tokens|maximum.*tok
 // adapt changes the requests after an error the service would answer the
 // same way again, and reports whether it did: a budget above the model's
 // limit is lowered, request fields the service does not know are dropped.
-func (t *Translator) adapt(err error) bool {
+func (t *Translator) adapt(err error, usedBudget int, usedExtra map[string]any) bool {
 	var apiErr *llm.APIError
-	if !errors.As(err, &apiErr) || apiErr.Status != 400 {
+	if !errors.As(err, &apiErr) || (apiErr.Status != 400 && apiErr.Status != 422) {
 		return false
 	}
+	var log string
+	var args []any
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	body := apiErr.Body
-	if tokenLimitRE.MatchString(body) && t.budget > minBudget {
-		t.budget = max(t.budget/2, minBudget)
-		go t.logf("服务不接受这么大的输出额度，降到 %d tokens 后重试", t.budget)
+	if tokenLimitRE.MatchString(body) && usedBudget > minBudget {
+		if usedBudget > t.budget {
+			t.mu.Unlock()
+			return true
+		}
+		t.budget = max(usedBudget/2, minBudget)
+		log, args = "服务不接受这么大的输出额度，降到 %d tokens 后重试", []any{t.budget}
+		t.mu.Unlock()
+		t.logf(log, args...)
 		return true
 	}
-	if llm.RejectsExtra(err, t.extra) {
-		t.extra = nil
-		go t.logf("服务不支持关闭思考的参数，改为不带该参数重试")
+	if len(usedExtra) > 0 && llm.RejectsExtra(err, usedExtra) {
+		if len(t.extra) > 0 {
+			t.extra = nil
+		}
+		t.mu.Unlock()
+		t.logf("服务不支持关闭思考的参数，改为不带该参数重试")
 		return true
 	}
+	t.mu.Unlock()
 	return false
 }
 
@@ -706,7 +717,8 @@ func fatalError(err error) bool {
 	return false
 }
 
-var segRE = regexp.MustCompile(`(?s)<seg id="?(\d+)"?[^>]*>(.*?)</seg>`)
+var segRE = regexp.MustCompile(`(?is)<seg\b[^>]*>(.*?)</seg\s*>`)
+var segIDRE = regexp.MustCompile(`(?i)\bid\s*=\s*["']?(\d+)["']?`)
 
 // stallTimeout ends a request whose answer stops coming.
 const stallTimeout = 2 * time.Minute
@@ -716,7 +728,7 @@ var errStalled = errors.New("模型服务长时间没有响应")
 // request sends one batch and calls onSegments with each segment as its
 // closing tag arrives, the parts of a broken paragraph together. It
 // returns the block IDs it got.
-func (t *Translator) request(ctx context.Context, system string, l *Layout, b *batch, onSegments func([]Segment)) (map[int]bool, llm.Usage, error) {
+func (t *Translator) request(ctx context.Context, system string, l *Layout, b *batch, onSegments func([]Segment)) (map[int]bool, llm.Usage, error, int, map[string]any) {
 	want := map[int][]int{} // segment ID: its blocks
 	for _, u := range units(l.Blocks, b.ids) {
 		want[u[0]] = u
@@ -724,12 +736,23 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 	got := map[int]bool{}
 	var buf strings.Builder
 	parsed := 0
-	flush := func() {
+	var flush func()
+	flush = func() {
 		text := buf.String()[parsed:]
 		ms := segRE.FindAllStringSubmatchIndex(text, -1)
 		var segs []Segment
+		malformedAdvance := -1
 		for _, m := range ms {
-			id := atoi(text[m[2]:m[3]])
+			attrs := text[m[0]:m[1]]
+			openEnd := strings.IndexByte(attrs, '>')
+			if openEnd < 0 {
+				continue
+			}
+			idMatch := segIDRE.FindStringSubmatch(attrs[:openEnd])
+			if len(idMatch) < 2 {
+				continue
+			}
+			id := atoi(idMatch[1])
 			u := want[id]
 			if u == nil || got[id] {
 				continue
@@ -744,7 +767,15 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 					keepLines = true
 				}
 			}
-			body := cleanSegment(text[m[4]:m[5]], keep, keepLines, colors...)
+			bodyStart := m[2]
+			bodyEnd := m[3]
+			body := text[bodyStart:bodyEnd]
+			if nested := strings.Index(strings.ToLower(body), "<seg"); nested >= 0 {
+				// A missing closing tag must not consume the next segment.
+				malformedAdvance = m[2] + nested
+				break
+			}
+			body = cleanSegment(body, keep, keepLines, colors...)
 			if body == "" {
 				continue
 			}
@@ -761,11 +792,16 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 				segs = append(segs, Segment{ID: bid, Text: parts[i]})
 			}
 		}
-		if len(ms) > 0 {
+		if malformedAdvance >= 0 {
+			parsed += malformedAdvance
+		} else if len(ms) > 0 {
 			parsed += ms[len(ms)-1][1]
 		}
 		if len(segs) > 0 {
 			onSegments(segs)
+		}
+		if malformedAdvance >= 0 {
+			flush()
 		}
 	}
 	t.mu.Lock()
@@ -816,7 +852,7 @@ func (t *Translator) request(ctx context.Context, system string, l *Layout, b *b
 	if context.Cause(rctx) == errStalled && ctx.Err() == nil {
 		err = errStalled
 	}
-	return got, usage, err
+	return got, usage, err, budget, extra
 }
 
 func atoi(s string) int {
@@ -828,6 +864,7 @@ func atoi(s string) int {
 }
 
 var brRE = regexp.MustCompile(`(?i)<\s*br\s*/?>`)
+var escapedInlineTagRE = regexp.MustCompile(`&lt;/?(em|ins|u|i|b|strong|code|tt|c\s*=)[^&]*?&gt;`)
 
 // cleanSegment trims a translation and undoes escapes models sometimes add.
 // It keeps the translation's well-formed spans of the styles the source has
@@ -838,11 +875,17 @@ var brRE = regexp.MustCompile(`(?i)<\s*br\s*/?>`)
 // prose are joined back into a single line.
 func cleanSegment(s string, keep style, keepLines bool, colors ...string) string {
 	s = strings.TrimSpace(s)
-	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
+	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
+	// Preserve escaped literal tags such as &lt;B&gt;, while retaining the
+	// historical treatment of lower-case style tags emitted by the model.
+	s = escapedInlineTagRE.ReplaceAllStringFunc(s, func(tag string) string {
+		return strings.NewReplacer("&lt;", "<", "&gt;", ">").Replace(tag)
+	})
 	if keepLines {
 		s = brRE.ReplaceAllString(s, "\n")
 	}
 	s = strings.TrimSpace(cleanInline(s, keep, colors...))
+	s = strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
 	if !strings.Contains(s, "\n") {
 		return s
 	}

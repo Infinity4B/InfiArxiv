@@ -12,6 +12,7 @@ import (
 	"infiarxiv/internal/assistant"
 	"infiarxiv/internal/library"
 	"infiarxiv/internal/storage"
+	"infiarxiv/internal/translate"
 )
 
 // LocalHandler executes control operations directly against a library.
@@ -22,6 +23,7 @@ type LocalHandler struct {
 	Paths   storage.Paths
 	Lib     *library.Library
 	Asst    *assistant.Assistant
+	Queue   *translate.Queue
 
 	// SyncEnabled reports whether WebDAV sync is configured (Sync.URL != ""),
 	// in which case NoteDeleted records a deletion tombstone.
@@ -295,6 +297,9 @@ func (h *LocalHandler) Remove(_ context.Context, req RemoveRequest) (RemoveRespo
 	res := RemoveResponse{Removed: []RemovedPaper{}}
 	var errs []error
 	for _, p := range targets {
+		if h.Queue != nil {
+			h.Queue.CancelFor(p.ID)
+		}
 		if h.Asst != nil && h.Asst.Count(p.ID) > 0 {
 			if err := h.Asst.KeepTitle(p.ID, p.Title); err != nil {
 				errs = append(errs, err)

@@ -511,7 +511,7 @@ func (c *core) confirmDelete(ctx context.Context, ps []library.Paper) (int, erro
 		}
 		storage.RemovePaperFiles(c.paths, id)
 		_ = PaperRemoved.Broadcast(id)
-	})
+	}, c.queue)
 }
 
 // question is what the dialog asking to delete papers says.
@@ -559,10 +559,15 @@ func deleteQuestion(ps []library.Paper, threads int) question {
 // they stay, named by the paper's title, as conversations of papers no
 // longer in the library. A paper that fails does not stop the others; it
 // returns how many were removed and what failed.
-func removePapers(lib *library.Library, asst *assistant.Assistant, ps []library.Paper, dropThreads bool, gone func(id string)) (int, error) {
+func removePapers(lib *library.Library, asst *assistant.Assistant, ps []library.Paper, dropThreads bool, gone func(id string), queues ...*translate.Queue) (int, error) {
 	n := 0
 	var errs []error
 	for _, p := range ps {
+		for _, q := range queues {
+			if q != nil {
+				q.CancelFor(p.ID)
+			}
+		}
 		threads := asst.Count(p.ID)
 		if threads > 0 && !dropThreads {
 			// Named by the paper's title once the paper is gone.
