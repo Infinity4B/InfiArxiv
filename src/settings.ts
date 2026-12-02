@@ -7,6 +7,7 @@ import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate"
 import { openModelMenu, type ModelChoice } from "./modelpick";
 import {
   LibraryService,
+  NotesService,
   SettingsService,
   SyncService,
   events,
@@ -20,13 +21,15 @@ import {
   type SyncSettings,
   type TranslationSettings,
 } from "./mygo";
-import { openPaperId, papers, setPapers, settings } from "./state";
+import { libraryGeneration, openPaperId, papers, setAllNoteTexts, setPapers, settings } from "./state";
+import { categories, setLibraryView, tagColors } from "./categories";
 import { choose, clear, confirmDialog, errorMessage, h, icon, modal, relTime, run, toast } from "./ui";
 
 export type Tab = "providers" | "translation" | "ask" | "appearance" | "library" | "sync";
 
 let presets: Preset[] = [];
 let languages: Language[] = [];
+let opening: Promise<void> | null = null;
 
 async function reload() {
   const s = await SettingsService.get();
@@ -168,7 +171,7 @@ type PaneForm = { dirty(): boolean; save(): Promise<boolean> };
 /** What a pane gets from the dialog: guard asks what to do with unsaved
  * changes before they would be lost and resolves true to go ahead; changed
  * updates the unsaved marks. */
-type PaneContext = { guard(): Promise<boolean>; changed(): void };
+type PaneContext = { guard(): Promise<boolean>; changed(): void; registerCleanup?: (cleanup: () => void) => void };
 
 export async function openSettings(tab: Tab = "providers") {
   const open = document.querySelector<HTMLElement>(".settings-nav");
@@ -176,6 +179,8 @@ export async function openSettings(tab: Tab = "providers") {
     open.querySelector<HTMLElement>(`[data-tab="${tab}"]`)?.click();
     return;
   }
+  if (opening) return opening;
+  opening = (async () => {
   if (!presets.length) [presets, languages] = await Promise.all([SettingsService.presets(), SettingsService.languages()]);
   await reload();
   const nav = h("nav.settings-nav");
@@ -191,6 +196,7 @@ export async function openSettings(tab: Tab = "providers") {
   let current: Tab = tab;
   let form: PaneForm | null = null;
   let renders = 0;
+  let paneCleanup: (() => void) | null = null;
   const changed = () => {
     const dirty = form?.dirty() ?? false;
     pane.classList.toggle("dirty", dirty);
@@ -221,8 +227,10 @@ export async function openSettings(tab: Tab = "providers") {
     asking = ask(form).finally(() => (asking = null));
     return asking;
   };
-  const ctx: PaneContext = { guard, changed };
+  const ctx: PaneContext = { guard, changed, registerCleanup: (cleanup) => (paneCleanup = cleanup) };
   const show = (t: Tab) => {
+    paneCleanup?.();
+    paneCleanup = null;
     current = t;
     form = null;
     const token = ++renders;
@@ -238,13 +246,14 @@ export async function openSettings(tab: Tab = "providers") {
       else b.removeAttribute("aria-current");
     }
     pane.dataset.tab = t;
+    pane.dataset.renderToken = String(token);
     pane.scrollTop = 0;
     if (t === "providers") use(providersPane(pane, ctx));
     if (t === "translation") use(translationPane(pane));
     if (t === "ask") use(askPane(pane));
     if (t === "appearance") use(appearancePane(pane));
-    if (t === "library") void libraryPane(pane);
-    if (t === "sync") void syncPane(pane, ctx).then(use);
+    if (t === "library") void libraryPane(pane, token);
+    if (t === "sync") void syncPane(pane, ctx, token).then(use);
     changed();
   };
   const select = async (t: Tab) => {
@@ -259,10 +268,12 @@ export async function openSettings(tab: Tab = "providers") {
   });
   pane.addEventListener("change", changed);
   for (const [t, label, ic] of tabs) nav.appendChild(h("button", { dataset: { tab: t }, onclick: () => void select(t) }, icon(ic, 15), label));
-  modal("设置", h("div.settings", nav, pane), { width: 860, beforeClose: guard });
+  modal("设置", h("div.settings", nav, pane), { width: 860, beforeClose: async () => { const ok = await guard(); if (ok) paneCleanup?.(); return ok; } });
   show(tab);
   // The keyboard starts on the tab shown.
   nav.querySelector<HTMLElement>(".active")?.focus();
+  })().finally(() => (opening = null));
+  return opening;
 }
 
 // ----------------------------------------------------------- providers
@@ -798,12 +809,12 @@ function appearancePane(pane: HTMLElement): PaneForm {
 
 const size = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : `${(n / (1 << 20)).toFixed(1)} MB`);
 
-async function libraryPane(pane: HTMLElement) {
+async function libraryPane(pane: HTMLElement, token: number) {
   const [loc, cliInitial] = await Promise.all([
     run(() => LibraryService.location()),
     SettingsService.cliStatus().catch(() => null),
   ]);
-  if (!loc || pane.dataset.tab !== "library") return;
+  if (!loc || pane.dataset.tab !== "library" || pane.dataset.renderToken !== String(token)) return;
   const status = h("span.field-hint");
   const buttons: HTMLButtonElement[] = [];
   const button = (label: string, fn: () => void, primary = false) => {
@@ -822,8 +833,20 @@ async function libraryPane(pane: HTMLElement) {
       if (r.result === "moved") toast("文库已移到新位置", "success");
       if (r.result === "switched") {
         // Another library: its papers replace the list.
-        setPapers(await LibraryService.list());
+        libraryGeneration.set(libraryGeneration.value + 1);
+        const [list, noteRecord, cats, colors] = await Promise.all([
+          LibraryService.list(),
+          NotesService.noteTexts(),
+          LibraryService.categories(),
+          LibraryService.tagColors(),
+        ]);
+        setPapers(list);
+        setAllNoteTexts(noteRecord);
         openPaperId.set(null);
+        // Refresh folder-local metadata immediately, before the next render.
+        categories.set(cats);
+        tagColors.set(colors ?? {});
+        setLibraryView({ tags: [] });
         // Its finished translations without their PDF get one.
         papers.value.forEach(ensureAll);
         toast("已切换到所选文件夹中的文库", "success");
@@ -833,7 +856,7 @@ async function libraryPane(pane: HTMLElement) {
       toast(errorMessage(err), "error", 9000);
     } finally {
       off();
-      if (pane.dataset.tab === "library") void libraryPane(pane);
+      if (pane.dataset.tab === "library" && pane.dataset.renderToken === String(token)) void libraryPane(pane, token);
     }
   };
   const cliBox = h("div.field");
@@ -938,9 +961,9 @@ function syncStatusView(box: HTMLElement, s: SyncInfo) {
   );
 }
 
-async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm | undefined> {
+async function syncPane(pane: HTMLElement, ctx: PaneContext, token: number): Promise<PaneForm | undefined> {
   const st = await run(() => SyncService.status());
-  if (!st || pane.dataset.tab !== "sync") return undefined;
+  if (!st || pane.dataset.tab !== "sync" || pane.dataset.renderToken !== String(token)) return undefined;
   const s = settings.value!.sync;
   const enabled = h("input", { type: "checkbox", checked: s.enabled });
   const url = h("input", { value: s.url, placeholder: "https://dav.jianguoyun.com/dav/", spellcheck: "false" });
@@ -986,9 +1009,10 @@ async function syncPane(pane: HTMLElement, ctx: PaneContext): Promise<PaneForm |
     cancelBtn.hidden = !info.running;
   };
   const off = events.syncStatus.on((info) => {
-    if (pane.dataset.tab !== "sync" || !pane.isConnected) return off();
+    if (pane.dataset.tab !== "sync" || pane.dataset.renderToken !== String(token) || !pane.isConnected) return off();
     show(info);
   });
+  ctx.registerCleanup?.(off);
   show(st);
 
   const save = async (quiet = false) => {

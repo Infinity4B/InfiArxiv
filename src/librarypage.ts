@@ -139,6 +139,8 @@ export class LibraryPage {
   private searchFallback: LibrarySearchFallback | null = null;
   private selection: SelectionState = emptySelection;
   private selectionLayer: (() => void) | null = null;
+  private closePopover: (() => void) | null = null;
+  private popoverAnchor: HTMLElement | null = null;
   private detailId: string | null = null;
   private lastBusy = "";
   private scrollTop = 0;
@@ -385,6 +387,14 @@ export class LibraryPage {
   hide() {
     if (this.el.isConnected && !this.el.hidden) this.scrollTop = this.tableScroll.scrollTop;
     this.el.hidden = true;
+    this.closePopover?.();
+    this.closePopover = null;
+    this.popoverAnchor = null;
+    if (this.selectionLayer) {
+      const off = this.selectionLayer;
+      this.selectionLayer = null;
+      off();
+    }
     if (this.attached) {
       this.attached = false;
       this.ro?.disconnect();
@@ -493,7 +503,7 @@ export class LibraryPage {
     const fb = evaluateLibrarySearch(papers.value, this.filtered.length, filter, noteTexts.value);
     this.searchFallback = fb;
     const ids = this.filtered.map((p) => p.id);
-    this.selection = pruneSelection(this.selection, ids);
+    this.setSelection(pruneSelection(this.selection, ids));
     if (this.detailId && !paperById(this.detailId)) {
       this.detailId = null;
     }
@@ -1515,6 +1525,13 @@ export class LibraryPage {
   }
 
   private mountPopover(anchor: HTMLElement, pop: HTMLElement, onClose?: () => void) {
+    if (this.closePopover) {
+      if (this.popoverAnchor === anchor) {
+        this.closePopover();
+        return;
+      }
+      this.closePopover();
+    }
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
     const w = pop.offsetWidth;
@@ -1522,17 +1539,28 @@ export class LibraryPage {
     const top = Math.min(r.bottom + 6, window.innerHeight - pop.offsetHeight - 8);
     pop.style.left = `${left}px`;
     pop.style.top = `${Math.max(8, top)}px`;
+    let closed = false;
     const close = () => {
+      if (closed) return;
+      closed = true;
       pop.remove();
       document.removeEventListener("mousedown", onDown, true);
       offLayer();
+      if (this.closePopover === close) {
+        this.closePopover = null;
+        this.popoverAnchor = null;
+      }
       onClose?.();
     };
     const onDown = (e: MouseEvent) => {
       if (!pop.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
     };
     const offLayer = openLayer(pop, close, anchor);
-    setTimeout(() => document.addEventListener("mousedown", onDown, true));
+    this.closePopover = close;
+    this.popoverAnchor = anchor;
+    setTimeout(() => {
+      if (!closed) document.addEventListener("mousedown", onDown, true);
+    });
   }
 
   // ------------------------------------------------------------- detail panel

@@ -154,6 +154,9 @@ func (l *Library) Switch(dir string, commit func() error) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.papers = papers
+	l.annCacheMu.Lock()
+	l.annCounts = nil
+	l.annCacheMu.Unlock()
 	l.root.Store(&dir)
 	if dropMissingPDFs(dir, papers) {
 		return l.saveLocked()

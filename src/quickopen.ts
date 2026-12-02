@@ -139,7 +139,13 @@ export class QuickOpen {
 
   private onKey(e: KeyboardEvent) {
     if (isIME(e)) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "p") {
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "p") {
+      if (!this.items.length) return;
+      e.preventDefault();
+      this.moveActive(-1);
+      return;
+    }
+    if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "p") {
       e.preventDefault();
       this.close();
       return;
