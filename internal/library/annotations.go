@@ -310,6 +310,9 @@ func (l *Library) AllAnnotations(id string) (AnnotationsFileData, error) {
 	}
 	var out AnnotationsFileData
 	err := l.Files(id, func(dir string) error {
+		if !l.Has(id) {
+			return errors.New("文献库中没有这篇论文")
+		}
 		var rerr error
 		out, rerr = readAnnotationsInDir(dir)
 		return rerr
@@ -355,6 +358,9 @@ func (l *Library) saveAnnotationAt(id string, item Annotation, now time.Time) (A
 
 	var saved Annotation
 	err := l.Files(id, func(dir string) error {
+		if !l.Has(id) {
+			return errors.New("文献库中没有这篇论文")
+		}
 		f, err := readAnnotationsInDir(dir)
 		if err != nil {
 			return err
@@ -408,6 +414,9 @@ func (l *Library) deleteAnnotationAt(id, annID string, now time.Time) (Annotatio
 
 	var deleted Annotation
 	err := l.Files(id, func(dir string) error {
+		if !l.Has(id) {
+			return errors.New("文献库中没有这篇论文")
+		}
 		f, err := readAnnotationsInDir(dir)
 		if err != nil {
 			return err

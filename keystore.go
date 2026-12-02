@@ -49,12 +49,19 @@ func (k *keyStore) secretDelete(name string) error {
 	return mygo.Secrets.Delete(name)
 }
 
-func (k *keyStore) fileKeys() map[string]string {
+func (k *keyStore) fileKeys() (map[string]string, error) {
 	m := map[string]string{}
-	if data, err := os.ReadFile(k.fallback); err == nil {
-		_ = json.Unmarshal(data, &m)
+	data, err := os.ReadFile(k.fallback)
+	if errors.Is(err, os.ErrNotExist) {
+		return m, nil
 	}
-	return m
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func (k *keyStore) writeFile(m map[string]string) error {
@@ -62,7 +69,31 @@ func (k *keyStore) writeFile(m map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(k.fallback, data, 0o600)
+	if err := os.MkdirAll(filepath.Dir(k.fallback), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(k.fallback), ".keys-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(0o600); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, k.fallback)
 }
 
 func (k *keyStore) Get(name string) (string, error) {
@@ -83,7 +114,11 @@ func (k *keyStore) Get(name string) (string, error) {
 		k.cache[name] = ""
 		return "", err
 	case errors.Is(err, errors.ErrUnsupported):
-		v := k.fileKeys()[name]
+		m, ferr := k.fileKeys()
+		if ferr != nil {
+			return "", ferr
+		}
+		v := m[name]
 		k.cache[name] = v
 		if v == "" {
 			return "", mygo.ErrSecretNotFound
@@ -99,7 +134,10 @@ func (k *keyStore) Set(name, value string) error {
 	defer k.mu.Unlock()
 	err := k.secretSet(name, []byte(value))
 	if errors.Is(err, errors.ErrUnsupported) {
-		m := k.fileKeys()
+		m, ferr := k.fileKeys()
+		if ferr != nil {
+			return ferr
+		}
 		m[name] = value
 		err = k.writeFile(m)
 	}
@@ -112,14 +150,22 @@ func (k *keyStore) Set(name, value string) error {
 func (k *keyStore) Delete(name string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.cache[name] = ""
 	err := k.secretDelete(name)
-	if m := k.fileKeys(); m[name] != "" {
-		delete(m, name)
-		_ = k.writeFile(m)
-	}
 	if errors.Is(err, errors.ErrUnsupported) {
-		return nil
+		m, ferr := k.fileKeys()
+		if ferr != nil {
+			return ferr
+		}
+		if m[name] != "" {
+			delete(m, name)
+			if ferr = k.writeFile(m); ferr != nil {
+				return ferr
+			}
+		}
+		err = nil
+	}
+	if err == nil {
+		k.cache[name] = ""
 	}
 	return err
 }

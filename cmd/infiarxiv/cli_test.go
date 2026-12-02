@@ -149,7 +149,9 @@ func (f *cliFixture) startServer() {
 	if err != nil {
 		f.t.Fatalf("StartServer: %v", err)
 	}
+	f.mu.Lock()
 	f.srv = srv
+	f.mu.Unlock()
 	f.t.Cleanup(func() { _ = srv.Close() })
 }
 
@@ -457,8 +459,12 @@ func TestAllCommandsBothModes(t *testing.T) {
 					t.Fatalf("open launch json = %s", out)
 				}
 				// Close server again so rm tests direct mode!
-				_ = f.srv.Close()
-				f.srv = nil
+				f.mu.Lock()
+				if f.srv != nil {
+					_ = f.srv.Close()
+					f.srv = nil
+				}
+				f.mu.Unlock()
 			}
 
 			// 9. rm confirmation & sync tombstone

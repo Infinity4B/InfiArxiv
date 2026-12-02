@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -116,6 +117,8 @@ type Library struct {
 	annCounts  map[string]annCount
 	annDecodes atomic.Int64
 }
+
+var renameFile = os.Rename
 
 // Open loads the library in the folder root, creating it when absent.
 func Open(root string) (*Library, error) {
@@ -337,8 +340,14 @@ func (l *Library) add(p *Paper, src string, move bool) (Paper, error) {
 	}
 	dest := filepath.Join(dir, p.File)
 	if move {
-		if err := os.Rename(src, dest); err != nil {
-			return Paper{}, err
+		if err := renameFile(src, dest); err != nil {
+			if copyErr := copyFileAtomic(src, dest); copyErr != nil {
+				return Paper{}, fmt.Errorf("move %s: rename=%v; copy=%w", src, err, copyErr)
+			}
+			if removeErr := os.Remove(src); removeErr != nil {
+				_ = os.Remove(dest)
+				return Paper{}, fmt.Errorf("move %s: copied to %s but removing source failed: %w", src, dest, removeErr)
+			}
 		}
 	} else if err := copyFile(src, dest); err != nil {
 		return Paper{}, err
@@ -378,6 +387,38 @@ func copyFile(src, dest string) error {
 		return err
 	}
 	return out.Close()
+}
+
+func copyFileAtomic(src, dest string) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	f, err := os.CreateTemp(filepath.Dir(dest), ".infiarxiv-copy-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = io.Copy(f, in); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dest)
 }
 
 // Update changes a paper with fn and saves the library. The paper counts
@@ -508,8 +549,8 @@ func (l *Library) SetTranslation(id string, t Translation) (Paper, error) {
 
 // Delete removes a paper and its folder.
 func (l *Library) Delete(id string) error {
-	l.files.RLock()
-	defer l.files.RUnlock()
+	l.files.Lock()
+	defer l.files.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, ok := l.papers[id]; !ok {

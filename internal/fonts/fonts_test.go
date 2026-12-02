@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -36,6 +37,25 @@ func TestExtractSongti(t *testing.T) {
 	}
 	if st, err := os.Stat(filepath.Join(dir, r)); err != nil || st.Size() < 1<<20 {
 		t.Fatalf("regular face: %v", err)
+	}
+}
+
+func TestConcurrentPrepare(t *testing.T) {
+	if _, err := os.Stat(candidates[0].Regular.File); err != nil {
+		t.Skip("no Songti on this system")
+	}
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, _, _ = Prepare(dir, Songti) }()
+	}
+	wg.Wait()
+	for _, name := range []string{"font0-regular.ttf", "font0-bold.ttf"} {
+		st, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || st.Size() == 0 {
+			t.Fatalf("font %s: %v", name, err)
+		}
 	}
 }
 
