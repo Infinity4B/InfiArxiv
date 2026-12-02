@@ -161,7 +161,7 @@ func (s *syncer) publish(res *davsync.Result) {
 	// The category list may have changed with the index.
 	categoriesChanged(s.c)
 	// Notes, annotations, or conflict copies may have arrived during sync.
-	if res.Downloaded > 0 || res.Conflicts > 0 {
+	if res.Downloaded > 0 || res.Deleted > 0 || res.Conflicts > 0 {
 		_ = NoteChanged.Broadcast(NoteChangedInfo{PaperID: "", Source: "sync"})
 		_ = AnnotationChanged.Broadcast(AnnotationChangedInfo{PaperID: "", Source: "sync"})
 	}
@@ -193,15 +193,17 @@ func (s *syncer) schedule() {
 		return
 	}
 	every := time.Duration(st.Interval) * time.Minute
+	var timer *time.Timer
 	tick := func() {
 		s.auto("interval")
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.timer != nil {
-			s.timer.Reset(every)
+		if s.timer == timer {
+			timer.Reset(every)
 		}
 	}
-	s.timer = time.AfterFunc(every, tick)
+	timer = time.AfterFunc(every, tick)
+	s.timer = timer
 }
 
 // start syncs at start when asked to, and from then on as scheduled.
@@ -291,6 +293,7 @@ func (SyncService) Save(st store.SyncSettings, password string, clearPassword bo
 	}
 	if prev.URL != saved.URL || prev.Folder != saved.Folder || prev.Username != saved.Username {
 		// Another place: a deletion noted for the old one is not for it.
+		s.m.Cancel()
 		s.m.Forget()
 		s.broadcast()
 	}

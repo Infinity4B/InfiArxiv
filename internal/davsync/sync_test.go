@@ -320,6 +320,34 @@ func TestInterruptedDownloadLeavesLibraryWhole(t *testing.T) {
 	}
 }
 
+func TestManagerForgetDuringRunReleasesManager(t *testing.T) {
+	srv := newServer(t)
+	a := newDevice(t, srv, "A")
+	forgot := false
+	a.m.OnStatus = func(s Status) {
+		if s.Running && !forgot {
+			forgot = true
+			a.m.Forget()
+		}
+	}
+	_, err := a.m.Run(context.Background(), a.config())
+	if !errors.Is(err, ErrCanceled) {
+		t.Fatalf("Run error = %v, want ErrCanceled", err)
+	}
+	if !forgot {
+		t.Fatal("Forget was not called while the sync was running")
+	}
+	if st := a.m.Status(); st.Running {
+		t.Fatalf("status after Forget = %+v, still running", st)
+	}
+	// The canceled run must not write its error back after Forget cleared the
+	// state, and a subsequent run must be allowed to start.
+	a.m.OnStatus = nil
+	if _, err := a.m.Run(context.Background(), a.config()); err != nil {
+		t.Fatalf("subsequent Run = %v", err)
+	}
+}
+
 func TestWrongPassword(t *testing.T) {
 	srv := newServer(t)
 	a := newDevice(t, srv, "A")
@@ -697,6 +725,9 @@ func TestNotesAndImagesSyncAndConflict(t *testing.T) {
 	// Device A uploads notes.md and note-*.png; device B downloads both.
 	a.sync(t)
 	b.sync(t)
+	if res := a.sync(t); len(res.Changed) != 0 {
+		t.Fatalf("notes-only no-op sync changed papers: %+v", res.Changed)
+	}
 
 	bNote, err := b.lib.Note("2401.00001")
 	if err != nil {
@@ -754,6 +785,9 @@ func TestAnnotationsSyncMerge(t *testing.T) {
 	a.add(t, "2401.00001", "Annotated Paper")
 	a.sync(t)
 	b.sync(t)
+	if res := a.sync(t); len(res.Changed) != 0 {
+		t.Fatalf("annotations-only no-op sync changed papers: %+v", res.Changed)
+	}
 
 	// 1. Both devices add different annotations concurrently without base annotations.json.
 	writeAnns := func(d *device, items []library.Annotation) {
