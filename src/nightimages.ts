@@ -196,19 +196,25 @@ export function keepImages(div: HTMLElement, coords: ArrayLike<number> | null, o
   if (!on || !coords?.length || !wrapper) {
     prev?.cancel();
     jobs.delete(div);
-    wrapper?.querySelector(`:scope > .${LAYER}`)?.remove();
+    const old = wrapper?.querySelector<HTMLElement>(`:scope > .${LAYER}`);
+    old?.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => (c.width = c.height = 0));
+    old?.remove();
     return;
   }
   const src = wrapper.querySelector<HTMLCanvasElement>(":scope > canvas:not(.detailView):not(.peek-canvas):not(.peek-detail-canvas)");
   if (!src?.width || !src.height) {
     prev?.cancel();
     jobs.delete(div);
-    wrapper.querySelector(`:scope > .${LAYER}`)?.remove();
+    const old = wrapper.querySelector<HTMLElement>(`:scope > .${LAYER}`);
+    old?.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => (c.width = c.height = 0));
+    old?.remove();
     return;
   }
   if (prev && !prev.cancelled && prev.canvas === src && prev.coords === coords) return;
   prev?.cancel();
-  wrapper.querySelector(`:scope > .${LAYER}`)?.remove();
+  const old = wrapper.querySelector<HTMLElement>(`:scope > .${LAYER}`);
+  old?.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => (c.width = c.height = 0));
+  old?.remove();
 
   const W = src.width;
   const H = src.height;
@@ -278,7 +284,9 @@ export function keepImages(div: HTMLElement, coords: ArrayLike<number> | null, o
     }
     scroll?.listeners.delete(onScroll);
     if (!kept || !wrapper.isConnected || !src.isConnected || src.width !== W || src.height !== H) return;
-    wrapper.querySelector(`:scope > .${LAYER}`)?.remove();
+    const old = wrapper.querySelector<HTMLElement>(`:scope > .${LAYER}`);
+    old?.querySelectorAll<HTMLCanvasElement>("canvas").forEach((c) => (c.width = c.height = 0));
+    old?.remove();
     const layer = document.createElement("div");
     layer.className = LAYER;
     layer.setAttribute("aria-hidden", "true");
@@ -290,7 +298,10 @@ export function keepImages(div: HTMLElement, coords: ArrayLike<number> | null, o
       c.width = r.w;
       c.height = r.h;
       const ctx = c.getContext("2d");
-      if (!ctx) continue;
+      if (!ctx) {
+        c.width = c.height = 0;
+        continue;
+      }
       ctx.drawImage(src, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
       Object.assign(c.style, { left: pc(r.x, W), top: pc(r.y, H), width: pc(r.w, W), height: pc(r.h, H) });
       layer.appendChild(c);

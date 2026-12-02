@@ -160,3 +160,7 @@ describe("titleMatches", () => {
     expect(titleMatches(H2O, "h3o")).toBe(false);
   });
 });
+
+it("does not expose Object prototype names from math commands", () => {
+  expect(texPlain("$\\toString$ $\\constructor$ $\\valueOf$")).not.toContain("native code");
+});

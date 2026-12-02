@@ -180,3 +180,7 @@ describe("countText", () => {
     expect(countText(0, 0, false, "")).toBe("");
   });
 });
+
+it("does not search math inside code", () => {
+  expect(shownText("<code>$HOME</code> $x$ HOME")).toBe("$HOME "+FORMULA+" HOME");
+});

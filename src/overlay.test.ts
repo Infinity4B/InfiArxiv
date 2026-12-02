@@ -12,6 +12,8 @@ vi.mock("katex", () => ({
   },
 }));
 const { measure, pickSamplePage, renderInline, samplePageKey } = await import("./overlay");
+const { Overlay } = await import("./overlay");
+const { translationFont } = await import("./appearance");
 const { fitLeading } = await import("./fit");
 const { luminance } = await import("./backdrop");
 const { markLinks, matchLinks } = await import("./links");
@@ -167,6 +169,21 @@ describe("renderInline", () => {
       `组合问<span class="tr-nobr">题¹</span>，以及 a ∗ b 与 2 * 3`,
     );
   });
+});
+
+it("unsubscribes from the translation font when disposed", () => {
+  translationFont.set("songti");
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const overlay = new Overlay(() => null);
+  const refit = vi.spyOn(overlay as any, "refit");
+  translationFont.set("heiti");
+  expect(refit).toHaveBeenCalledTimes(1);
+  refit.mockClear();
+  overlay.dispose();
+  translationFont.set("songti");
+  expect(refit).not.toHaveBeenCalled();
+  translationFont.set("songti");
+  vi.unstubAllGlobals();
 });
 
 describe("renderInline: code and colours", () => {

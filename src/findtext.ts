@@ -97,8 +97,8 @@ export const FORMULA = "\uFFFC";
  */
 export function shownText(translation: string): string {
   let s = "";
-  for (const r of inlineRuns(translation)) s += r.text;
-  return stripLinks(s.replace(INLINE_MATH, FORMULA));
+  for (const r of inlineRuns(translation)) s += r.code ? r.text : r.text.replace(INLINE_MATH, FORMULA);
+  return stripLinks(s);
 }
 
 /** A match in a translation: the k-th in block id. */

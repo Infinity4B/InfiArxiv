@@ -1141,7 +1141,11 @@ export class PdfView {
   }
 
   private flushDeferredLayers() {
-    if (this.deferredLayers.size === 0 || !this.doc) return;
+    if (this.deferredLayers.size === 0) return;
+    if (!this.doc) {
+      this.deferredLayers.clear();
+      return;
+    }
     const entries = [...this.deferredLayers.entries()];
     this.deferredLayers.clear();
     const layout = this.scrollLayout();
@@ -1159,7 +1163,8 @@ export class PdfView {
     for (const [page, entry] of visible) void this.runDeferredLayers(page, entry);
     if (rest.length > 0) {
       requestAnimationFrame(() => {
-        if (!this.doc || this.scrollActive) {
+        if (!this.doc) return;
+        if (this.scrollActive) {
           for (const [page, entry] of rest) {
             if (!this.deferredLayers.has(page)) this.deferredLayers.set(page, entry);
           }
@@ -1519,7 +1524,13 @@ export class PdfView {
           settle();
         },
         settle,
-      );
+      ).finally(() => {
+        const pending = this.peekTasks.get(page);
+        if (!pending) return;
+        const i = pending.indexOf(task);
+        if (i >= 0) pending.splice(i, 1);
+        if (pending.length === 0) this.peekTasks.delete(page);
+      });
     };
 
     let cached = this.peekCanvases.get(page);

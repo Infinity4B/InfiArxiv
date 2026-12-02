@@ -372,3 +372,22 @@ describe("markLinks", () => {
     expect(cut.map((p) => p.text).join("")).toBe(text);
   });
 });
+
+describe("protected inline text", () => {
+  it("does not treat existing PUA characters as link marks", () => {
+    const text = "图  2";
+    const marked = markLinks(text, []);
+    expect(stripLinks(marked)).toBe(text);
+  });
+
+  it("preserves PUA characters while adding link marks", () => {
+    const text = "图  2";
+    const marked = markLinks(text, [{ start: 0, end: text.length, link: 0 }]);
+    expect(stripLinks(marked)).toBe(text);
+    expect(linkParts(marked, {}).map((p) => p.text).join("")).toBe(text);
+  });
+  it("does not match math inside code", () => {
+    const link: PageLink = { rect: { x: 0, y: 0, w: 1, h: 1 }, url: "https://example.test", label: "HOME", text: "HOME", pre: "", post: "" };
+    expect(matchLinks("<code>$HOME</code> 图 2", [link])).toEqual([]);
+  });
+});

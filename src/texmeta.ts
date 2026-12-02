@@ -239,16 +239,16 @@ export function titleMatches(title: string, query: string): boolean {
 
 // ------------------------------------------------------------ TeX to Unicode
 
-const greek: Record<string, string> = {
+const greek: Record<string, string> = Object.assign(Object.create(null), {
   alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ϵ", varepsilon: "ε", zeta: "ζ", eta: "η",
   theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", omicron: "ο",
   pi: "π", varpi: "ϖ", rho: "ρ", varrho: "ϱ", sigma: "σ", varsigma: "ς", tau: "τ", upsilon: "υ",
   phi: "ϕ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
   Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Upsilon: "Υ",
   Phi: "Φ", Psi: "Ψ", Omega: "Ω",
-};
+});
 
-const symbols: Record<string, string> = {
+const symbols: Record<string, string> = Object.assign(Object.create(null), {
   ...greek,
   times: "×", cdot: "·", cdotp: "·", cdots: "⋯", ldots: "…", dots: "…", div: "÷",
   leq: "≤", le: "≤", geq: "≥", ge: "≥", neq: "≠", ne: "≠", approx: "≈", sim: "∼", simeq: "≃",
@@ -264,7 +264,7 @@ const symbols: Record<string, string> = {
   backslash: "\\", dagger: "†", ddagger: "‡", angle: "∠", triangle: "△", checkmark: "✓", S: "§",
   colon: ":", quad: " ", qquad: " ", "{": "{", "}": "}", "%": "%", "&": "&", "#": "#", _: "_",
   $: "$", "|": "‖", ",": " ", ";": " ", ":": " ", ">": " ", " ": " ", "!": "",
-};
+});
 
 const operators = new Set(["log", "ln", "exp", "sin", "cos", "tan", "max", "min", "arg", "argmax", "argmin", "lim", "det", "sup", "inf", "Pr", "dim", "ker", "deg", "gcd"]);
 
@@ -280,10 +280,10 @@ const fonts = new Set([
 
 const doubleStruck: Record<string, string> = { C: "ℂ", H: "ℍ", N: "ℕ", P: "ℙ", Q: "ℚ", R: "ℝ", Z: "ℤ", E: "𝔼" };
 
-const accents: Record<string, string> = {
+const accents: Record<string, string> = Object.assign(Object.create(null), {
   hat: "̂", widehat: "̂", tilde: "̃", widetilde: "̃", bar: "̄",
   overline: "̅", vec: "⃗", dot: "̇", ddot: "̈",
-};
+});
 
 /** pairs maps each character of from to the one at its place in to. */
 function pairs(from: string, to: string): Record<string, string> {

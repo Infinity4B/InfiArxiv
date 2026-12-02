@@ -519,10 +519,13 @@ function splice(bytes: Uint8Array, edits: Edit[]): Uint8Array {
   const enc = new TextEncoder();
   const parts: Uint8Array[] = [];
   let at = 0;
-  for (const e of edits) {
+  let end = 0;
+  for (const e of [...edits].sort((a, b) => a.start - b.start || a.end - b.end)) {
+    if (e.start < end || e.start < 0 || e.end < e.start || e.end > bytes.length) continue;
     // Apart from what is next to it: "Td(a)'" becomes "Td T* … TJ".
     parts.push(bytes.subarray(at, e.start), enc.encode(` ${e.text} `));
     at = e.end;
+    end = e.end;
   }
   parts.push(bytes.subarray(at));
   const out = new Uint8Array(parts.reduce((k, p) => k + p.length, 0));

@@ -271,12 +271,13 @@ export class Overlay {
   /** Tracks which block IDs had a translation in doc.items, so streaming
    * updates only ask PdfView to redraw pages whose translated set changed. */
   private translatedIds = new Set<number>();
+  private offFont: () => void;
 
   constructor(
     private pageDiv: (page: number) => HTMLElement | null,
     private source: Links | null = null,
   ) {
-    translationFont.on(() => this.refit());
+    this.offFont = translationFont.on(() => this.refit());
   }
 
   /** refit fits the translations again, after the font changed: their fits
@@ -1266,6 +1267,7 @@ export class Overlay {
   }
 
   dispose() {
+    this.offFont();
     this.setDoc(null);
     this.cancelSampling(true);
     this.closeMagnifier();
