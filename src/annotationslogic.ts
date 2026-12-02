@@ -309,6 +309,26 @@ export function relocateSegmentRange(
   return { range: [s0, e0], relocated: false, stale: true };
 }
 
+/** Older multi-block annotations store only the whole selection. Check their
+ * slices against the corresponding part of that quote at the saved offsets. */
+export function relocateAnnotationSpan(
+  block: string,
+  span: { range: number[]; text?: string },
+  quote: string,
+  index: number,
+  count: number,
+): RelocatedRange {
+  const range: [number, number] = [span.range[0]!, span.range[1]!];
+  if (span.text !== undefined || count === 1) {
+    return relocateSegmentRange(block, range, span.text ?? quote);
+  }
+  const slice = collapseWS(block.slice(...range));
+  const whole = collapseWS(quote);
+  const matches = index === 0 ? whole.startsWith(slice)
+    : index === count - 1 ? whole.endsWith(slice) : whole.includes(slice);
+  return { range, relocated: false, stale: !slice || !matches || range[0] < 0 || range[1] > block.length };
+}
+
 function fuzzyLocate(haystack: string, needle: string, hintStart: number): [number, number] | null {
   const cleanNeedle = needle.replace(/\s+/g, "");
   if (cleanNeedle.length < 2) return null;

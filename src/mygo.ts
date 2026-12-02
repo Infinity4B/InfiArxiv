@@ -31,6 +31,7 @@ export interface AnnotationChangedInfo {
 export interface AnnotationSpan {
   segment: string;
   range: number[];
+  text?: string;
 }
 
 export interface AppearanceSettings {

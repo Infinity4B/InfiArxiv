@@ -166,6 +166,7 @@ export class Reader {
   private away = false;
   /** Layout changed while this reader was in the background (e.g. a translation
    * arrived) and needs to re-mount views when reactivated. */
+  private modeLayout?: Promise<void>;
   private layoutDirty = false;
   /** Whether ⌥ peek-original is currently active on this reader. */
   private peeking = false;
@@ -259,9 +260,11 @@ export class Reader {
       readerEl: this.el,
       isSplit: () => this.mode === "split",
       hasTranslation: () => !!this.translation(),
-      onShowSide: (side) => {
-        if (side === "translation" && this.mode === "original" && this.translation()) void this.setMode("split");
-        else if (side === "original" && this.mode === "translated") void this.setMode("split");
+      showsOriginal: (view) => view === this.left && (this.mode === "original" || this.mode === "split"),
+      onShowSide: async (side) => {
+        if (side === "translation" && this.mode === "original" && this.translation()) return this.setMode("split");
+        else if (side === "original" && (this.mode === "translated" || this.mode === "hover")) return this.setMode("split");
+        await this.modeLayout;
       },
       onChanged: (paperId, list, event, staleIds) => this.onAnnotationsChanged?.(paperId, list, event, staleIds),
     });
@@ -808,7 +811,12 @@ export class Reader {
     if (this.mode === "split") {
       if (rightWaits) await this.shareRight(rightSeq);
       if (!current()) return;
-      if (!this.away) requestAnimationFrame(() => void this.syncView(this.left));
+      if (!this.away) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        if (!current()) return;
+        if (!this.away && this.mode === "split") await this.syncView(this.left);
+        if (!current()) return;
+      }
     }
     // Left split meanwhile, the right view says nothing more.
     this.statusRight.done(rightSeq);
@@ -995,7 +1003,8 @@ export class Reader {
     this.scheduleSave();
     this.renderToolbar();
     // The left view stays in the stage, where it is (see mount).
-    void this.layout();
+    this.modeLayout = this.layout();
+    return this.modeLayout;
   }
 
   /** zoom zooms both views by a step about their centres: the pages are
@@ -1468,7 +1477,7 @@ export class Reader {
       if (!paper || !file) throw new Error("译文尚未完成");
       const suffix = bilingual ? "对照版" : languageNames[tr.language] ?? tr.language;
       const outName = `${p.arxivId ? p.arxivId + " " : ""}${texPlain(p.title)}（${suffix}）`;
-      const origAnns = this.exportIncludeAnnotations
+      const origAnns = bilingual && this.exportIncludeAnnotations
         ? this.annotations.annotations.filter((a) => !a.deleted && a.side === "original" && a.rects?.length)
         : [];
       if (origAnns.length > 0 && this.left.document) {
