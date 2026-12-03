@@ -26,7 +26,7 @@ import (
 
 // LayoutVersion changes when the reader's paragraph detection does, so
 // that layouts found by an older version are found again.
-const LayoutVersion = 15
+const LayoutVersion = 16
 
 // Rect is a box in PDF points from the page's top left corner.
 type Rect struct {

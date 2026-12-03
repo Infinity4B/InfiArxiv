@@ -6,7 +6,7 @@ import { mul, type Rect } from "./geom.ts";
 import { guess } from "./links.ts";
 
 /** The version of this algorithm; the backend keeps it with the layout. */
-export const LAYOUT_VERSION = 15;
+export const LAYOUT_VERSION = 16;
 
 export interface TextItem {
   str: string;
@@ -258,6 +258,13 @@ export function boldFont(f: FontInfo | undefined): boolean {
     /[-_](?:Bd|Blk|Hv|Hvy|SmBd|SemiBd|DemiBd|XBd|ExtBd)(?:It|Ital|Obl)?$/.test(name) ||
     // TeX's Computer Modern, Latin Modern and cm-super bold faces.
     /^(?:CMBX|CMB\d|CMSSBX|CMBSY|CMMIB|ECBX|ECBI|ECSX|SFBX|SFBI|SFBO|SFSX)/i.test(name) ||
+    // TeX's text families from psnfss and their clones, whose bold faces
+    // set "b" where the regular faces set "r": ptmb (Times), phvb
+    // (Helvetica), pplb (Palatino), bchb (Charter), putb (Utopia),
+    // qtmb/qplb/qhvb (Times/Helvetica/Palatino), rtxb/ntxb/t1xb (txfonts
+    // and newtx), zplb (Zapf Chancery), and cm-super's and the EC's SFXC
+    // and ECXC. The regular faces (ptmr, phvr, pplr, bchr, qtmr) miss it.
+    /^(?:ptmb|phvb|pplb|bchb|putb|qtmb|qplb|qhvb|rtxb|ntxb|t1xb|zplb|SFXC|ECXC)/i.test(name) ||
     // Linux Libertine and Biolinum, as ACM's template sets them.
     /^Lin(?:Libertine|Biolinum)[A-Z]*T[BZ]/.test(name)
   );
@@ -1372,7 +1379,7 @@ export function analyze(pages: PageText[]): Layout {
     }
   const st: Stats = { size: maxKey(sizes) ?? 10, font: maxKey(fonts) ?? "" };
   // Bold, italic and monospaced faces, other than the body text's.
-  const faces: Faces = { bold: new Set(), italic: new Set(), mono: new Set(), body: st.font };
+  const faces: Faces = { bold: new Set(), italic: new Set(), mono: new Set(), math: new Set(), body: st.font };
   for (const lines of allLines)
     for (const l of lines)
       for (const r of l.runs) {
@@ -1380,6 +1387,7 @@ export function analyze(pages: PageText[]): Layout {
         if (r.bold) faces.bold.add(r.font);
         if (r.italic) faces.italic.add(r.font);
         if (r.mono) faces.mono.add(r.font);
+        if (r.math) faces.math.add(r.font);
       }
 
   // Each page's tables first: their lines are cells, not paragraphs.
@@ -2208,11 +2216,13 @@ function squeeze(t: Styled): Styled {
 }
 
 /** The faces of a document that mark a span: its bold, italic and
- * monospaced ones, and the body text's, which marks nothing. */
+ * monospaced ones, its mathematical ones, and the body text's, which marks
+ * nothing. */
 interface Faces {
   bold: Set<string>;
   italic: Set<string>;
   mono: Set<string>;
+  math: Set<string>;
   body: string;
 }
 
@@ -2258,28 +2268,59 @@ function spaced(text: string, on: boolean[]) {
 }
 
 /** keepSpans turns off each span of on whose text keep rejects. */
-function keepSpans(text: string, on: boolean[], keep: (span: string) => boolean) {
+function keepSpans(text: string, on: boolean[], keep: (span: string, start: number, end: number) => boolean) {
   for (let i = 0; i < on.length; ) {
     let j = i;
     while (j < on.length && on[j] === on[i]) j++;
-    if (on[i] && !keep(text.slice(i, j).normalize("NFKC"))) on.fill(false, i, j);
+    if (on[i] && !keep(text.slice(i, j).normalize("NFKC"), i, j)) on.fill(false, i, j);
     i = j;
   }
 }
 
 const letters = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
 
+/** A span that is a measure and not a word: digits with a decimal point,
+ * a percent, an error or a comparison sign ("71.2", "3.928", "98.5%",
+ * "±0.5"). A lone digit ("1") may be a bold vector, the all-ones of the
+ * math, so a measure has two digits or a sign. */
+const boldNumber = /^[\d.,+\-−–—%±~≈<>≤≥()/\s]+$/u;
+/** A span that is a short label and not a word: capitals and digits, a
+ * colon of a tag ("RL", "AI", "VM", "3D", "Q1:", "A1:"). A single letter,
+ * a bold vector of the math ("x", "W"), is no label, and a letter doubled
+ * ("WW") is a matrix product, not an abbreviation. */
+const boldLabel = /^[A-Z\d]{2,4}:?$/u;
+/** What may stand right before or after a measure or a label: white space
+ * or punctuation, but no letter, digit or symbol of the math (⊤, ≤). */
+const separator = /[\s\p{P}]/u;
+
+/** atWordBreak reports whether text[start, end) stands on its own, between
+ * white space, punctuation or the text's ends. */
+const atWordBreak = (text: string, start: number, end: number) =>
+  (start === 0 || separator.test(text[start - 1]!)) && (end === text.length || separator.test(text[end]!));
+
 /** boldMask marks the characters of text in a bold face. A space between
  * bold words is bold, so that a phrase is one span; one at a span's edge is
  * not. So is a short stretch between bold words in another font but the
  * body text's: a name set in sans serif or math within a bold sentence
  * ("Q1: Can H2O empower …"), as bridge does. Spans of fewer than BOLD_LETTERS letters are
- * left out. */
+ * left out, unless they are a measure ("71.2", "98.5%") or a short label
+ * ("RL", "3D", "Q1:") that stands on its own: a number in a table, a bold
+ * abbreviation, a tag—all of them set in a text face, not a symbol of the
+ * math nor a script. */
 function boldMask(styled: Styled, f: Faces): boolean[] {
   const on = styled.fonts.map((x, i) => f.bold.has(x) || !!styled.heavy[i]);
   spaced(styled.text, on);
   bridge(styled, on, (_c, font) => font === f.body);
-  keepSpans(styled.text, on, (s) => letters(s) >= BOLD_LETTERS);
+  keepSpans(styled.text, on, (s, start, end) => {
+    if (letters(s) >= BOLD_LETTERS) return true;
+    const digits = (s.match(/\d/g) ?? []).length;
+    const core = s.replace(/:$/, "");
+    const numeric = boldNumber.test(s) && digits > 0 && (digits >= 2 || /[%±.]/.test(s));
+    const label = boldLabel.test(s) && /[A-Z]/.test(s) && !/^([A-Z])\1+$/.test(core);
+    if (!(numeric || label) || !atWordBreak(styled.text, start, end)) return false;
+    for (let k = start; k < end; k++) if (f.math.has(styled.fonts[k]!) || styled.scripts[k]) return false;
+    return true;
+  });
   return on;
 }
 

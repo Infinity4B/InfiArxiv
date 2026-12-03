@@ -8,6 +8,8 @@ const fonts: PageText["fonts"] = {
   ss: { name: "ABCDEF+CMSS10" },
   ss8: { name: "ABCDEF+CMSS8" },
   mi: { name: "ABCDEF+CMMI10" },
+  mib: { name: "ABCDEF+CMMIB10" },
+  bx: { name: "ABCDEF+CMBX10" },
   r7: { name: "ABCDEF+CMR7" },
   tt: { name: "ABCDEF+SFTT1000" },
   sy: { name: "ABCDEF+CMSY10" },
@@ -74,6 +76,29 @@ describe("analyze", () => {
     ]);
     expect(layout.blocks[0]!.text).toBe(
       "<b>Lemma 1.</b> <i>Let x denote the input. <b>Remark.</b> It holds for every input that we have seen.</i> The proof is in the appendix of the paper. " +
+        "and so the text of the paragraph goes on for a while longer and so the text of the paragraph goes on for a while longer",
+    );
+  });
+
+  it("keeps bold measures and short labels, but not the math's bold symbols", () => {
+    const layout = analyze([
+      page(
+        [
+          ["rm", "The best value is "], ["bf", "71.2%"], ["rm", ", the error "], ["bf", "±0.5"], ["rm", ", and the score "], ["bf", "3.928"], ["rm", " in our runs. Eight "],
+          ["bf", "VM"], ["rm", " entries and the "], ["bf", "VA"], ["rm", " baseline, the "], ["bf", "RL"], ["rm", " baseline and the "], ["bf", "AI"],
+          ["rm", " method, and "], ["bf", "3D"], ["rm", " points. We write "], ["bf", "x"], ["rm", ", which is one symbol, and "], ["bf", "W"], ["rm", ", which is another, for vectors; "],
+          ["bf", "Q1:"], ["rm", " for the question, "], ["bf", "A1:"], ["rm", " for the answer, "], ["mib", "2"], ["rm", " for a math two, and "],
+          ["bf", "A"], ["bf", "1", 7, -1.5], ["rm", " for a symbol with a subscript. Bold "], ["bx", "1"], ["rm", ", a lone digit, and "], ["bf", "WW"], ["rm", " as a product, stay plain."],
+        ],
+        filler,
+        filler,
+      ),
+    ]);
+    expect(layout.blocks[0]!.text).toBe(
+      "The best value is <b>71.2%</b>, the error <b>±0.5</b>, and the score <b>3.928</b> in our runs. " +
+        "Eight <b>VM</b> entries and the <b>VA</b> baseline, the <b>RL</b> baseline and the <b>AI</b> method, and <b>3D</b> points. " +
+        "We write x, which is one symbol, and W, which is another, for vectors; <b>Q1:</b> for the question, <b>A1:</b> for the answer, 2 for a math two, and A$_{1}$ for a symbol with a subscript. " +
+        "Bold 1, a lone digit, and WW as a product, stay plain. " +
         "and so the text of the paragraph goes on for a while longer and so the text of the paragraph goes on for a while longer",
     );
   });
@@ -461,6 +486,13 @@ describe("fonts", () => {
     expect(italicFont({ name: "CMMI10", italic: true })).toBe(false);
     expect(boldFont({ name: "NimbusRomNo9L-MediItal" }) && italicFont({ name: "NimbusRomNo9L-MediItal" })).toBe(true);
   });
+
+  it("tells TeX's bold text faces from their regular ones", () => {
+    const bold = ["ptmb8r", "ptmbi8r", "phvb8t", "pplb8r", "bchb8t", "putb8r", "qtmb8t", "qplb8r", "qhvb8t", "rtxb", "ntxb", "t1xb", "zplb", "SFXC1095", "ECXC1095"];
+    const regular = ["ptmr8r", "phvr8t", "pplr8r", "bchr8t", "putr8r", "qtmr8t", "qplr8r", "qhvr8t", "rtxr", "ntxr", "t1xr", "zplr", "SFXM1095", "ECRM1000"];
+    for (const name of bold) expect(boldFont({ name: `ABCDEF+${name}` }), name).toBe(true);
+    for (const name of regular) expect(boldFont({ name: `ABCDEF+${name}` }), name).toBe(false);
+  });
 });
 
 describe("writeTags", () => {
@@ -525,6 +557,29 @@ describe("tables", () => {
       expect(b.lines).toBe(1);
     }
     expect(new Set(cells.map((b) => b.w)).size).toBe(1);
+  });
+
+  it("keeps a bold number in a cell that has words", () => {
+    const p = sheet(
+      [
+        [700, [["rm", "Table 9: Best values across methods.", 72, 10]]],
+        [676, [["rm", "Method", 150], ["rm", "Score", 300]]],
+        [662, [["rm", "Ours ", 150], ["bf", "71.2", 172.5], ["rm", "0.1", 300]]],
+        [651, [["rm", "Ours ", 150], ["bf", "3.928", 172.5], ["rm", "0.2", 300]]],
+        [640, [["rm", "Ours ", 150], ["bf", "98.5%", 172.5], ["rm", "0.3", 300]]],
+        ...prose(600),
+      ],
+      [[690, 148, 410], [672, 148, 410], [625, 148, 410]],
+    );
+    expect(shown(p)).toEqual([
+      ["caption", "Table 9: Best values across methods."],
+      ["cell", "Method"],
+      ["cell", "Score"],
+      ["cell", "Ours <b>71.2</b>"],
+      ["cell", "Ours <b>3.928</b>"],
+      ["cell", "Ours <b>98.5%</b>"],
+      ["text", paragraph],
+    ]);
   });
 
   it("gives the names of groups of rows blocks of their own, a group of two rows too", () => {
@@ -716,7 +771,7 @@ describe("appendix detection", () => {
       ),
     ]);
     expect(layout.version).toBe(LAYOUT_VERSION);
-    expect(LAYOUT_VERSION).toBe(15);
+    expect(LAYOUT_VERSION).toBe(16);
     const byText = (part: string) => layout.blocks.find((b) => b.text.includes(part))!;
     expect(byText("1 Introduction").appendix).toBeUndefined();
     expect(byText("This paper").appendix).toBeUndefined();
