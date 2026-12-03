@@ -29,6 +29,9 @@ type Pair struct {
 	// which keeps them: it changes whenever the faces do.
 	Prefix        string
 	Regular, Bold Face
+	// BoldFallback is tried when Bold is absent from the font file, before
+	// falling back to Regular.
+	BoldFallback Face
 }
 
 // The families translations may be set in: Songti, a serif face that
@@ -42,16 +45,35 @@ const (
 // the family asks for (order), and Arial Unicode as the last fallback. All
 // have TrueType outlines, which subset reliably.
 var candidates = []Pair{
-	{"font0", Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"}, Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"}},
+	// STSongti-SC-Black (usWeightClass 900) matches English bold contrast at
+	// paper body sizes; STSongti-SC-Bold (700) is kept as fallback.
+	{
+		Prefix:       "songtisc",
+		Regular:      Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"},
+		Bold:         Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Black"},
+		BoldFallback: Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"},
+	},
 	// The Simplified Chinese faces, Heiti SC's, as the reader shows: the
 	// collections' first are the Traditional ones.
-	{"heitisc", Face{"/System/Library/Fonts/STHeiti Light.ttc", "STHeitiSC-Light"}, Face{"/System/Library/Fonts/STHeiti Medium.ttc", "STHeitiSC-Medium"}},
-	{"font2", Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}, Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""}},
+	{
+		Prefix:  "heitisc",
+		Regular: Face{"/System/Library/Fonts/STHeiti Light.ttc", "STHeitiSC-Light"},
+		Bold:    Face{"/System/Library/Fonts/STHeiti Medium.ttc", "STHeitiSC-Medium"},
+	},
+	{
+		Prefix:  "font2",
+		Regular: Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""},
+		Bold:    Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""},
+	},
 }
 
-// obsolete are files earlier versions wrote, of faces no longer used: the
-// Traditional Chinese faces of STHeiti.
-var obsolete = []string{"font1-regular.ttf", "font1-bold.ttf"}
+// obsolete are files earlier versions wrote, of faces no longer used:
+// Songti's lighter STSongti-SC-Bold pair (font0) and the Traditional Chinese
+// faces of STHeiti (font1).
+var obsolete = []string{
+	"font0-regular.ttf", "font0-bold.ttf",
+	"font1-regular.ttf", "font1-bold.ttf",
+}
 
 // order is the indexes of candidates in the order tried for family:
 // Songti first, unless STHeiti is asked for. An unknown family is Songti.
@@ -68,14 +90,22 @@ func order(family string) []int {
 func Prepare(dir, family string) (regular, bold string, err error) {
 	prepareMu.Lock()
 	defer prepareMu.Unlock()
+	idxs := order(family)
+	ordered := make([]Pair, len(idxs))
+	for i, idx := range idxs {
+		ordered[i] = candidates[idx]
+	}
+	return prepare(dir, ordered, obsolete)
+}
+
+func prepare(dir string, pairs []Pair, stale []string) (regular, bold string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", "", err
 	}
-	for _, name := range obsolete {
+	for _, name := range stale {
 		_ = os.Remove(filepath.Join(dir, name))
 	}
-	for _, i := range order(family) {
-		c := candidates[i]
+	for _, c := range pairs {
 		if _, err := os.Stat(c.Regular.File); err != nil {
 			continue
 		}
@@ -85,7 +115,9 @@ func Prepare(dir, family string) (regular, bold string, err error) {
 			continue
 		}
 		if err := write(c.Bold, filepath.Join(dir, bold)); err != nil {
-			bold = regular
+			if c.BoldFallback.File == "" || write(c.BoldFallback, filepath.Join(dir, bold)) != nil {
+				bold = regular
+			}
 		}
 		return regular, bold, nil
 	}

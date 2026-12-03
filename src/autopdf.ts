@@ -9,7 +9,7 @@
 // background never remakes them, which for a whole library would be long
 // and unasked for.
 import * as pdfjs from "pdfjs-dist";
-import { otherFont, translationFont } from "./appearance";
+import { HEITI_BOLD_STROKE, stalePDF, translationFont } from "./appearance";
 import { colorAt, type RGB } from "./backdrop";
 import type { Rect } from "./geom";
 import { TranslatorService, type LibraryPaper, type Translation } from "./mygo";
@@ -56,9 +56,9 @@ export function missing(tr: Translation | undefined, bilingual = false): boolean
 }
 
 /** remakes reports whether an export of a finished translation makes its
- * PDFs again, as they are in another font than the one chosen. */
+ * PDFs again, as they are in another font or from an older export version. */
 export function remakes(tr: Translation | undefined): boolean {
-  return !!tr && !tr.partial && otherFont(tr, translationFont.value);
+  return !!tr && !tr.partial && stalePDF(tr, translationFont.value);
 }
 
 /**
@@ -214,6 +214,7 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
     out = await render(
       {
         original, pages, blocks: doc.blocks, items, regular, bold, symbols, bilingual,
+        ...(font === "heiti" ? { boldStroke: HEITI_BOLD_STROKE } : {}),
         title: `${texPlain(p.title)}（${languageNames[language] ?? language}）`,
       },
       (n, boxes) => backdrops(pdf, n, boxes),

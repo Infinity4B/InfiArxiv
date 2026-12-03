@@ -19,8 +19,8 @@ else
 fi
 
 FONT_FILES=(
-  font0-regular.ttf
-  font0-bold.ttf
+  songtisc-regular.ttf
+  songtisc-bold.ttf
   symbols0.ttf
   heitisc-regular.ttf
   heitisc-bold.ttf

@@ -26,6 +26,11 @@ import (
 	"infiarxiv/internal/llm"
 )
 
+// PDFExportVersion changes when exported PDFs render differently (fonts,
+// bold strokes), so cached PDFs made by an older renderer are remade on
+// export. Kept in lockstep with PDF_EXPORT_VERSION in src/appearance.ts.
+const PDFExportVersion = 2
+
 // Translation is a translation of a paper's paragraphs into one language,
 // shown over the original PDF.
 type Translation struct {
@@ -38,11 +43,14 @@ type Translation struct {
 	Bilingual string `json:"bilingual,omitempty"`
 	// PDFFont is the font the PDFs were set in (store.TranslationFonts);
 	// "" for those made before the font could be chosen, in Songti.
-	PDFFont   string    `json:"pdfFont,omitempty"`
-	Review    bool      `json:"review"`
-	Message   string    `json:"message"`
-	Model     string    `json:"model"`
-	CreatedAt time.Time `json:"createdAt"`
+	PDFFont string `json:"pdfFont,omitempty"`
+	// PDFVersion is the export rendering version the PDFs were built with
+	// (PDFExportVersion); 0 for PDFs made before export versioning.
+	PDFVersion int       `json:"pdfVersion,omitempty"`
+	Review     bool      `json:"review"`
+	Message    string    `json:"message"`
+	Model      string    `json:"model"`
+	CreatedAt  time.Time `json:"createdAt"`
 	// Usage is the tokens the translation took, and its cost.
 	Usage *llm.Totals `json:"usage,omitempty"`
 }
@@ -652,7 +660,7 @@ func (l *Library) SetPDFs(id, language string, createdAt time.Time, file, biling
 		if t.Partial || !t.CreatedAt.Equal(createdAt) {
 			return Paper{}, ErrStale
 		}
-		t.File, t.Bilingual, t.PDFFont = file, bilingual, font
+		t.File, t.Bilingual, t.PDFFont, t.PDFVersion = file, bilingual, font, PDFExportVersion
 		p.ModifiedAt = time.Now()
 		return l.clonePaper(p), l.saveLocked()
 	}

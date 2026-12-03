@@ -29,8 +29,15 @@ registerHooks({
       throw err;
     }
   },
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) {
+      return { format: "module", source: "", shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
 });
 
+const { HEITI_BOLD_STROKE } = await import("../../src/appearance.ts");
 const { pageLinks } = await import("../../src/pagetext.ts");
 const { exportPDF } = await import("../../src/pdfexport.ts");
 
@@ -106,7 +113,7 @@ for (const [k, v] of Object.entries(tr.items ?? {})) {
   if (typeof v === "string" && v.length > 0) items.set(Number(k), v);
 }
 
-const prefix = fontFamily === "heiti" ? "heitisc" : "font0";
+const prefix = fontFamily === "heiti" ? "heitisc" : "songtisc";
 const defaultAppFonts = join(homedir(), "Library/Application Support/InfiArxiv/fonts");
 const candidateDirs = fontsDir
   ? [resolve(fontsDir)]
@@ -177,6 +184,7 @@ const out = await exportPDF({
   regular,
   bold,
   symbols,
+  ...(fontFamily === "heiti" ? { boldStroke: HEITI_BOLD_STROKE } : {}),
   bilingual: Boolean(bilingualOut),
   title,
 });

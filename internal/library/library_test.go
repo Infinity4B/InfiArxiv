@@ -232,3 +232,41 @@ func TestUpdateMetadataAndApplyArxiv(t *testing.T) {
 		t.Errorf("ApplyArxivMetadata did not advance ModifiedAt")
 	}
 }
+
+func TestSetPDFsRecordsExportVersionAndSyncTieBreak(t *testing.T) {
+	l, p := sample(t)
+	at := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	if _, err := l.SetTranslation(p.ID, Translation{Language: "zh-Hans", CreatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := l.SetPDFs(p.ID, "zh-Hans", at, "translated.zh-Hans.pdf", "", "heiti")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := updated.TranslationFor("zh-Hans")
+	if tr == nil || tr.PDFVersion != PDFExportVersion || tr.PDFFont != "heiti" {
+		t.Fatalf("SetPDFs recorded %+v, want pdfVersion=%d pdfFont=heiti", tr, PDFExportVersion)
+	}
+	reopened, err := Open(l.Root())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := reopened.Get(p.ID)
+	if gtr := got.TranslationFor("zh-Hans"); gtr == nil || gtr.PDFVersion != PDFExportVersion {
+		t.Fatalf("after reopen: %+v, want pdfVersion=%d", gtr, PDFExportVersion)
+	}
+	// Legacy translation JSON without pdfVersion unmarshals with PDFVersion == 0,
+	// and newerTranslation prefers a higher PDFVersion when CreatedAt and PDF presence tie.
+	var legacy Translation
+	if err := json.Unmarshal([]byte(`{"language":"zh-Hans","file":"translated.zh-Hans.pdf"}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.PDFVersion != 0 {
+		t.Fatalf("legacy PDFVersion = %d, want 0", legacy.PDFVersion)
+	}
+	oldTr := Translation{Language: "zh-Hans", CreatedAt: at, File: "translated.zh-Hans.pdf", PDFVersion: 0}
+	newTr := Translation{Language: "zh-Hans", CreatedAt: at, File: "translated.zh-Hans.pdf", PDFVersion: PDFExportVersion}
+	if !newerTranslation(newTr, oldTr) || newerTranslation(oldTr, newTr) {
+		t.Fatalf("newerTranslation did not prefer higher PDFVersion (%d vs %d)", newTr.PDFVersion, oldTr.PDFVersion)
+	}
+}

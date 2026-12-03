@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_FONT, FONT_FAMILIES, applyAppearance, autoNoteHighlightEnabled, autoNoteHighlightOf, fontOf, linkPreviewEnabled, linkPreviewOf, otherFont, pdfFontOf, themeOf, translationFont } from "./appearance";
+import {
+  DEFAULT_FONT,
+  FONT_FAMILIES,
+  HEITI_BOLD_STROKE,
+  PDF_EXPORT_VERSION,
+  applyAppearance,
+  autoNoteHighlightEnabled,
+  autoNoteHighlightOf,
+  fontOf,
+  linkPreviewEnabled,
+  linkPreviewOf,
+  otherFont,
+  pdfFontOf,
+  stalePDF,
+  themeOf,
+  translationFont,
+} from "./appearance";
 
 /** A root element's style, as applyAppearance sets it. */
 function fakeRoot() {
@@ -44,6 +60,29 @@ describe("the font of kept PDFs", () => {
     // No PDF yet: nothing to make again, only to make.
     expect(otherFont({}, "heiti")).toBe(false);
   });
+
+  it("marks PDFs stale when font or export rendering version differs", () => {
+    // Legacy PDFs without pdfVersion (0) are remade on demand even when font matches.
+    expect(stalePDF({ file: "translated.zh-Hans.pdf" }, "songti")).toBe(true);
+    expect(stalePDF({ file: "translated.zh-Hans.pdf", pdfFont: "heiti", pdfVersion: 1 }, "heiti")).toBe(true);
+    // Current version + matching font is fresh.
+    expect(stalePDF({ file: "translated.zh-Hans.pdf", pdfFont: "songti", pdfVersion: PDF_EXPORT_VERSION }, "songti")).toBe(false);
+    expect(stalePDF({ file: "translated.zh-Hans.pdf", pdfFont: "heiti", pdfVersion: PDF_EXPORT_VERSION }, "heiti")).toBe(false);
+    // Current version + other font is stale.
+    expect(stalePDF({ file: "translated.zh-Hans.pdf", pdfFont: "songti", pdfVersion: PDF_EXPORT_VERSION }, "heiti")).toBe(true);
+    expect(stalePDF({ bilingual: "bilingual.zh-Hans.pdf", pdfFont: "heiti", pdfVersion: PDF_EXPORT_VERSION }, "songti")).toBe(true);
+    // No PDF yet: not stale.
+    expect(stalePDF({}, "songti")).toBe(false);
+  });
+
+  it("keeps PDF_EXPORT_VERSION in lockstep with internal/library/library.go", async () => {
+    const fs = (await import("node:fs" as string)) as { readFileSync(path: URL, enc: "utf8"): string };
+    const go = fs.readFileSync(new URL("../internal/library/library.go", import.meta.url), "utf8");
+    const m = /const PDFExportVersion = (\d+)/.exec(go);
+    expect(m, "const PDFExportVersion not found in internal/library/library.go").not.toBeNull();
+    expect(Number(m![1])).toBe(PDF_EXPORT_VERSION);
+    expect(HEITI_BOLD_STROKE).toBeGreaterThan(0);
+  });
 });
 
 describe("applyAppearance", () => {
@@ -76,10 +115,29 @@ describe("applyAppearance", () => {
   });
 });
 
-describe("the fonts' families", () => {
-  it("name the faces exported PDFs embed first", () => {
-    // fonts.go: Songti.ttc (STSongti-SC) and STHeiti Light/Medium.ttc.
-    expect(FONT_FAMILIES.songti.startsWith('"Songti SC"')).toBe(true);
-    expect(FONT_FAMILIES.heiti.startsWith('"Heiti SC"')).toBe(true);
+describe("the fonts' families and style.css bold rules (#213)", () => {
+  it("name the explicit local @font-face aliases first, with system fallbacks", () => {
+    expect(FONT_FAMILIES.songti.startsWith('"InfiSongti", "Songti SC"')).toBe(true);
+    expect(FONT_FAMILIES.heiti.startsWith('"InfiHeiti", "PingFang SC", "Heiti SC"')).toBe(true);
+  });
+
+  it("declares local @font-face pairs, 700 bold weights, and KaTeX bold inheritance in style.css", async () => {
+    const fs = (await import("node:fs" as string)) as { readFileSync(path: URL, enc: "utf8"): string };
+    const css = fs.readFileSync(new URL("./style.css", import.meta.url), "utf8");
+    // Explicit @font-face declarations for Songti (Regular + Black) and Heiti (PingFang SC / STHeiti).
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiSongti"[^}]*font-weight:\s*400[^}]*STSongti-SC-Regular/);
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiSongti"[^}]*font-weight:\s*600 900[^}]*STSongti-SC-Black[^}]*STSongti-SC-Bold/);
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiHeiti"[^}]*font-weight:\s*400[^}]*PingFang SC Regular[^}]*STHeitiSC-Light/);
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiHeiti"[^}]*font-weight:\s*600 900[^}]*PingFang SC Semibold[^}]*STHeitiSC-Medium/);
+    // Default --tr-font uses InfiSongti.
+    expect(css).toMatch(/--tr-font:\s*"InfiSongti"/);
+    // Bold weight raised to 700 for headings and <strong> in overlay and magnifier popover.
+    expect(css).toMatch(/\.tr-block\.heading\s*\{[^}]*font-weight:\s*700/);
+    expect(css).toMatch(/:is\(\.tr-block,\s*\.tr-pop\)\s+strong\s*\{[^}]*font-weight:\s*700/);
+    expect(css).toMatch(/\.tr-pop\.heading\s*\{[^}]*font-weight:\s*700/);
+    // KaTeX inside bold/heading inherits font-weight instead of resetting to normal.
+    expect(css).toMatch(
+      /:is\(\.tr-block\.heading,\s*\.tr-pop\.heading,\s*\.tr-block strong,\s*\.tr-pop strong\)\s+\.katex\s*\{\s*font-weight:\s*inherit;\s*\}/,
+    );
   });
 });

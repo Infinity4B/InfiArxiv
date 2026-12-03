@@ -1,3 +1,35 @@
+/* Explicit local faces for translations (#213):
+   - Songti maps weight 600–900 to STSongti-SC-Black (usWeightClass 900) so
+     bold contrast matches English Times-Bold at paper body sizes instead of
+     the weak STSongti-SC-Bold (700).
+   - Heiti maps PingFang SC Regular / Semibold (falling back to explicit
+     STHeitiSC-Light / STHeitiSC-Medium) to avoid WKWebView resolving both 400
+     and 600/700 to STHeitiSC-Medium (usWeightClass 400 with Bold flag). */
+@font-face {
+  font-family: "InfiSongti";
+  font-style: normal;
+  font-weight: 400;
+  src: local("Songti SC Regular"), local("STSongti-SC-Regular");
+}
+@font-face {
+  font-family: "InfiSongti";
+  font-style: normal;
+  font-weight: 600 900;
+  src: local("Songti SC Black"), local("STSongti-SC-Black"), local("Songti SC Bold"), local("STSongti-SC-Bold");
+}
+@font-face {
+  font-family: "InfiHeiti";
+  font-style: normal;
+  font-weight: 400;
+  src: local("PingFang SC Regular"), local("PingFangSC-Regular"), local("Heiti SC Light"), local("STHeitiSC-Light");
+}
+@font-face {
+  font-family: "InfiHeiti";
+  font-style: normal;
+  font-weight: 600 900;
+  src: local("PingFang SC Semibold"), local("PingFangSC-Semibold"), local("Heiti SC Medium"), local("STHeitiSC-Medium");
+}
+
 :root {
   color-scheme: light dark;
   --bg: light-dark(#f7f7f5, #191a1e);
@@ -55,7 +87,7 @@
   --titlebar: max(var(--mygo-titlebar-height, 44px), 44px);
   /* The font of translations, in the reader as in exported PDFs, which
      the settings choose (applyAppearance in appearance.ts). */
-  --tr-font: "Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  --tr-font: "InfiSongti", "Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   font-size: var(--fs-base);
   line-height: 1.5;
@@ -1043,9 +1075,9 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   background: transparent;
   min-height: 0;
 }
-.tr-block.heading { font-weight: 600; line-height: 1.2; text-align: left; }
+.tr-block.heading { font-weight: 700; line-height: 1.2; text-align: left; }
 .tr-block.lines, .tr-block.flush { text-align: left; }
-:is(.tr-block, .tr-pop) strong { font-weight: 600; }
+:is(.tr-block, .tr-pop) strong { font-weight: 700; }
 /* Chinese fonts have no italics: WebKit slants the glyphs, as the exported
    PDF does (see drawBlock in pdfexport.ts). */
 :is(.tr-block, .tr-pop) em { font-style: italic; font-synthesis: style weight; }
@@ -1184,7 +1216,7 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   font-size: var(--fs-md); line-height: 1.7; white-space: pre-line; text-align: justify; text-justify: inter-character; word-break: break-word;
   user-select: text; -webkit-user-select: text;
 }
-.tr-pop.heading { font-weight: 600; line-height: 1.4; text-align: left; }
+.tr-pop.heading { font-weight: 700; line-height: 1.4; text-align: left; }
 .tr-pop.lines { text-align: left; }
 /* At night the popover is dark whatever the app's theme, over a dark page. */
 .tr-pop.night {
@@ -1242,6 +1274,9 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   @starting-style { .link-preview { scale: none; } }
 }
 :is(.tr-block, .tr-pop) .katex { font-size: 1em; }
+/* KaTeX's stylesheet resets .katex to font-weight: normal; keep bold inside
+   headings and <strong> spans so inline formulas match surrounding emphasis. */
+:is(.tr-block.heading, .tr-pop.heading, .tr-block strong, .tr-pop strong) .katex { font-weight: inherit; }
 /* KaTeX defaults to line-height: 1.2, whose KaTeX_Main metrics expand tight
    Chinese lines (1.15em) by ~2.5px even for simple inline formulas like
    H$_2$O. line-height: 1 keeps ordinary formulas within the line while

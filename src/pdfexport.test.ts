@@ -1,6 +1,7 @@
 import fontkit from "@pdf-lib/fontkit";
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFRef, PDFString } from "pdf-lib";
 import { describe, expect, it } from "vitest";
+import { HEITI_BOLD_STROKE } from "./appearance";
 import { markLinks, matchLinks, toRect, type PageLink } from "./links";
 import { atomsOf, breakLines, exportPDF, inFaces, latex, lineOffsets, lineSpacing, linkRects, runsOf, setBlock, underlineRects, type Metrics } from "./pdfexport";
 import { paintOf, rulesOf } from "./pagetext";
@@ -16,6 +17,7 @@ const font = (name: string): Metrics & { name: string } => ({
 // pdf.js's own Liberation Sans, for whole exports: Chinese is dropped, the rest is set.
 const fs = (await import("node:fs" as string)) as { readFileSync(path: URL): Uint8Array };
 const liberation = fs.readFileSync(new URL("../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf", import.meta.url));
+const liberationBold = fs.readFileSync(new URL("../node_modules/pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf", import.meta.url));
 const regular = font("regular");
 const bold = font("bold");
 
@@ -757,5 +759,183 @@ describe("code and colours", () => {
 
     const trPage = await pdfDoc.getPage(2);
     expect((await trPage.getAnnotations()).length).toBe(0);
+  });
+});
+
+describe("bold faces and Heiti boldStroke isolation (#213)", () => {
+  /** Decodes every content stream of pageIndex (0-based) into one UTF-8 string
+   * and maps each resource font key (/F1, …) to its embedded BaseFont name. */
+  async function inspectPage(pdfBytes: Uint8Array, pageIndex: number) {
+    const doc = await PDFDocument.load(pdfBytes);
+    const page = doc.getPage(pageIndex);
+    const fonts = new Map<string, string>();
+    const res = page.node.Resources();
+    const fontDict = res?.lookupMaybe(PDFName.of("Font"), PDFDict);
+    if (fontDict) {
+      for (const [key, val] of fontDict.entries()) {
+        const fd = doc.context.lookupMaybe(val, PDFDict);
+        const bf = fd?.lookupMaybe(PDFName.of("BaseFont"), PDFName);
+        if (bf) fonts.set(key.asString(), bf.asString());
+      }
+    }
+    const rawContents = page.node.get(PDFName.of("Contents"));
+    const refs: PDFRef[] = [];
+    const resolved = doc.context.lookup(rawContents);
+    if (resolved instanceof PDFArray) {
+      for (let i = 0; i < resolved.size(); i++) {
+        const item = resolved.get(i);
+        if (item instanceof PDFRef) refs.push(item);
+      }
+    } else if (rawContents instanceof PDFRef) {
+      refs.push(rawContents);
+    }
+    const chunks: string[] = [];
+    for (const ref of refs) {
+      const stream = doc.context.lookup(ref);
+      if (stream instanceof PDFRawStream) {
+        const bytes = decodePDFRawStream(stream).decode();
+        chunks.push(new TextDecoder("latin1").decode(bytes));
+      }
+    }
+    return { fonts, stream: chunks.join("\n") };
+  }
+
+  /** Tracks PDF graphics state (q/Q, Tr, RG, rg, w, Tf) across every Tj draw. */
+  function traceTextDraws(stream: string, fonts: Map<string, string>) {
+    type State = { tr: number; rg: string; RG: string; w: number; fontKey: string };
+    const stack: State[] = [];
+    let cur: State = { tr: 0, rg: "", RG: "", w: 1, fontKey: "" };
+    const draws: { baseFont: string; tr: number; rg: string; RG: string; w: number }[] = [];
+    const rects: { tr: number }[] = [];
+    for (const rawLine of stream.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line === "q") stack.push({ ...cur });
+      else if (line === "Q") cur = stack.pop() ?? cur;
+      else if (/^(\d+)\s+Tr$/.test(line)) cur.tr = Number(RegExp.$1);
+      else if (/^([\d.]+)\s+w$/.test(line)) cur.w = Number(RegExp.$1);
+      else if (/^([\d.]+\s+[\d.]+\s+[\d.]+)\s+rg$/.test(line)) cur.rg = RegExp.$1;
+      else if (/^([\d.]+\s+[\d.]+\s+[\d.]+)\s+RG$/.test(line)) cur.RG = RegExp.$1;
+      else if (/^(\/\S+)\s+[\d.]+\s+Tf$/.test(line)) cur.fontKey = RegExp.$1;
+      else if (/\bTj$/.test(line)) {
+        draws.push({ baseFont: fonts.get(cur.fontKey) ?? cur.fontKey, tr: cur.tr, rg: cur.rg, RG: cur.RG, w: cur.w });
+      } else if (/\bre$/.test(line)) {
+        rects.push({ tr: cur.tr });
+      }
+    }
+    return { draws, rects, finalTr: cur.tr };
+  }
+
+  async function sampleDoc() {
+    const doc = await PDFDocument.create();
+    doc.registerFontkit(fontkit);
+    const p = doc.addPage([400, 300]);
+    const sans = await doc.embedFont(liberation, { subset: true });
+    p.drawText("Section Heading", { x: 20, y: 260, size: 12, font: sans });
+    p.drawText("Method. Normal text RedBold LinkBold Under tail.", { x: 20, y: 220, size: 10, font: sans });
+    return await doc.save();
+  }
+
+  it("binds distinct Bold BaseFont for <b> and heading in translated and bilingual PDFs without 2 Tr when boldStroke is off", async () => {
+    const orig = await sampleDoc();
+    const out = await exportPDF({
+      original: orig,
+      pages: [{ transform: [1, 0, 0, -1, 0, 300], width: 400, height: 300, links: [] }],
+      blocks: [
+        { id: 0, page: 1, x: 18, y: 24, w: 300, h: 18, size: 12, lines: 1, kind: "heading", text: "Section Heading" },
+        { id: 1, page: 1, x: 18, y: 66, w: 340, h: 24, size: 10, lines: 1, kind: "text", text: "Method. Normal text RedBold tail." },
+      ],
+      items: new Map([
+        [0, "Title Heading"],
+        [1, "<b>Method.</b> Normal text <c=#c00000><b>RedBold</b></c> tail."],
+      ]),
+      regular: liberation,
+      bold: liberationBold,
+      bilingual: true,
+    });
+
+    for (const [label, bytes, pageIndex] of [
+      ["translated", out.translated, 0],
+      ["bilingual-translated-page", out.bilingual!, 1],
+    ] as const) {
+      const { fonts, stream } = await inspectPage(bytes, pageIndex);
+      const { draws } = traceTextDraws(stream, fonts);
+      const boldDraws = draws.filter((d) => d.baseFont.includes("LiberationSans-Bold"));
+      const regDraws = draws.filter((d) => d.baseFont.includes("LiberationSans") && !d.baseFont.includes("Bold"));
+      // Heading + <b>Method.</b> + <c=#c00000><b>RedBold</b></c> all bind to the Bold BaseFont.
+      expect(boldDraws.length, `${label}: bold draws`).toBeGreaterThanOrEqual(3);
+      expect(regDraws.length, `${label}: regular draws`).toBeGreaterThanOrEqual(2);
+      // Without boldStroke, no run uses TextRenderingMode.FillAndOutline (2 Tr).
+      expect(draws.every((d) => d.tr === 0), `${label}: expected Tr=0 everywhere`).toBe(true);
+      expect(stream, `${label}: unexpected 2 Tr`).not.toMatch(/\b2 Tr\b/);
+    }
+  });
+
+  it("emits 2 Tr with matching stroking color (including colored & linked bold) and restores 0 Tr when boldStroke is set", async () => {
+    const orig = await sampleDoc();
+    const link: PageLink = {
+      rect: { x: 200, y: 66, w: 50, h: 12 },
+      dest: "sec:method",
+      text: "LinkBold",
+      label: "LinkBold",
+      pre: "RedBold ",
+      post: " Under",
+    };
+    const out = await exportPDF({
+      original: orig,
+      pages: [{ transform: [1, 0, 0, -1, 0, 300], width: 400, height: 300, links: [link] }],
+      blocks: [
+        { id: 0, page: 1, x: 18, y: 24, w: 300, h: 18, size: 12, lines: 1, kind: "heading", text: "Section Heading" },
+        { id: 1, page: 1, x: 18, y: 66, w: 360, h: 24, size: 10, lines: 1, kind: "text", text: "Method. Normal text RedBold LinkBold Under tail." },
+      ],
+      items: new Map([
+        [0, "Title Heading"],
+        [1, "<b>Method.</b> Normal <c=#c00000><b>RedBold</b></c> <b>LinkBold</b> <u>Under</u> tail."],
+      ]),
+      regular: liberation,
+      bold: liberationBold,
+      boldStroke: HEITI_BOLD_STROKE,
+      bilingual: false,
+    });
+
+    const { fonts, stream } = await inspectPage(out.translated, 0);
+    const { draws, rects, finalTr } = traceTextDraws(stream, fonts);
+    const boldDraws = draws.filter((d) => d.baseFont.includes("LiberationSans-Bold"));
+    const regDraws = draws.filter((d) => d.baseFont.includes("LiberationSans") && !d.baseFont.includes("Bold"));
+
+    // Heading, Method., RedBold, LinkBold -> 4 bold runs, all stroked with 2 Tr.
+    expect(boldDraws.length).toBeGreaterThanOrEqual(4);
+    expect(regDraws.length).toBeGreaterThanOrEqual(2);
+    for (const d of boldDraws) {
+      expect(d.tr, `bold draw should use FillAndOutline (2 Tr)`).toBe(2);
+      expect(d.RG, `stroking color must match fill color (${d.rg})`).toBe(d.rg);
+      expect(d.w, `stroke width should be > 0`).toBeGreaterThan(0);
+    }
+    // Verify <c=#c00000> colored bold run has matching red RG/rg (~0.753 0 0).
+    const redDraw = boldDraws.find((d) => {
+      const [r, g, b] = d.RG.split(/\s+/).map(Number);
+      return r! > 0.74 && r! < 0.76 && g === 0 && b === 0;
+    });
+    expect(redDraw, "missing red-stroked bold run for <c=#c00000>").toBeDefined();
+    // Verify unboxed link bold run has matching link blue RG/rg.
+    const blueDraw = boldDraws.find((d) => {
+      const [r, g, b] = d.RG.split(/\s+/).map(Number);
+      return b! > r! && b! > 0.5;
+    });
+    expect(blueDraw, "missing blue-stroked bold run for linked bold").toBeDefined();
+
+    // Every regular draw and underline rectangle must have Tr restored to 0.
+    for (const d of regDraws) {
+      expect(d.tr, `regular draw leaked Tr=${d.tr}`).toBe(0);
+    }
+    for (const r of rects) {
+      expect(r.tr, `underline rect leaked Tr=${r.tr}`).toBe(0);
+    }
+    expect(finalTr).toBe(0);
+    // Explicit 0 Tr restoration emitted as many times as 2 Tr.
+    const tr2Count = (stream.match(/\b2 Tr\b/g) ?? []).length;
+    const tr0Count = (stream.match(/\b0 Tr\b/g) ?? []).length;
+    expect(tr2Count).toBe(boldDraws.length);
+    expect(tr0Count).toBe(tr2Count);
   });
 });
