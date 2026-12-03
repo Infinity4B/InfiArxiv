@@ -1,12 +1,40 @@
 package fonts
 
 import (
+	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 )
+
+func os2WeightClass(data []byte) (uint16, error) {
+	ts, err := tables(data, 0)
+	if err != nil {
+		return 0, err
+	}
+	for _, tb := range ts {
+		if string(tb.tag[:]) == "OS/2" && tb.length >= 6 {
+			return binary.BigEndian.Uint16(data[tb.offset+4:]), nil
+		}
+	}
+	return 0, fmt.Errorf("no OS/2 table")
+}
+
+func checkTablesAligned(t *testing.T, data []byte) {
+	t.Helper()
+	ts, err := tables(data, 0)
+	if err != nil || len(ts) < 8 {
+		t.Fatalf("tables: %v, %d", err, len(ts))
+	}
+	for _, tb := range ts {
+		if tb.offset%4 != 0 {
+			t.Fatalf("table %s not aligned (offset %d)", tb.tag, tb.offset)
+		}
+	}
+}
 
 func TestExtractSongti(t *testing.T) {
 	const path = "/System/Library/Fonts/Supplemental/Songti.ttc"
@@ -21,22 +49,51 @@ func TestExtractSongti(t *testing.T) {
 	if got := postScriptName(out, 0); got != "STSongti-SC-Regular" {
 		t.Fatalf("extracted %q", got)
 	}
-	ts, err := tables(out, 0)
-	if err != nil || len(ts) < 8 {
-		t.Fatalf("tables: %v, %d", err, len(ts))
-	}
-	for _, tb := range ts {
-		if tb.offset%4 != 0 {
-			t.Fatalf("table %s not aligned", tb.tag)
+	checkTablesAligned(t, out)
+
+	dir := t.TempDir()
+	// Earlier versions wrote font0-regular.ttf / font0-bold.ttf with lighter
+	// STSongti-SC-Bold; Prepare must remove them on migration.
+	for _, stale := range []string{"font0-regular.ttf", "font0-bold.ttf"} {
+		if err := os.WriteFile(filepath.Join(dir, stale), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	dir := t.TempDir()
 	r, b, err := Prepare(dir, Songti)
-	if err != nil || r == "" || b == "" {
+	if err != nil || r != "songtisc-regular.ttf" || b != "songtisc-bold.ttf" {
 		t.Fatalf("prepare: %v %q %q", err, r, b)
 	}
-	if st, err := os.Stat(filepath.Join(dir, r)); err != nil || st.Size() < 1<<20 {
-		t.Fatalf("regular face: %v", err)
+	regData, err := os.ReadFile(filepath.Join(dir, r))
+	if err != nil || len(regData) < 1<<20 {
+		t.Fatalf("regular face: %v (%d bytes)", err, len(regData))
+	}
+	boldData, err := os.ReadFile(filepath.Join(dir, b))
+	if err != nil || len(boldData) < 1<<20 {
+		t.Fatalf("bold face: %v (%d bytes)", err, len(boldData))
+	}
+	checkTablesAligned(t, regData)
+	checkTablesAligned(t, boldData)
+	if got := postScriptName(regData, 0); got != "STSongti-SC-Regular" {
+		t.Fatalf("regular PostScript name = %q, want STSongti-SC-Regular", got)
+	}
+	if got := postScriptName(boldData, 0); got != "STSongti-SC-Black" {
+		t.Fatalf("bold PostScript name = %q, want STSongti-SC-Black", got)
+	}
+	regW, err := os2WeightClass(regData)
+	if err != nil {
+		t.Fatalf("regular OS/2 weight: %v", err)
+	}
+	boldW, err := os2WeightClass(boldData)
+	if err != nil {
+		t.Fatalf("bold OS/2 weight: %v", err)
+	}
+	if boldW <= regW || regW != 400 || boldW != 900 {
+		t.Fatalf("OS/2 usWeightClass regular=%d bold=%d, want 400 and 900 (bold > regular)", regW, boldW)
+	}
+	for _, stale := range []string{"font0-regular.ttf", "font0-bold.ttf"} {
+		if _, err := os.Stat(filepath.Join(dir, stale)); !os.IsNotExist(err) {
+			t.Fatalf("obsolete face %s kept: %v", stale, err)
+		}
 	}
 }
 
@@ -51,7 +108,7 @@ func TestConcurrentPrepare(t *testing.T) {
 		go func() { defer wg.Done(); _, _, _ = Prepare(dir, Songti) }()
 	}
 	wg.Wait()
-	for _, name := range []string{"font0-regular.ttf", "font0-bold.ttf"} {
+	for _, name := range []string{"songtisc-regular.ttf", "songtisc-bold.ttf"} {
 		st, err := os.Stat(filepath.Join(dir, name))
 		if err != nil || st.Size() == 0 {
 			t.Fatalf("font %s: %v", name, err)
@@ -118,9 +175,11 @@ func TestPrepareHeiti(t *testing.T) {
 		t.Skip("no STHeiti on this system")
 	}
 	dir := t.TempDir()
-	// A Traditional Chinese face an earlier version wrote goes.
-	if err := os.WriteFile(filepath.Join(dir, "font1-regular.ttf"), []byte("old"), 0o600); err != nil {
-		t.Fatal(err)
+	// Traditional Chinese faces an earlier version wrote go.
+	for _, stale := range []string{"font1-regular.ttf", "font1-bold.ttf"} {
+		if err := os.WriteFile(filepath.Join(dir, stale), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	r, b, err := Prepare(dir, Heiti)
 	if err != nil {
@@ -135,12 +194,15 @@ func TestPrepareHeiti(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		checkTablesAligned(t, data)
 		if ps := postScriptName(data, 0); ps != want {
 			t.Fatalf("%s is %q, want %q", name, ps, want)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "font1-regular.ttf")); !os.IsNotExist(err) {
-		t.Fatalf("obsolete face kept: %v", err)
+	for _, stale := range []string{"font1-regular.ttf", "font1-bold.ttf"} {
+		if _, err := os.Stat(filepath.Join(dir, stale)); !os.IsNotExist(err) {
+			t.Fatalf("obsolete face %s kept: %v", stale, err)
+		}
 	}
 	// Songti's files are apart from STHeiti's: switching back and forth
 	// never mixes them up.
@@ -150,4 +212,89 @@ func TestPrepareHeiti(t *testing.T) {
 			t.Fatalf("songti: %v %q", err, rs)
 		}
 	}
+}
+
+func TestPrepareBoldFallbackAndDegradation(t *testing.T) {
+	// Cross-platform degradation test: when Bold and BoldFallback are absent,
+	// Regular still succeeds and bold degrades cleanly to regular.
+	t.Run("missing bold falls back to regular", func(t *testing.T) {
+		srcDir := t.TempDir()
+		fakeReg := filepath.Join(srcDir, "regular.ttf")
+		// Plain (non-ttcf) sfnt bytes of at least 12 bytes pass Extract untouched.
+		payload := []byte("\x00\x01\x00\x00fake-ttf-payload")
+		if err := os.WriteFile(fakeReg, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		outDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outDir, "font0-regular.ttf"), []byte("stale"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pairs := []Pair{{
+			Prefix:       "degrade",
+			Regular:      Face{File: fakeReg},
+			Bold:         Face{File: filepath.Join(srcDir, "missing-bold.ttf")},
+			BoldFallback: Face{File: filepath.Join(srcDir, "missing-fallback.ttf")},
+		}}
+		r, b, err := prepare(outDir, pairs, []string{"font0-regular.ttf"})
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		if r != "degrade-regular.ttf" || b != "degrade-regular.ttf" {
+			t.Fatalf("got (%q, %q), want both degrade-regular.ttf", r, b)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "degrade-bold.ttf")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected bold file left behind: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, "font0-regular.ttf")); !os.IsNotExist(err) {
+			t.Fatalf("stale file kept: %v", err)
+		}
+	})
+
+	// macOS Songti TTC degradation: missing STSongti-SC-Black falls back to
+	// STSongti-SC-Bold without breaking Regular extraction.
+	t.Run("songti missing black falls back to bold", func(t *testing.T) {
+		const path = "/System/Library/Fonts/Supplemental/Songti.ttc"
+		if _, err := os.Stat(path); err != nil {
+			t.Skip("no Songti on this system")
+		}
+		outDir := t.TempDir()
+		pairs := []Pair{{
+			Prefix:       "songtifb",
+			Regular:      Face{File: path, Name: "STSongti-SC-Regular"},
+			Bold:         Face{File: path, Name: "STSongti-SC-NonExistentBlack"},
+			BoldFallback: Face{File: path, Name: "STSongti-SC-Bold"},
+		}}
+		r, b, err := prepare(outDir, pairs, nil)
+		if err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		if r != "songtifb-regular.ttf" || b != "songtifb-bold.ttf" {
+			t.Fatalf("got (%q, %q), want songtifb-regular/bold.ttf", r, b)
+		}
+		regData, err := os.ReadFile(filepath.Join(outDir, r))
+		if err != nil {
+			t.Fatal(err)
+		}
+		boldData, err := os.ReadFile(filepath.Join(outDir, b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ps := postScriptName(regData, 0); ps != "STSongti-SC-Regular" {
+			t.Fatalf("regular = %q, want STSongti-SC-Regular", ps)
+		}
+		if ps := postScriptName(boldData, 0); ps != "STSongti-SC-Bold" {
+			t.Fatalf("bold fallback = %q, want STSongti-SC-Bold", ps)
+		}
+		regW, err := os2WeightClass(regData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		boldW, err := os2WeightClass(boldData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if boldW <= regW {
+			t.Fatalf("fallback weight %d not greater than regular %d", boldW, regW)
+		}
+	})
 }

@@ -1126,9 +1126,9 @@ func (TranslatorService) SaveExport(paperID, language, createdAt, font string, t
 		return library.Paper{}, errors.New("译文字体无效")
 	}
 	file, both := "translated."+language+".pdf", tr.Bilingual
-	if keptFont(tr.PDFFont) != font {
-		// The bilingual PDF made earlier is in another font: the record
-		// keeps one font for both.
+	if keptFont(tr.PDFFont) != font || tr.PDFVersion != library.PDFExportVersion {
+		// The bilingual PDF made earlier is in another font or from an older
+		// export version: the record keeps one font and version for both.
 		both = ""
 	}
 	var written []string

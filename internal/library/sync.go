@@ -157,7 +157,10 @@ func newerTranslation(a, b Translation) bool {
 		}
 		return n
 	}
-	return score(a) > score(b)
+	if sa, sb := score(a), score(b); sa != sb {
+		return sa > sb
+	}
+	return a.PDFVersion > b.PDFVersion
 }
 
 // Exclusive runs fn with the library folder held still: no file in it is

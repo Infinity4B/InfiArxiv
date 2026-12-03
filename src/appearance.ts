@@ -24,13 +24,23 @@ export const TRANSLATION_FONTS: readonly [TranslationFont, string][] = [
  * which exported PDFs were set before the font could be chosen. */
 export const DEFAULT_FONT: TranslationFont = "songti";
 
-/** The CSS families of the fonts: the faces fonts.go embeds into exported
- * PDFs, Songti SC (STSongti-SC-Regular and -Bold) and Heiti SC (STHeiti
- * Light and Medium), with stand-ins for a system that lacks them. */
+/** The CSS families of the fonts: explicit local @font-face aliases in
+ * style.css ("InfiSongti" / "InfiHeiti") that bind clear bold weights on
+ * macOS, with cross-platform stand-ins for systems that lack them. */
 export const FONT_FAMILIES: Record<TranslationFont, string> = {
-  songti: '"Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif',
-  heiti: '"Heiti SC", STHeiti, "PingFang SC", "Noto Sans CJK SC", sans-serif',
+  songti: '"InfiSongti", "Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif',
+  heiti: '"InfiHeiti", "PingFang SC", "Heiti SC", STHeiti, "Noto Sans CJK SC", sans-serif',
 };
+
+/** PDF_EXPORT_VERSION changes when exported PDFs render differently (fonts,
+ * bold strokes), so cached PDFs from earlier versions are remade on export.
+ * Kept in lockstep with PDFExportVersion in internal/library/library.go. */
+export const PDF_EXPORT_VERSION = 2;
+
+/** Stroke width (fraction of font size) for Heiti bold runs in exported PDFs:
+ * STHeitiSC-Medium has weak contrast over STHeitiSC-Light, while CFF fonts
+ * such as PingFang SC do not subset reliably in pdf-lib. */
+export const HEITI_BOLD_STROKE = 0.016;
 
 export function themeOf(a: Partial<AppearanceSettings> | undefined): Theme {
   const t = a?.theme;
@@ -71,6 +81,15 @@ export function pdfFontOf(tr: Pick<Translation, "pdfFont">): TranslationFont {
  * than font: an export remakes them in it. */
 export function otherFont(tr: Pick<Translation, "file" | "bilingual" | "pdfFont">, font: TranslationFont): boolean {
   return !!(tr.file || tr.bilingual) && pdfFontOf(tr) !== font;
+}
+
+/** stalePDF reports whether a translation's kept PDFs were rendered in
+ * another font or by an older export version, so an export remakes them. */
+export function stalePDF(
+  tr: Pick<Translation, "file" | "bilingual" | "pdfFont" | "pdfVersion">,
+  font: TranslationFont,
+): boolean {
+  return !!(tr.file || tr.bilingual) && (pdfFontOf(tr) !== font || (tr.pdfVersion ?? 0) !== PDF_EXPORT_VERSION);
 }
 
 /** applyAppearance puts the theme and the font of s in force on the page.

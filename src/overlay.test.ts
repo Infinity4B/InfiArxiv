@@ -41,6 +41,11 @@ describe("renderInline", () => {
       `<strong>重击者</strong><span class="tr-nobr"><strong>（</strong><strong><k>H_2</k></strong>）：</span>是`,
     );
     expect(renderInline("<b>主要结果</b>：好")).toBe(`<strong>主要结果</strong>：好`);
+    // KaTeX inside <b> stays inside <strong> so CSS bold inheritance applies.
+    expect(renderInline("<b>结论 $a=b$</b>：好")).toBe(
+      `<strong>结论 </strong><span class="tr-nobr"><strong><span class="katex"><span class="katex-html" aria-hidden="true">${box("a")}` +
+        `<span class="tr-wrap">${box("b")}</span></span></span></strong>：</span>好`,
+    );
   });
 
   it("escapes text, in and out of the span", () => {

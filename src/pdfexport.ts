@@ -6,6 +6,7 @@
 // with the translated ones.
 import fontkit from "@pdf-lib/fontkit";
 import {
+  LineJoinStyle,
   PDFArray,
   PDFDict,
   PDFDocument,
@@ -14,6 +15,7 @@ import {
   PDFNumber,
   PDFRef,
   PDFString,
+  TextRenderingMode,
   type PDFFont,
   type PDFObject,
   type PDFPage,
@@ -26,6 +28,10 @@ import {
   rectangle,
   rgb,
   setCharacterSpacing,
+  setLineJoin,
+  setLineWidth,
+  setStrokingColor,
+  setTextRenderingMode,
   StandardFonts,
 } from "pdf-lib";
 import { parseHex, type RGB } from "./backdrop";
@@ -69,6 +75,9 @@ export interface ExportInput {
   /** A font for the symbols of formulas the others have no glyphs for,
    * with TrueType outlines: pdf-lib's subsets of CFF fonts are broken. */
   symbols?: Uint8Array;
+  /** Optional outline stroke width as a fraction of font size for bold CJK
+   * runs when the embedded bold face has weak visual contrast (e.g. Heiti). */
+  boldStroke?: number;
   bilingual: boolean;
   title?: string;
   /** Optional original-side annotations to embed as standard PDF Highlight /
@@ -147,7 +156,7 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     for (const l of laid) {
       const c = covered.get(l);
       if (c) page.drawRectangle({ x: l.cover.x, y: vp.height - l.cover.y - l.cover.h, width: l.cover.w, height: l.cover.h, color: rgb(c[0] / 255, c[1] / 255, c[2] / 255) });
-      const set = drawBlock(page, vp.height, l.b, l, l.links);
+      const set = drawBlock(page, vp.height, l.b, l, l.links, bold, inp.boldStroke);
       covers.push(l.cover);
       for (const k of set.links) if (k.link >= 0 && k.link < l.links.length) placed.push({ link: l.links[k.link]!, rect: k.rect });
     }
@@ -1167,7 +1176,15 @@ const inkOf = (hex: string) => {
  * links marked in it are. A table's cell too long for its box even at the
  * smallest size is cut off at its box, as the reader cuts it (.overflow),
  * not to run over the row below it. */
-function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room, cover }: Laid, links: readonly PageLink[]): { links: { link: number; rect: Rect }[] } {
+function drawBlock(
+  page: PDFPage,
+  pageH: number,
+  b: Block,
+  { set, room, cover }: Laid,
+  links: readonly PageLink[],
+  boldFace?: Face,
+  boldStroke = 0,
+): { links: { link: number; rect: Rect }[] } {
   const clipped = b.kind === "cell" && set.over;
   if (clipped) page.pushOperators(pushGraphicsState(), rectangle(cover.x, pageH - cover.y - cover.h, cover.w, cover.h), clip(), endPath());
   // Flush left, as in the reader (.tr-block.heading, .caption, .lines,
@@ -1200,7 +1217,22 @@ function drawBlock(page: PDFPage, pageH: number, b: Block, { set, room, cover }:
       const fs = size * scale(script, inner);
       const dy = size * rise(script, inner);
       // pdf-lib's ySkew shears x by y, leaning the glyphs to the right.
-      if (s.trim()) page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color, ...(italic ? { ySkew: SLANT } : {}) });
+      if (s.trim()) {
+        const stroke = boldStroke > 0 && boldFace !== undefined && f === boldFace;
+        if (stroke) {
+          page.pushOperators(
+            pushGraphicsState(),
+            setTextRenderingMode(TextRenderingMode.FillAndOutline),
+            setLineWidth(fs * boldStroke),
+            setLineJoin(LineJoinStyle.Round),
+            setStrokingColor(color),
+          );
+          page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color, ...(italic ? { ySkew: SLANT } : {}) });
+          page.pushOperators(setTextRenderingMode(TextRenderingMode.Fill), popGraphicsState());
+        } else {
+          page.drawText(s, { x, y: base + dy, size: fs, font: f.font, color, ...(italic ? { ySkew: SLANT } : {}) });
+        }
+      }
       x += w + tc * [...s].length;
     }
   });

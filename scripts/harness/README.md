@@ -23,7 +23,7 @@ scripts/harness/fixture.sh 2306.14048
 ```text
 fixture 2306.14048 -> scratch/2306.14048
   paper: paper.pdf layout.json translation.zh-Hans.json
-  fonts: font0-regular.ttf font0-bold.ttf symbols0.ttf
+  fonts: songtisc-regular.ttf songtisc-bold.ttf symbols0.ttf
 ```
 
 可通过环境变量 `INFIARXIV_DATA_DIR` 覆盖默认数据目录。

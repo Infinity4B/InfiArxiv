@@ -498,6 +498,7 @@ export interface Translation {
   file?: string;
   bilingual?: string;
   pdfFont?: string;
+  pdfVersion?: number;
   review: boolean;
   message: string;
   model: string;
