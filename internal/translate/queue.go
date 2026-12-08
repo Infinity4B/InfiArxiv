@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"infiarxiv/internal/engine"
+	"infiarxiv/internal/fsutil"
 	"infiarxiv/internal/library"
 	"infiarxiv/internal/llm"
 	"infiarxiv/internal/store"
@@ -138,7 +139,7 @@ func (q *Queue) persistLocked() {
 	}
 	tmp := q.path + ".tmp"
 	if os.WriteFile(tmp, data, 0o600) == nil {
-		_ = os.Rename(tmp, q.path)
+		_ = fsutil.ReplaceFile(tmp, q.path)
 	}
 }
 

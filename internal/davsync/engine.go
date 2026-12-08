@@ -1093,7 +1093,7 @@ func place(staged, dest string) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
 	}
-	if err := os.Rename(staged, dest); err == nil {
+	if err := fsutil.ReplaceFile(staged, dest); err == nil {
 		return nil
 	}
 	// The library is on another volume than the data folder.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -155,6 +156,18 @@ func (c *core) init() (err error) {
 }
 
 func main() {
+	if !mygo.IsDev() {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return
+		}
+		if runtime.GOOS == "windows" && os.Getenv("MYGO_GENERATE") == "" && !mygo.App.IsURLSchemeRegistered("infiarxiv") {
+			if err := mygo.App.RegisterURLScheme("infiarxiv"); err != nil {
+				log.Printf("register infiarxiv scheme: %v", err)
+			}
+		}
+		// mygo forwards URL and file arguments to the registered open handlers.
+		mygo.App.OnSecondInstance(func([]string, string) { bringForward() })
+	}
 	mygo.App.SetMenu(menu())
 	// A click on the notification of a translation that ended brings the
 	// window forward on its paper, also one left from an earlier run.

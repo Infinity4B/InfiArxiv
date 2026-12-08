@@ -8,6 +8,8 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // keyStore keeps API keys in the system credential store (the Keychain on
@@ -93,7 +95,7 @@ func (k *keyStore) writeFile(m map[string]string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, k.fallback)
+	return fsutil.ReplaceFile(tmp, k.fallback)
 }
 
 func (k *keyStore) Get(name string) (string, error) {

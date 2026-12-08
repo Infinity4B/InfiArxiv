@@ -1053,8 +1053,9 @@ func (TranslatorService) SaveLayout(paperID string, layout engine.Layout) error 
 
 // ExportFonts are the fonts of exported PDFs, served as font://localhost/<name>.
 type ExportFonts struct {
-	Regular string `json:"regular"`
-	Bold    string `json:"bold"`
+	SyntheticBold bool   `json:"syntheticBold"`
+	Regular       string `json:"regular"`
+	Bold          string `json:"bold"`
 	// Symbols is the face for the symbols of formulas the others lack, or
 	// "" when there is none.
 	Symbols string `json:"symbols"`
@@ -1074,7 +1075,7 @@ func (TranslatorService) PrepareFonts(font string) (ExportFonts, error) {
 	if err != nil {
 		return ExportFonts{}, err
 	}
-	return ExportFonts{Regular: r, Bold: b, Symbols: fonts.PrepareSymbols(c.fontsDir)}, nil
+	return ExportFonts{SyntheticBold: fonts.NeedsSyntheticBold(r, b), Regular: r, Bold: b, Symbols: fonts.PrepareSymbols(c.fontsDir)}, nil
 }
 
 // exportFamily is the fonts package's family of a store font.
@@ -1139,7 +1140,7 @@ func (TranslatorService) SaveExport(paperID, language, createdAt, font string, t
 				return err
 			}
 			written = append(written, name)
-			return os.Rename(tmp, filepath.Join(dir, name))
+			return fsutil.ReplaceFile(tmp, filepath.Join(dir, name))
 		}
 		if err := write(file, translated); err != nil {
 			return err

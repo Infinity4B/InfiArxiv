@@ -174,9 +174,6 @@ func TestBibTeX(t *testing.T) {
 }
 
 func TestLockMutualExclusion(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("flock mutual exclusion test is Unix-specific")
-	}
 	dir := t.TempDir()
 	lock1, err := TryAcquireLock(dir)
 	if err != nil {
@@ -264,7 +261,7 @@ func TestSocketPermissionsAndRoundTrip(t *testing.T) {
 		},
 	}
 
-	sock := SocketPath(dir)
+	sock := SocketPath(filepath.Join(dir, strings.Repeat("long-dir-", 15)))
 	srv, err := StartServer(sock, h)
 	if err != nil {
 		t.Fatalf("StartServer: %v", err)
@@ -404,7 +401,7 @@ func TestResolveDataDirAndStorage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Errorf("fallback socket directory mode = %o, want 700", info.Mode().Perm())
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // FileState is what a file was, here and on the server, when it was last
@@ -153,7 +155,7 @@ func (f *stateFile) saveLocked() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, f.path); err != nil {
+	if err := fsutil.ReplaceFile(tmp, f.path); err != nil {
 		return errors.Join(err, os.Remove(tmp))
 	}
 	f.dirty, f.saved = false, time.Now()

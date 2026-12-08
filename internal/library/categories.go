@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // A paper's categories are the names in Paper.Tags, kept in library.json
@@ -108,7 +110,7 @@ func (l *Library) writeTagColorsLocked(colors map[string]string) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(tmp, path)
 }
 
 // TagColors returns the color assigned to each tag.
@@ -177,7 +179,7 @@ func (l *Library) writeCategoriesLocked(names []string) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(tmp, path)
 }
 
 // categoriesLocked returns every category in order: the listed ones, then

@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"infiarxiv/internal/fsutil"
 	"infiarxiv/internal/llm"
 )
 
@@ -1019,7 +1020,7 @@ func writeJSON(path string, v any) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(tmp, path)
 }
 
 func readJSON(path string, v any) error {

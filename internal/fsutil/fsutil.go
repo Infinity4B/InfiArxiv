@@ -11,12 +11,27 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // ErrConflict is returned when a file is moved onto a different file.
 var ErrConflict = errors.New("目标位置已有内容不同的同名文件")
+
+// ReplaceFile publishes a completed temporary file. On Windows a reader or
+// antivirus scan may briefly deny replacement of the destination.
+func ReplaceFile(tmp, dest string) error {
+	for attempt := 0; ; attempt++ {
+		err := os.Rename(tmp, dest)
+		if runtime.GOOS != "windows" || attempt == 5 || (!errors.Is(err, syscall.Errno(5)) && !errors.Is(err, syscall.Errno(32))) {
+			return err
+		}
+		time.Sleep((5 * time.Millisecond) << attempt)
+	}
+}
 
 // CopyFile copies src to dest through a temporary file, synced to disk
 // before it takes dest's name.
@@ -42,7 +57,7 @@ func CopyFile(src, dest string) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, dest)
+		err = ReplaceFile(tmp, dest)
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -214,8 +229,17 @@ func removeIfEmpty(dir string) {
 	if !IsEmptyDir(dir) {
 		return
 	}
-	_ = os.Remove(filepath.Join(dir, ".DS_Store"))
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if desktopMetadata(e) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 	_ = os.Remove(dir)
+}
+
+func desktopMetadata(e os.DirEntry) bool {
+	return e.Type().IsRegular() && (e.Name() == ".DS_Store" || strings.EqualFold(e.Name(), "Thumbs.db") || strings.EqualFold(e.Name(), "desktop.ini"))
 }
 
 // IsEmptyDir reports whether dir is a directory holding nothing but
@@ -226,7 +250,7 @@ func IsEmptyDir(dir string) bool {
 		return false
 	}
 	for _, e := range entries {
-		if e.Name() != ".DS_Store" {
+		if !desktopMetadata(e) {
 			return false
 		}
 	}
@@ -237,7 +261,7 @@ func IsEmptyDir(dir string) bool {
 // where they exist, have their symbolic links resolved.
 func Within(path, dir string) bool {
 	p, d := resolve(path), resolve(dir)
-	if p == d {
+	if p == d || (runtime.GOOS == "windows" && strings.EqualFold(p, d)) {
 		return true
 	}
 	rel, err := filepath.Rel(d, p)

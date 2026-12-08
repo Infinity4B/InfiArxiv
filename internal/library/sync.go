@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // This file is what syncing the library folder with another copy of it
@@ -253,5 +255,5 @@ func (l *Library) UpdateRootFile(name string, fn func(data []byte) ([]byte, erro
 	if err := os.WriteFile(tmp, out, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(tmp, path)
 }

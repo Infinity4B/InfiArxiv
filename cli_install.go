@@ -37,6 +37,9 @@ func defaultCLILinkPath() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if runtime.GOOS == "windows" {
+		return filepath.Join(home, ".local", "bin", "infiarxiv.cmd"), nil
+	}
 	return filepath.Join(home, ".local", "bin", cliBinaryName()), nil
 }
 
@@ -83,7 +86,10 @@ func cliStatusAt(binaryPath, linkPath, pathEnv string) CLIStatus {
 		}
 	}
 	if st.Available && linkPath != "" {
-		if target, err := os.Readlink(linkPath); err == nil {
+		if runtime.GOOS == "windows" {
+			data, err := os.ReadFile(linkPath)
+			st.Installed = err == nil && string(data) == windowsShim(binaryPath)
+		} else if target, err := os.Readlink(linkPath); err == nil {
 			if !filepath.IsAbs(target) {
 				target = filepath.Join(filepath.Dir(linkPath), target)
 			}
@@ -99,10 +105,19 @@ func cliStatusAt(binaryPath, linkPath, pathEnv string) CLIStatus {
 	if linkPath != "" {
 		st.InPath = dirInPath(pathEnv, filepath.Dir(linkPath))
 		if !st.InPath {
-			st.PathHint = `export PATH="$HOME/.local/bin:$PATH"`
+			if runtime.GOOS == "windows" {
+				dir := strings.ReplaceAll(filepath.Dir(linkPath), "'", "''")
+				st.PathHint = fmt.Sprintf(`[Environment]::SetEnvironmentVariable('Path', ([Environment]::GetEnvironmentVariable('Path', 'User') + ';%s'), 'User')`, dir)
+			} else {
+				st.PathHint = `export PATH="$HOME/.local/bin:$PATH"`
+			}
 		}
 	}
 	return st
+}
+
+func windowsShim(binaryPath string) string {
+	return "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"" + strings.ReplaceAll(binaryPath, "%", "%%") + "\" %*\r\n"
 }
 
 func installCLIAt(binaryPath, linkPath string) error {
@@ -116,6 +131,26 @@ func installCLIAt(binaryPath, linkPath string) error {
 	dir := filepath.Dir(linkPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("无法创建目录 %s：%w", dir, err)
+	}
+	if runtime.GOOS == "windows" {
+		shim := windowsShim(binaryPath)
+		f, err := os.OpenFile(linkPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+		if errors.Is(err, os.ErrExist) {
+			data, readErr := os.ReadFile(linkPath)
+			if readErr == nil && string(data) == shim {
+				return nil
+			}
+			return fmt.Errorf("%s 已存在，请先移除旧的命令行入口再安装", linkPath)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = f.WriteString(shim)
+		err = errors.Join(err, f.Close())
+		if err != nil {
+			_ = os.Remove(linkPath)
+		}
+		return err
 	}
 	if fi, err := os.Lstat(linkPath); err == nil {
 		if fi.Mode()&os.ModeSymlink == 0 {
@@ -157,7 +192,7 @@ func dirInPath(pathEnv, dir string) bool {
 			}
 		}
 		cleanEntry := filepath.Clean(entry)
-		if cleanEntry == cleanDir {
+		if cleanEntry == cleanDir || (runtime.GOOS == "windows" && strings.EqualFold(cleanEntry, cleanDir)) {
 			return true
 		}
 		if r, err := filepath.EvalSymlinks(cleanEntry); err == nil && r == resolvedDir {

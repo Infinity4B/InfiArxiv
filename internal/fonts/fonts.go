@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"unicode/utf16"
+
+	"infiarxiv/internal/fsutil"
 )
 
 var prepareMu sync.Mutex
@@ -41,32 +44,6 @@ const (
 	Heiti  = "heiti"
 )
 
-// candidates are the fonts tried, Songti and STHeiti first in the order
-// the family asks for (order), and Arial Unicode as the last fallback. All
-// have TrueType outlines, which subset reliably.
-var candidates = []Pair{
-	// STSongti-SC-Black (usWeightClass 900) matches English bold contrast at
-	// paper body sizes; STSongti-SC-Bold (700) is kept as fallback.
-	{
-		Prefix:       "songtisc",
-		Regular:      Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Regular"},
-		Bold:         Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Black"},
-		BoldFallback: Face{"/System/Library/Fonts/Supplemental/Songti.ttc", "STSongti-SC-Bold"},
-	},
-	// The Simplified Chinese faces, Heiti SC's, as the reader shows: the
-	// collections' first are the Traditional ones.
-	{
-		Prefix:  "heitisc",
-		Regular: Face{"/System/Library/Fonts/STHeiti Light.ttc", "STHeitiSC-Light"},
-		Bold:    Face{"/System/Library/Fonts/STHeiti Medium.ttc", "STHeitiSC-Medium"},
-	},
-	{
-		Prefix:  "font2",
-		Regular: Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""},
-		Bold:    Face{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""},
-	},
-}
-
 // obsolete are files earlier versions wrote, of faces no longer used:
 // Songti's lighter STSongti-SC-Bold pair (font0) and the Traditional Chinese
 // faces of STHeiti (font1).
@@ -78,10 +55,21 @@ var obsolete = []string{
 // order is the indexes of candidates in the order tried for family:
 // Songti first, unless STHeiti is asked for. An unknown family is Songti.
 func order(family string) []int {
+	if runtime.GOOS == "windows" {
+		if family == Heiti {
+			return []int{1, 2, 3, 0}
+		}
+		return []int{0, 2, 1, 3}
+	}
 	if family == Heiti {
 		return []int{1, 0, 2}
 	}
 	return []int{0, 1, 2}
+}
+
+// NeedsSyntheticBold also covers Heiti Medium, which needs a stroke for headings.
+func NeedsSyntheticBold(regular, bold string) bool {
+	return regular == bold || bold == "heitisc-bold.ttf"
 }
 
 // Prepare writes the regular and bold faces of family (Songti or Heiti)
@@ -114,23 +102,19 @@ func prepare(dir string, pairs []Pair, stale []string) (regular, bold string, er
 		if err := write(c.Regular, filepath.Join(dir, regular)); err != nil {
 			continue
 		}
-		if err := write(c.Bold, filepath.Join(dir, bold)); err != nil {
+		if c.Bold.File == "" || c.Bold == c.Regular {
+			bold = regular
+		} else if err := write(c.Bold, filepath.Join(dir, bold)); err != nil {
 			if c.BoldFallback.File == "" || write(c.BoldFallback, filepath.Join(dir, bold)) != nil {
 				bold = regular
 			}
 		}
 		return regular, bold, nil
 	}
+	if runtime.GOOS == "windows" {
+		return "", "", errors.New("没有找到可嵌入 PDF 的中文字体，请在 Windows 可选功能中安装简体中文补充字体")
+	}
 	return "", "", errors.New("没有找到可嵌入 PDF 的中文字体（宋体、黑体或 Arial Unicode）")
-}
-
-// symbols are the fonts tried in order for the symbols of formulas the
-// Chinese fonts lack: ⊂ ⊆ ℝ ⊤ ∅ ∘ ⟨ ⟩ ≫ ⪰ ≔ and more. Apple Symbols has
-// nearly all of them; Arial Unicode most. STIX's fonts have more, but CFF
-// outlines, which the PDF writer's subsets break.
-var symbols = []Face{
-	{"/System/Library/Fonts/Apple Symbols.ttf", ""},
-	{"/System/Library/Fonts/Supplemental/Arial Unicode.ttf", ""},
 }
 
 // PrepareSymbols writes the face for the symbols of formulas into dir,
@@ -146,7 +130,7 @@ func PrepareSymbols(dir string) string {
 		if _, err := os.Stat(f.File); err != nil {
 			continue
 		}
-		name := fmt.Sprintf("symbols%d.ttf", i)
+		name := fmt.Sprintf("%s%d.ttf", symbolPrefix, i)
 		if write(f, filepath.Join(dir, name)) == nil {
 			return name
 		}
@@ -165,6 +149,20 @@ func write(face Face, dest string) error {
 	out, err := Extract(data, face.Name)
 	if err != nil {
 		return err
+	}
+	ts, err := tables(out, 0)
+	if err != nil {
+		return err
+	}
+	glyf := false
+	for _, t := range ts {
+		if string(t.tag[:]) == "glyf" {
+			glyf = true
+			break
+		}
+	}
+	if !glyf {
+		return errors.New("字体缺少 TrueType glyf 轮廓")
 	}
 	tmpFile, err := os.CreateTemp(filepath.Dir(dest), ".infiarxiv-font-*")
 	if err != nil {
@@ -187,7 +185,7 @@ func write(face Face, dest string) error {
 	if err := tmpFile.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dest); err != nil {
+	if err := fsutil.ReplaceFile(tmp, dest); err != nil {
 		return err
 	}
 	return nil

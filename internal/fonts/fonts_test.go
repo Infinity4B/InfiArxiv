@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -98,7 +97,7 @@ func TestExtractSongti(t *testing.T) {
 }
 
 func TestConcurrentPrepare(t *testing.T) {
-	if _, err := os.Stat(candidates[0].Regular.File); err != nil {
+	if _, err := os.Stat(macPairs[0].Regular.File); err != nil {
 		t.Skip("no Songti on this system")
 	}
 	dir := t.TempDir()
@@ -122,7 +121,7 @@ func TestPrepareSymbols(t *testing.T) {
 	}
 	dir := t.TempDir()
 	name := PrepareSymbols(dir)
-	if name != "symbols0.ttf" {
+	if name != symbolPrefix+"0.ttf" {
 		t.Fatalf("prepared %q", name)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, name))
@@ -159,10 +158,10 @@ func TestOrderTriesEveryCandidateOnce(t *testing.T) {
 			t.Fatalf("%q: order %v misses candidates", family, order(family))
 		}
 	}
-	if !strings.Contains(candidates[order(Songti)[0]].Regular.File, "Songti") {
+	if first := candidates[order(Songti)[0]].Prefix; first != "songtisc" && first != "winsongti" {
 		t.Fatal("Songti does not come first for Songti")
 	}
-	if !strings.Contains(candidates[order(Heiti)[0]].Regular.File, "STHeiti") {
+	if first := candidates[order(Heiti)[0]].Prefix; first != "heitisc" && first != "winyahei" {
 		t.Fatal("STHeiti does not come first for Heiti")
 	}
 	if order("")[0] != order(Songti)[0] {
@@ -171,7 +170,7 @@ func TestOrderTriesEveryCandidateOnce(t *testing.T) {
 }
 
 func TestPrepareHeiti(t *testing.T) {
-	if _, err := os.Stat(candidates[1].Regular.File); err != nil {
+	if _, err := os.Stat(macPairs[1].Regular.File); err != nil {
 		t.Skip("no STHeiti on this system")
 	}
 	dir := t.TempDir()
@@ -221,7 +220,9 @@ func TestPrepareBoldFallbackAndDegradation(t *testing.T) {
 		srcDir := t.TempDir()
 		fakeReg := filepath.Join(srcDir, "regular.ttf")
 		// Plain (non-ttcf) sfnt bytes of at least 12 bytes pass Extract untouched.
-		payload := []byte("\x00\x01\x00\x00fake-ttf-payload")
+		payload := make([]byte, 28)
+		binary.BigEndian.PutUint16(payload[4:], 1)
+		copy(payload[12:], "glyf")
 		if err := os.WriteFile(fakeReg, payload, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -297,4 +298,54 @@ func TestPrepareBoldFallbackAndDegradation(t *testing.T) {
 			t.Fatalf("fallback weight %d not greater than regular %d", boldW, regW)
 		}
 	})
+}
+
+func TestWindowsFaces(t *testing.T) {
+	system, user := t.TempDir(), t.TempDir()
+	for _, file := range []string{"simsun.ttc", "msyh.ttc", "seguisym.ttf"} {
+		if err := os.WriteFile(filepath.Join(system, file), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(user, "msyhbd.ttc"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pairs, syms, _ := windowsCatalog([]string{system, user})
+	if pairs[0].Regular.Name != "SimSun" || pairs[0].Bold.File != "" || pairs[1].Bold.File != filepath.Join(user, "msyhbd.ttc") || syms[0].File != filepath.Join(system, "seguisym.ttf") {
+		t.Fatal(pairs, syms)
+	}
+	for _, tc := range []struct {
+		r, b string
+		want bool
+	}{{"r", "r", true}, {"r", "heitisc-bold.ttf", true}, {"r", "winyahei-bold.ttf", false}, {"r", "songtisc-bold.ttf", false}} {
+		if NeedsSyntheticBold(tc.r, tc.b) != tc.want {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func TestWindowsTTCName(t *testing.T) {
+	const name = "MicrosoftYaHei"
+	data := make([]byte, 62+2*len(name))
+	copy(data, "ttcf")
+	put16 := binary.BigEndian.PutUint16
+	put32 := binary.BigEndian.PutUint32
+	put32(data[8:], 1)
+	put32(data[12:], 16)
+	put16(data[20:], 1)
+	copy(data[28:], "name")
+	put32(data[36:], 44)
+	put32(data[40:], uint32(len(data)-44))
+	put16(data[46:], 1)
+	put16(data[48:], 18)
+	put16(data[50:], 3)
+	put16(data[56:], 6)
+	put16(data[58:], uint16(2*len(name)))
+	for i, c := range name {
+		put16(data[62+2*i:], uint16(c))
+	}
+	out, err := Extract(data, name)
+	if err != nil || postScriptName(out, 0) != name {
+		t.Fatal(err)
+	}
 }

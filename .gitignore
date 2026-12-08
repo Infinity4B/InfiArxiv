@@ -6,3 +6,4 @@ mygo_windows_*.syso
 /public/pdfjs/
 /resources/bin/
 /scratch/
+/resources/*-*/bin/

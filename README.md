@@ -14,12 +14,14 @@
 
 ## 命令行
 
-应用打包时会将 `infiarxiv` 一并内置到 `InfiArxiv.app/Contents/Resources/bin/infiarxiv`，可在应用「设置 → 文库 → 安装命令行工具」中创建 `~/.local/bin/infiarxiv` 软链接；也可以直接从源码构建：
+应用打包时会将 `infiarxiv` 一并内置到 `InfiArxiv.app/Contents/Resources/bin/infiarxiv`，可在应用「设置 → 文库 → 安装命令行工具」中创建 `~/.local/bin/infiarxiv` 软链接。Windows 会在 `%USERPROFILE%\.local\bin` 创建 `infiarxiv.cmd`，设置页提供用户 PATH 的 PowerShell 命令。删除该入口即可卸载 CLI。也可以从源码构建：
 
 ```sh
 go build ./cmd/infiarxiv       # 在当前目录生成 infiarxiv
-npm run build:cli              # 构建到 resources/bin/infiarxiv
+npm run build:cli              # 构建到 resources/<GOOS>-<GOARCH>/bin，macOS 默认构建两种架构
 ```
+
+跨平台打包时，给构建命令设置 `INFIARXIV_TARGET_GOOS` 和 `INFIARXIV_TARGET_GOARCH`，与 mygo 的目标一致。例如 Windows x64 使用 `windows` 和 `amd64`。
 
 ### 数据目录与并发
 

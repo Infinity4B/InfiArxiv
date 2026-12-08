@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // NoteFile is the filename of a paper's Markdown notes inside its folder.
@@ -176,7 +178,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := fsutil.ReplaceFile(tmp, path); err != nil {
 		return err
 	}
 	return nil

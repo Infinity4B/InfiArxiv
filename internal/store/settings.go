@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"infiarxiv/internal/fsutil"
 	"infiarxiv/internal/llm"
 )
 
@@ -240,7 +241,7 @@ func (s *Store) save() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return fsutil.ReplaceFile(tmp, s.path)
 }
 
 func newID() string {
