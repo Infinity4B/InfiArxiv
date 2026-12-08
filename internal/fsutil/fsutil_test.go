@@ -81,3 +81,24 @@ func TestWithin(t *testing.T) {
 		t.Error("paths outside seen as within")
 	}
 }
+
+func TestReplaceAndDesktopMetadata(t *testing.T) {
+	dir := t.TempDir()
+	dest, tmp := filepath.Join(dir, "desktop.ini"), filepath.Join(dir, "new")
+	put(t, dest, "old")
+	put(t, tmp, "new")
+	if err := ReplaceFile(tmp, dest); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "new" {
+		t.Fatal(string(data), err)
+	}
+	put(t, filepath.Join(dir, "Thumbs.db"), "cache")
+	if !IsEmptyDir(dir) {
+		t.Fatal("metadata counted as user files")
+	}
+	removeIfEmpty(dir)
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("metadata directory remained", err)
+	}
+}

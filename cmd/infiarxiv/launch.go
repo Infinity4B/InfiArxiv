@@ -16,7 +16,11 @@ const macBundleID = "com.infinity4b.infiarxiv"
 // defaultLaunchApp starts the installed desktop InfiArxiv application.
 func defaultLaunchApp(ctx context.Context, _ string, dev bool) error {
 	if custom := strings.TrimSpace(os.Getenv("INFIARXIV_OPEN_CMD")); custom != "" {
-		cmd := exec.CommandContext(ctx, "sh", "-c", custom)
+		shell, flag := "sh", "-c"
+		if runtime.GOOS == "windows" {
+			shell, flag = "cmd", "/c"
+		}
+		cmd := exec.CommandContext(ctx, shell, flag, custom)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("启动应用失败：%v %s", err, strings.TrimSpace(string(out)))
 		}
@@ -24,6 +28,9 @@ func defaultLaunchApp(ctx context.Context, _ string, dev bool) error {
 	}
 	if dev {
 		return errors.New("未检测到运行中的 InfiArxiv 开发版，请先运行 npm run dev 启动应用")
+	}
+	if runtime.GOOS == "windows" {
+		return launchWindowsDesktop()
 	}
 	if runtime.GOOS != "darwin" {
 		return errors.New("未检测到运行中的 InfiArxiv，请先手动启动应用")
@@ -65,4 +72,28 @@ func findMacAppBundle() string {
 		}
 	}
 	return ""
+}
+
+func windowsDesktopPath(cli, local string, registry func() string) string {
+	exists := func(dir string) string {
+		if dir == "" {
+			return ""
+		}
+		path := filepath.Join(dir, "InfiArxiv.exe")
+		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
+			return path
+		}
+		return ""
+	}
+	if cli != "" {
+		if path := exists(filepath.Dir(filepath.Dir(cli))); path != "" {
+			return path
+		}
+	}
+	if local != "" {
+		if path := exists(filepath.Join(local, "Programs", "InfiArxiv")); path != "" {
+			return path
+		}
+	}
+	return exists(registry())
 }

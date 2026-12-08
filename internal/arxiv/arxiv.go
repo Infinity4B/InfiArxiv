@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"infiarxiv/internal/fsutil"
 	"io"
 	"net/http"
 	"net/url"
@@ -425,5 +426,5 @@ func Download(ctx context.Context, pdfURL, dest string, progress func(done, tota
 		os.Remove(tmp)
 		return errors.New("arXiv 返回的不是 PDF（论文可能还在处理中，请稍后重试）")
 	}
-	return os.Rename(tmp, dest)
+	return fsutil.ReplaceFile(tmp, dest)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"slices"
@@ -253,5 +254,5 @@ func (l *Library) UpdateRootFile(name string, fn func(data []byte) ([]byte, erro
 	if err := os.WriteFile(tmp, out, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(tmp, path)
 }

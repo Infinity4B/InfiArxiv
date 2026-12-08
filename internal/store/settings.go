@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"infiarxiv/internal/fsutil"
 	"maps"
 	"net/url"
 	"os"
@@ -240,7 +241,7 @@ func (s *Store) save() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.path)
+	return fsutil.ReplaceFile(tmp, s.path)
 }
 
 func newID() string {

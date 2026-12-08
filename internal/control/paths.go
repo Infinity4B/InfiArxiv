@@ -73,10 +73,14 @@ const maxUnixSocketPath = 100
 // App and CLI deterministically fall back to a short user-scoped path in /tmp.
 func SocketPath(dataDir string) string {
 	direct := filepath.Join(dataDir, SocketName)
-	if runtime.GOOS == "windows" || len(direct) <= maxUnixSocketPath {
+	if len(direct) <= maxUnixSocketPath {
 		return direct
 	}
 	clean := filepath.Clean(dataDir)
+	if runtime.GOOS == "windows" {
+		sum := sha256.Sum256([]byte(strings.ToLower(clean)))
+		return filepath.Join(os.TempDir(), hex.EncodeToString(sum[:8])+".sock")
+	}
 	sum := sha256.Sum256([]byte(clean))
 	name := fmt.Sprintf("infiarxiv-%d-%s.sock", os.Getuid(), hex.EncodeToString(sum[:8]))
 	// Keep the fallback socket out of the shared /tmp namespace. The private

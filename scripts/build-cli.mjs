@@ -1,8 +1,24 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-const outDir = join("resources", "bin");
-mkdirSync(outDir, { recursive: true });
-const bin = process.platform === "win32" ? "infiarxiv.exe" : "infiarxiv";
-execFileSync("go", ["build", "-o", join(outDir, bin), "./cmd/infiarxiv"], { stdio: "inherit" });
+const env = process.env;
+const [hostOS, hostArch] = execFileSync("go", ["env", "GOHOSTOS", "GOHOSTARCH"], { encoding: "utf8" }).trim().split(/\s+/);
+const os = env.INFIARXIV_TARGET_GOOS || env.GOOS || hostOS;
+const arch = env.INFIARXIV_TARGET_GOARCH || env.GOARCH || (os === "darwin" ? "universal" : hostArch);
+const targets = os === "darwin" && arch === "universal" ? ["arm64", "amd64"] : [arch];
+const supported = execFileSync("go", ["tool", "dist", "list"], { encoding: "utf8" }).split(/\s+/);
+for (const target of targets) {
+  if (!supported.includes(os + "/" + target)) throw new Error("Unsupported Go target: " + os + "/" + target);
+}
+// Remove the binaries previously built into the platform-independent resources.
+for (const name of ["infiarxiv", "infiarxiv.exe"]) rmSync(join("resources", "bin", name), { force: true });
+for (const target of targets) {
+  const dir = join("resources", os + "-" + target, "bin");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const bin = os === "windows" ? "infiarxiv.exe" : "infiarxiv";
+  execFileSync("go", ["build", "-o", join(dir, bin), "./cmd/infiarxiv"], {
+    stdio: "inherit", env: { ...env, GOOS: os, GOARCH: target, CGO_ENABLED: "0" },
+  });
+}

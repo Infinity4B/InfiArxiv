@@ -175,6 +175,9 @@ func bringForward() {
 		return
 	}
 	mygo.App.Focus()
+	if win.IsMinimized() {
+		win.Restore()
+	}
 	win.Show()
 	win.Focus()
 }

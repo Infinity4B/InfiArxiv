@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"slices"
@@ -138,7 +139,7 @@ func (q *Queue) persistLocked() {
 	}
 	tmp := q.path + ".tmp"
 	if os.WriteFile(tmp, data, 0o600) == nil {
-		_ = os.Rename(tmp, q.path)
+		_ = fsutil.ReplaceFile(tmp, q.path)
 	}
 }
 

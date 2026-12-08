@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -55,10 +56,12 @@ func StartServer(sockPath string, h Handler) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(sockPath, 0o600); err != nil {
-		ln.Close()
-		_ = os.Remove(sockPath)
-		return nil, err
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(sockPath, 0o600); err != nil {
+			ln.Close()
+			_ = os.Remove(sockPath)
+			return nil, err
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ping", func(w http.ResponseWriter, r *http.Request) {

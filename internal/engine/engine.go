@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1019,7 +1020,7 @@ func writeJSON(path string, v any) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(tmp, path)
 }
 
 func readJSON(path string, v any) error {

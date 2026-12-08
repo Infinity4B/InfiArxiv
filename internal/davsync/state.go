@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sync"
@@ -153,7 +154,7 @@ func (f *stateFile) saveLocked() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, f.path); err != nil {
+	if err := fsutil.ReplaceFile(tmp, f.path); err != nil {
 		return errors.Join(err, os.Remove(tmp))
 	}
 	f.dirty, f.saved = false, time.Now()

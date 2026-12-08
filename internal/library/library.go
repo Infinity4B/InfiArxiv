@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"infiarxiv/internal/fsutil"
 	"io"
 	"os"
 	"path/filepath"
@@ -233,7 +234,7 @@ func (l *Library) saveLocked() error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, l.indexPath())
+	return fsutil.ReplaceFile(tmp, l.indexPath())
 }
 
 func clone(p *Paper) Paper {
@@ -437,7 +438,7 @@ func copyFileAtomic(src, dest string) error {
 	if err = os.Chmod(tmp, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, dest)
+	return fsutil.ReplaceFile(tmp, dest)
 }
 
 // Update changes a paper with fn and saves the library. The paper counts

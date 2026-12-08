@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sync"
@@ -93,7 +94,7 @@ func (k *keyStore) writeFile(m map[string]string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, k.fallback)
+	return fsutil.ReplaceFile(tmp, k.fallback)
 }
 
 func (k *keyStore) Get(name string) (string, error) {

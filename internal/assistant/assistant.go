@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sort"
@@ -155,7 +156,7 @@ func writeThreads(path string, ts []Thread) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsutil.ReplaceFile(tmp, path)
 }
 
 func (a *Assistant) load(paperID string) ([]Thread, error) {

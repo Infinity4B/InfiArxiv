@@ -113,6 +113,7 @@ export interface Estimate {
 
 /** ExportFonts are the fonts of exported PDFs, served as font://localhost/<name>. */
 export interface ExportFonts {
+  syntheticBold: boolean;
   regular: string;
   bold: string;
   /**
