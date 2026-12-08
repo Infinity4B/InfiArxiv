@@ -111,6 +111,25 @@ export function peekKey(e: Pick<KeyboardEvent, "type" | "key" | "altKey" | "meta
 }
 
 /**
+ * handlePeekKey applies peekKey to a reader's Alt/Option peek state and calls
+ * e.preventDefault() on Alt keydown/keyup when entering, maintaining, or ending
+ * peek so Windows TitleBarHidden windows do not open the native system menu
+ * (WM_SYSCOMMAND / SC_KEYMENU).
+ */
+export function handlePeekKey(
+  e: Pick<KeyboardEvent, "type" | "key" | "altKey" | "metaKey" | "ctrlKey" | "target" | "preventDefault">,
+  state: { active: boolean; peeking: boolean },
+  setPeek: (on: boolean) => void,
+): void {
+  const on = peekKey(e);
+  if (on === undefined) return;
+  if (on && !state.active) return;
+  if (!on && !state.peeking) return;
+  if (e.key === "Alt") e.preventDefault();
+  setPeek(on);
+}
+
+/**
  * menuStep says which item of a menu a key moves to from current (-1 for
  * none): ↓ and ↑ to the next and previous enabled item, round the ends,
  * Home and End to the first and last. It is undefined for other keys, and

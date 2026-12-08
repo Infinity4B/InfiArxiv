@@ -23,6 +23,7 @@ import { openLayer } from "./keys";
 import { AnnotationsService, type Annotation, type AnnotationSpan } from "./mygo";
 import type { Overlay, TranslationDoc } from "./overlay";
 import { pageUnits } from "./pairing";
+import { formatShortcut } from "./platform";
 import type { PdfView, SelectionInfo } from "./pdfview";
 import { popoverPlace } from "./selpopover";
 import { errorMessage, h, icon, iconButton, isIME, run, toast } from "./ui";
@@ -389,9 +390,10 @@ export class AnnotationController {
   openCommentComposer(anchor: SelectionAnchor, defaultColor: AnnotationColor, defaultKind: AnnotationKind = "note") {
     let color = defaultColor;
     let kind: AnnotationKind = defaultKind;
+    const saveKey = formatShortcut({ mod: true, key: "Enter" });
     const ta = h("textarea.ann-comment-input", {
       rows: 3,
-      placeholder: "写下批注内容（支持 Markdown，⌘↩ 保存）…",
+      placeholder: `写下批注内容（支持 Markdown，${saveKey} 保存）…`,
     });
     const swatches = h("div.ann-swatches");
     const renderSwatches = () => {
@@ -438,7 +440,7 @@ export class AnnotationController {
         h(
           "div.ann-pop-actions",
           h("button", { type: "button", onclick: () => this.closeEditor() }, "取消"),
-          h("button.primary", { type: "button", onclick: () => void save() }, "保存 (⌘↩)"),
+          h("button.primary", { type: "button", onclick: () => void save() }, `保存 (${saveKey})`),
         ),
       ),
     );
@@ -962,9 +964,10 @@ export class AnnotationController {
 
     let color = normalizeColor(ann.color);
     let kind = normalizeKind(ann.kind);
+    const saveKey = formatShortcut({ mod: true, key: "Enter" });
     const ta = h("textarea.ann-comment-input", {
       rows: 3,
-      placeholder: "添加批注内容（Markdown，⌘↩ 保存）…",
+      placeholder: `添加批注内容（Markdown，${saveKey} 保存）…`,
     });
     ta.value = ann.comment ?? "";
 
@@ -1039,7 +1042,7 @@ export class AnnotationController {
         h(
           "div.ann-pop-actions",
           h("button", { type: "button", onclick: () => this.closeEditor() }, "关闭"),
-          h("button.primary", { type: "button", onclick: () => void saveUpdate({ comment: ta.value.trim() }, true) }, "保存 (⌘↩)"),
+          h("button.primary", { type: "button", onclick: () => void saveUpdate({ comment: ta.value.trim() }, true) }, `保存 (${saveKey})`),
         ),
       ),
     );

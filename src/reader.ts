@@ -13,7 +13,8 @@ import { PdfView, clipboardText, type SelectionInfo, type ViewState } from "./pd
 import { isActive, languageNames, markOpened, markRead, paperById, paperURL, settings, tasks, upsertPaper } from "./state";
 import { clear, confirmDialog, errorMessage, estimateText, h, icon, iconButton, isIME, modal, run, setText, shortAuthors, toast, usageText } from "./ui";
 import { LAYOUT_VERSION } from "./layout";
-import { byKeyboard, menuKey, openLayer, peekKey } from "./keys";
+import { byKeyboard, handlePeekKey, menuKey, openLayer } from "./keys";
+import { altKeyName, formatShortcut, revealInFileManager } from "./platform";
 import { pageTurn, withShortcut, type Command } from "./shortcuts";
 import { NavHistory, parsePage } from "./navigation";
 import { OutlinePanel } from "./outlinepanel";
@@ -121,10 +122,10 @@ export class Reader {
   /** The zoom controls, which a narrow toolbar leaves to the "更多" menu. */
   private zoomGroup = h(
     "div.zoom",
-    iconButton("minus", "缩小 (⌘-)", () => this.zoom(1 / ZOOM_STEP)),
+    iconButton("minus", `缩小 (${formatShortcut({ mod: true, key: "-" })})`, () => this.zoom(1 / ZOOM_STEP)),
     this.scaleLabel,
-    iconButton("plus", "放大 (⌘+)", () => this.zoom(ZOOM_STEP)),
-    iconButton("fit", "适合宽度 (⌘0)", () => this.fit()),
+    iconButton("plus", `放大 (${formatShortcut({ mod: true, key: "+" })})`, () => this.zoom(ZOOM_STEP)),
+    iconButton("fit", `适合宽度 (${formatShortcut({ mod: true, key: "0" })})`, () => this.fit()),
     this.nightBtn,
   );
   /** History, page-number jump and find controls; folded at the narrowest width. */
@@ -376,11 +377,7 @@ export class Reader {
     // typing, where ⌥ composes characters. Losing the window or the key
     // up in another element still ends it.
     const onPeekKey = (e: KeyboardEvent) => {
-      const on = peekKey(e);
-      if (on === undefined) return;
-      if (on && !this.active) return;
-      if (!on && !this.peeking) return;
-      this.setPeek(on);
+      handlePeekKey(e, { active: this.active, peeking: this.peeking }, (on) => this.setPeek(on));
     };
     const onPeekBlur = () => this.setPeek(false);
     const onPeekVis = () => {
@@ -959,7 +956,7 @@ export class Reader {
           if (session === this.session) void this.openLeft(p, true);
         },
       },
-      { label: "在访达中显示", icon: "folder", run: () => void run(() => LibraryService.reveal(p.id, "")) },
+      { label: revealInFileManager(), icon: "folder", run: () => void run(() => LibraryService.reveal(p.id, "")) },
       { label: "从文献库删除", icon: "trash", danger: true, run: () => void run(() => LibraryService.delete(p.id)) },
     ];
   }
@@ -1249,7 +1246,7 @@ export class Reader {
     }
 
     this.showFailedCount();
-    const peekHint = "按住 ⌥ 键可临时查看原文";
+    const peekHint = `按住 ${altKeyName()} 键可临时查看原文`;
     clear(
       this.toolbar,
       this.outlineBtn,
@@ -1375,9 +1372,9 @@ export class Reader {
     if (foldedZoom) {
       if (foldedOutline || foldedNav) items.push(null);
       items.push(
-        ["minus", `缩小 (⌘-)`, () => this.zoom(1 / ZOOM_STEP)],
-        ["plus", `放大 (⌘+)`, () => this.zoom(ZOOM_STEP)],
-        ["fit", "适合宽度 (⌘0)", () => this.fit()],
+        ["minus", `缩小 (${formatShortcut({ mod: true, key: "-" })})`, () => this.zoom(1 / ZOOM_STEP)],
+        ["plus", `放大 (${formatShortcut({ mod: true, key: "+" })})`, () => this.zoom(ZOOM_STEP)],
+        ["fit", `适合宽度 (${formatShortcut({ mod: true, key: "0" })})`, () => this.fit()],
       );
     }
     if (foldedOutline || foldedNav || foldedZoom) items.push(null);
@@ -1392,7 +1389,7 @@ export class Reader {
       items.push(["alert", "跳到下一处未翻译的段落", () => this.jumpToUntranslated()], null);
     }
     if (p.absUrl) items.push(["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)]);
-    items.push(["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))]);
+    items.push(["folder", revealInFileManager(), () => void run(() => LibraryService.reveal(p.id, ""))]);
     const active = !!this.activeTask();
     if (tr) {
       items.push(null);
@@ -1456,8 +1453,8 @@ export class Reader {
       },
     ];
     if (tr.file || tr.bilingual) items.push(null);
-    if (tr.file) items.push(["folder", "在访达中显示译文 PDF", () => void run(() => LibraryService.reveal(p.id, tr.file!))]);
-    if (tr.bilingual) items.push(["folder", "在访达中显示对照版 PDF", () => void run(() => LibraryService.reveal(p.id, tr.bilingual!))]);
+    if (tr.file) items.push(["folder", revealInFileManager("译文 PDF"), () => void run(() => LibraryService.reveal(p.id, tr.file!))]);
+    if (tr.bilingual) items.push(["folder", revealInFileManager("对照版 PDF"), () => void run(() => LibraryService.reveal(p.id, tr.bilingual!))]);
     popupMenu(e.currentTarget as HTMLElement, items);
   }
 

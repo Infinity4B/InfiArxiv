@@ -9,7 +9,7 @@
 // background never remakes them, which for a whole library would be long
 // and unasked for.
 import * as pdfjs from "pdfjs-dist";
-import { HEITI_BOLD_STROKE, stalePDF, translationFont } from "./appearance";
+import { boldStrokeFor, stalePDF, translationFont } from "./appearance";
 import { colorAt, type RGB } from "./backdrop";
 import type { Rect } from "./geom";
 import { TranslatorService, type LibraryPaper, type Translation } from "./mygo";
@@ -211,10 +211,11 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
     }
     // pdf.js stays open while the PDFs are made, to draw the pages whose
     // blocks are covered rather than have their words taken off.
+    const boldStroke = boldStrokeFor(fonts as { syntheticBold?: boolean }, font);
     out = await render(
       {
         original, pages, blocks: doc.blocks, items, regular, bold, symbols, bilingual,
-        ...(font === "heiti" ? { boldStroke: HEITI_BOLD_STROKE } : {}),
+        ...(boldStroke ? { boldStroke } : {}),
         title: `${texPlain(p.title)}（${languageNames[language] ?? language}）`,
       },
       (n, boxes) => backdrops(pdf, n, boxes),

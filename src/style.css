@@ -9,7 +9,7 @@
   font-family: "InfiSongti";
   font-style: normal;
   font-weight: 400;
-  src: local("Songti SC Regular"), local("STSongti-SC-Regular");
+  src: local("Songti SC Regular"), local("STSongti-SC-Regular"), local("SimSun"), local("NSimSun");
 }
 @font-face {
   font-family: "InfiSongti";
@@ -21,13 +21,13 @@
   font-family: "InfiHeiti";
   font-style: normal;
   font-weight: 400;
-  src: local("PingFang SC Regular"), local("PingFangSC-Regular"), local("Heiti SC Light"), local("STHeitiSC-Light");
+  src: local("PingFang SC Regular"), local("PingFangSC-Regular"), local("Heiti SC Light"), local("STHeitiSC-Light"), local("Microsoft YaHei"), local("DengXian"), local("SimHei");
 }
 @font-face {
   font-family: "InfiHeiti";
   font-style: normal;
   font-weight: 600 900;
-  src: local("PingFang SC Semibold"), local("PingFangSC-Semibold"), local("Heiti SC Medium"), local("STHeitiSC-Medium");
+  src: local("PingFang SC Semibold"), local("PingFangSC-Semibold"), local("Heiti SC Medium"), local("STHeitiSC-Medium"), local("Microsoft YaHei Bold"), local("DengXian Bold");
 }
 
 :root {
@@ -87,7 +87,7 @@
   --titlebar: max(var(--mygo-titlebar-height, 44px), 44px);
   /* The font of translations, in the reader as in exported PDFs, which
      the settings choose (applyAppearance in appearance.ts). */
-  --tr-font: "InfiSongti", "Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif;
+  --tr-font: "InfiSongti", "Songti SC", STSong, "SimSun", "NSimSun", "Noto Serif CJK SC", "Source Han Serif SC", serif;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   font-size: var(--fs-base);
   line-height: 1.5;

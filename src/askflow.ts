@@ -1,6 +1,7 @@
 // The assistant panel's bookkeeping that needs no page: the quick actions,
 // retrying a failed answer, and the answer being generated.
 import type { Thread, Turn } from "./mygo";
+import { shiftLabel } from "./platform";
 import { languageNames } from "./state";
 
 /** Question is what is asked: question goes to the model, and label, if
@@ -127,7 +128,7 @@ export function placeholder(s: InputState): string {
         : s.selection
           ? "就划选的内容提问…"
           : "问关于这篇论文的问题…";
-  return `${what}\nEnter 发送，⇧Enter 换行`;
+  return `${what}\nEnter 发送，${shiftLabel()}Enter 换行`;
 }
 
 /** upsertThread puts t first in threads, in place of its older copy. */

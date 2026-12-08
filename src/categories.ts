@@ -5,6 +5,7 @@
 import { LibraryService, events, type LibraryPaper } from "./mygo";
 import { TAG_COLORS, matchesTags, tagColorInfo, type TagFilterMode } from "./librarytable";
 import { listAction, placeCategory } from "./listnav";
+import { modLabel } from "./platform";
 import { promptText } from "./prompt";
 import { popupMenu, type MenuItem } from "./reader";
 import { decodeDragPapers, encodeDragPapers } from "./selection";
@@ -427,7 +428,7 @@ export class CategoryList {
       categories.value.map((c, i) =>
         this.row("tag", c, count.get(c) ?? 0, v.tags.includes(c), (e) => toggleFilterTag(c, e.metaKey || e.ctrlKey), {
           kind: "tag",
-          title: `${c}（⌘点击可多选标签）`,
+          title: `${c}（${modLabel()}点击可多选标签）`,
           menu: (at) => this.menu(at, c, i),
           drop: (ids) => void addManyToCategory(ids, c),
           name: c,

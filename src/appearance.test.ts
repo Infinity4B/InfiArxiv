@@ -7,6 +7,7 @@ import {
   applyAppearance,
   autoNoteHighlightEnabled,
   autoNoteHighlightOf,
+  boldStrokeFor,
   fontOf,
   linkPreviewEnabled,
   linkPreviewOf,
@@ -115,22 +116,26 @@ describe("applyAppearance", () => {
   });
 });
 
-describe("the fonts' families and style.css bold rules (#213)", () => {
-  it("name the explicit local @font-face aliases first, with system fallbacks", () => {
+describe("the fonts' families and style.css bold rules (#213, #218)", () => {
+  it("name the explicit local @font-face aliases first, with macOS then Windows/Linux fallbacks", () => {
     expect(FONT_FAMILIES.songti.startsWith('"InfiSongti", "Songti SC"')).toBe(true);
     expect(FONT_FAMILIES.heiti.startsWith('"InfiHeiti", "PingFang SC", "Heiti SC"')).toBe(true);
+    expect(FONT_FAMILIES.songti).toContain('"SimSun", "NSimSun"');
+    expect(FONT_FAMILIES.heiti).toContain('"Microsoft YaHei", "DengXian", "SimHei"');
   });
 
-  it("declares local @font-face pairs, 700 bold weights, and KaTeX bold inheritance in style.css", async () => {
+  it("declares local @font-face pairs (with Windows fallbacks), 700 bold weights, and KaTeX bold inheritance in style.css", async () => {
     const fs = (await import("node:fs" as string)) as { readFileSync(path: URL, enc: "utf8"): string };
     const css = fs.readFileSync(new URL("./style.css", import.meta.url), "utf8");
-    // Explicit @font-face declarations for Songti (Regular + Black) and Heiti (PingFang SC / STHeiti).
-    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiSongti"[^}]*font-weight:\s*400[^}]*STSongti-SC-Regular/);
+    // Explicit @font-face declarations for Songti (Regular + Black) and Heiti (PingFang SC / STHeiti + Windows fonts).
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiSongti"[^}]*font-weight:\s*400[^}]*STSongti-SC-Regular[^}]*local\("SimSun"\),\s*local\("NSimSun"\)/);
     expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiSongti"[^}]*font-weight:\s*600 900[^}]*STSongti-SC-Black[^}]*STSongti-SC-Bold/);
-    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiHeiti"[^}]*font-weight:\s*400[^}]*PingFang SC Regular[^}]*STHeitiSC-Light/);
-    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiHeiti"[^}]*font-weight:\s*600 900[^}]*PingFang SC Semibold[^}]*STHeitiSC-Medium/);
-    // Default --tr-font uses InfiSongti.
-    expect(css).toMatch(/--tr-font:\s*"InfiSongti"/);
+    // Songti 600-900 must not map regular SimSun as a bold face, so Windows synthesizes bold weight.
+    expect(css).not.toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiSongti"[^}]*font-weight:\s*600 900[^}]*SimSun/);
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiHeiti"[^}]*font-weight:\s*400[^}]*PingFang SC Regular[^}]*STHeitiSC-Light[^}]*local\("Microsoft YaHei"\),\s*local\("DengXian"\),\s*local\("SimHei"\)/);
+    expect(css).toMatch(/@font-face\s*\{[^}]*font-family:\s*"InfiHeiti"[^}]*font-weight:\s*600 900[^}]*PingFang SC Semibold[^}]*STHeitiSC-Medium[^}]*local\("Microsoft YaHei Bold"\),\s*local\("DengXian Bold"\)/);
+    // Default --tr-font uses InfiSongti with Windows SimSun/NSimSun fallbacks.
+    expect(css).toMatch(/--tr-font:\s*"InfiSongti"[^;]*"SimSun",\s*"NSimSun"/);
     // Bold weight raised to 700 for headings and <strong> in overlay and magnifier popover.
     expect(css).toMatch(/\.tr-block\.heading\s*\{[^}]*font-weight:\s*700/);
     expect(css).toMatch(/:is\(\.tr-block,\s*\.tr-pop\)\s+strong\s*\{[^}]*font-weight:\s*700/);
@@ -139,5 +144,21 @@ describe("the fonts' families and style.css bold rules (#213)", () => {
     expect(css).toMatch(
       /:is\(\.tr-block\.heading,\s*\.tr-pop\.heading,\s*\.tr-block strong,\s*\.tr-pop strong\)\s+\.katex\s*\{\s*font-weight:\s*inherit;\s*\}/,
     );
+  });
+});
+
+describe("boldStrokeFor (#218)", () => {
+  it("uses backend syntheticBold when explicitly true or false", () => {
+    expect(boldStrokeFor({ syntheticBold: true }, "songti")).toBe(HEITI_BOLD_STROKE);
+    expect(boldStrokeFor({ syntheticBold: true }, "heiti")).toBe(HEITI_BOLD_STROKE);
+    expect(boldStrokeFor({ syntheticBold: false }, "heiti")).toBeUndefined();
+    expect(boldStrokeFor({ syntheticBold: false }, "songti")).toBeUndefined();
+  });
+
+  it("falls back to legacy heiti-only heuristic when syntheticBold is undefined", () => {
+    expect(boldStrokeFor({}, "heiti")).toBe(HEITI_BOLD_STROKE);
+    expect(boldStrokeFor({ syntheticBold: undefined }, "heiti")).toBe(HEITI_BOLD_STROKE);
+    expect(boldStrokeFor({}, "songti")).toBeUndefined();
+    expect(boldStrokeFor({ syntheticBold: undefined }, "songti")).toBeUndefined();
   });
 });

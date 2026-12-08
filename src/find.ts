@@ -6,6 +6,7 @@ import { FORMULA, TextIndex, countText, findIn, fold, keep, readingOrder, startA
 import { openLayer } from "./keys";
 import type { Overlay, TranslationDoc } from "./overlay";
 import type { FindProgress, PdfView } from "./pdfview";
+import { withShortcut } from "./shortcuts";
 import { h, icon, iconButton, isIME, setText } from "./ui";
 
 export type FindSide = "original" | "translation";
@@ -65,8 +66,8 @@ export class FindBar {
       { hidden: true, role: "search" },
       this.sides,
       h("label.find-field", icon("search", 14), this.input, this.count),
-      iconButton("chevronUp", "上一个 (⇧⌘G)", () => this.step(-1)),
-      iconButton("chevronDown", "下一个 (⌘G)", () => this.step(1)),
+      iconButton("chevronUp", withShortcut("上一个", "findPrevious"), () => this.step(-1)),
+      iconButton("chevronDown", withShortcut("下一个", "findNext"), () => this.step(1)),
       iconButton("x", "关闭 (Esc)", () => this.close()),
     );
     // Typing searches anew, once the input method has put its text in.

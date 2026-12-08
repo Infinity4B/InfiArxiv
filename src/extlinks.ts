@@ -4,10 +4,19 @@
 // without the round trip. The PDF view handles its own links (pdfview.ts).
 import { LibraryService } from "./mygo";
 
+const INTERNAL_HOSTS = ["mygo.localhost", "paper.localhost", "font.localhost"] as const;
+
+/** isInternalHost matches MyGo / WebView2 virtual local hosts and their subdomains. */
+function isInternalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return INTERNAL_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
 /**
  * externalURL returns href when it is a web page other than the app's own,
- * whose origin is `own`, or null. The built app's pages are on mygo://, so
- * every http(s) link is outside it; during development they come from the
+ * whose origin is `own`, or null. The built app's pages are on mygo:// on
+ * macOS and http://mygo.localhost (with paper.localhost / font.localhost for
+ * local assets) on Windows WebView2; during development they come from the
  * dev server, whose own links stay in the window.
  */
 export function externalURL(href: string, own: string): string | null {
@@ -18,7 +27,8 @@ export function externalURL(href: string, own: string): string | null {
     return null;
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-  return u.origin === own ? null : u.href;
+  if (u.origin === own || isInternalHost(u.hostname)) return null;
+  return u.href;
 }
 
 /** openLinksExternally sends clicks on links to web pages to the browser. */

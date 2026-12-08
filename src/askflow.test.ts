@@ -161,6 +161,12 @@ describe("Generation", () => {
 describe("placeholder", () => {
   const base: InputState = { paper: true, deleted: false, thread: false, selection: false };
   const what = (s: Partial<InputState>) => placeholder({ ...base, ...s }).split("\n")[0];
+  const origWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+
+  afterEach(() => {
+    if (origWindowDescriptor) Object.defineProperty(globalThis, "window", origWindowDescriptor);
+    else delete (globalThis as { window?: unknown }).window;
+  });
 
   it("says what a question asks about", () => {
     expect(what({ paper: false })).toBe("打开一篇论文后提问");
@@ -173,12 +179,18 @@ describe("placeholder", () => {
 
   it("names the keys on a line of their own", () => {
     expect(placeholder(base).split("\n")).toEqual(["问关于这篇论文的问题…", "Enter 发送，⇧Enter 换行"]);
+
+    Object.defineProperty(globalThis, "window", { value: { mygo: { platform: "win32" } }, configurable: true, writable: true });
+    expect(placeholder(base).split("\n")).toEqual(["问关于这篇论文的问题…", "Enter 发送，Shift+Enter 换行"]);
   });
 
   it("fits each line in the input of the narrowest panel", () => {
     // The input of a 300px panel holds about 30 Latin letters a line.
     const states: Partial<InputState>[] = [{ paper: false }, {}, { selection: true }, { thread: true }, { deleted: true }];
     for (const s of states) for (const line of placeholder({ ...base, ...s }).split("\n")) expect(textWidth(line)).toBeLessThanOrEqual(26);
+
+    Object.defineProperty(globalThis, "window", { value: { mygo: { platform: "win32" } }, configurable: true, writable: true });
+    for (const s of states) for (const line of placeholder({ ...base, ...s }).split("\n")) expect(textWidth(line)).toBeLessThanOrEqual(30);
   });
 });
 
