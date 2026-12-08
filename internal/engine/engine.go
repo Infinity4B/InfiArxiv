@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +21,7 @@ import (
 	"time"
 	"unicode"
 
+	"infiarxiv/internal/fsutil"
 	"infiarxiv/internal/llm"
 )
 

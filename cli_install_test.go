@@ -63,8 +63,14 @@ func TestCLIStatusAndInstall(t *testing.T) {
 		t.Fatalf("re-installed status = %+v, want Installed", st)
 	}
 
+	// Removing just the user entry uninstalls the CLI and leaves the bundled binary.
+	if err := os.Remove(linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if st := cliStatusAt(binPath, linkPath, linkDir); st.Installed || !st.Available {
+		t.Fatal(st)
+	}
 	// Regular non-symlink file must NOT be overwritten.
-	_ = os.Remove(linkPath)
 	if err := os.WriteFile(linkPath, []byte("user file"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -5,11 +5,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // FileState is what a file was, here and on the server, when it was last

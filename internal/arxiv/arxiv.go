@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"infiarxiv/internal/fsutil"
 	"io"
 	"net/http"
 	"net/url"
@@ -17,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // Paper is an arXiv entry.

@@ -3,12 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sync"
 
 	"github.com/egoist/mygo"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // keyStore keeps API keys in the system credential store (the Keychain on

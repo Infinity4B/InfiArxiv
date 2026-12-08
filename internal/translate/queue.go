@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"infiarxiv/internal/engine"
+	"infiarxiv/internal/fsutil"
 	"infiarxiv/internal/library"
 	"infiarxiv/internal/llm"
 	"infiarxiv/internal/store"

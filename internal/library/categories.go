@@ -3,13 +3,14 @@ package library
 import (
 	"encoding/json"
 	"errors"
-	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // A paper's categories are the names in Paper.Tags, kept in library.json

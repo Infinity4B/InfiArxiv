@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"infiarxiv/internal/fsutil"
 	"maps"
 	"net/url"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"infiarxiv/internal/fsutil"
 	"infiarxiv/internal/llm"
 )
 

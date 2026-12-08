@@ -7,12 +7,13 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"unicode/utf16"
+
+	"infiarxiv/internal/fsutil"
 )
 
 var prepareMu sync.Mutex

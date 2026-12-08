@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"infiarxiv/internal/fsutil"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // This file is what syncing the library folder with another copy of it

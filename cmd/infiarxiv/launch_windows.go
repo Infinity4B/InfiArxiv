@@ -2,9 +2,10 @@ package main
 
 import (
 	"errors"
-	"golang.org/x/sys/windows/registry"
 	"os"
 	"os/exec"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 func launchWindowsDesktop() error {

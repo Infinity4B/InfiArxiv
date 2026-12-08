@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"infiarxiv/internal/fsutil"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"infiarxiv/internal/fsutil"
 )
 
 // NoteFile is the filename of a paper's Markdown notes inside its folder.

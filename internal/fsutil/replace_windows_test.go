@@ -2,9 +2,11 @@ package fsutil
 
 import (
 	"errors"
-	"golang.org/x/sys/windows"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestReplaceSharingViolation(t *testing.T) {
@@ -24,10 +26,17 @@ func TestReplaceSharingViolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Hold a reader without FILE_SHARE_DELETE through the retry budget.
+	start := time.Now()
 	err = ReplaceFile(tmp, dest)
-	windows.CloseHandle(handle)
+	elapsed := time.Since(start)
+	if closeErr := windows.CloseHandle(handle); closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		t.Fatal(err)
+	}
+	if elapsed < 100*time.Millisecond {
+		t.Fatalf("sharing violation returned without retry budget: %s", elapsed)
 	}
 	if err := ReplaceFile(tmp, dest); err != nil {
 		t.Fatal(err)
