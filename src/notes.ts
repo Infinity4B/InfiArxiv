@@ -15,6 +15,7 @@ import {
 } from "./annotationslogic";
 import { markdownReady, renderNotesMarkdown } from "./markdown";
 import { AnnotationsService, LibraryService, NotesService, type Annotation, type NoteConflict, type NoteData } from "./mygo";
+import { fileManagerName, formatShortcut, revealInFileManager } from "./platform";
 import {
   AutoSaver,
   appendMarkdownBlock,
@@ -127,9 +128,10 @@ export class NotesPanel {
 
     this.bannerHost = h("div.notes-banners", { hidden: true });
 
+    const fmtHint = `${formatShortcut({ mod: true, key: "b" })}/${formatShortcut({ mod: true, key: "i" })}`;
     this.editor = h("textarea.notes-editor", {
       spellcheck: false,
-      placeholder: "写下这篇论文的笔记… 支持 Markdown、LaTeX 公式、⌘B/⌘I、粘贴或拖入图片",
+      placeholder: `写下这篇论文的笔记… 支持 Markdown、LaTeX 公式、${fmtHint}、粘贴或拖入图片`,
       oninput: () => this.onEditorInput(),
       onkeydown: (e: KeyboardEvent) => this.onEditorKeydown(e),
       onpaste: (e: ClipboardEvent) => void this.onEditorPaste(e),
@@ -153,7 +155,7 @@ export class NotesPanel {
       "div.notes-blank",
       icon("note", 24),
       h("p.notes-blank-title", "尚未创建笔记"),
-      h("p.muted.small", "直接输入即可开始写作，支持 Markdown、LaTeX 公式、⌘B/⌘I、粘贴或拖入图片。"),
+      h("p.muted.small", `直接输入即可开始写作，支持 Markdown、LaTeX 公式、${fmtHint}、粘贴或拖入图片。`),
     );
 
     this.workspace = h("div.notes-workspace", this.editor, this.blankState, this.preview, this.annotationsView);
@@ -895,7 +897,7 @@ export class NotesPanel {
                   if (this.paperId) void run(() => LibraryService.reveal(this.paperId!, first.name));
                 },
               },
-              "访达中显示",
+              `${fileManagerName()}中显示`,
             ),
           ),
         ),
@@ -1083,7 +1085,7 @@ export class NotesPanel {
       ],
       [
         "folder",
-        "在访达中显示",
+        revealInFileManager(),
         () => void run(() => LibraryService.reveal(id, this.noteExists ? "notes.md" : "")),
       ],
       null,

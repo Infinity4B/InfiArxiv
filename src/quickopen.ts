@@ -5,6 +5,7 @@
 import { tagChip } from "./categories";
 import { openLayer } from "./keys";
 import { paperYear } from "./librarytable";
+import { formatShortcut } from "./platform";
 import { quickOpenItems, type QuickOpenItem } from "./quickopenlogic";
 import { papers } from "./state";
 import { texNode } from "./texmeta";
@@ -58,8 +59,8 @@ export class QuickOpen {
     const foot = h(
       "div.qo-foot",
       h("span", "↑↓ 选择"),
-      h("span", "↩ 打开"),
-      h("span", "⌘↩ 后台打开"),
+      h("span", `${formatShortcut({ key: "Enter" })} 打开`),
+      h("span", `${formatShortcut({ mod: true, key: "Enter" })} 后台打开`),
       h("span", "Esc 关闭"),
     );
     const dialog = h(

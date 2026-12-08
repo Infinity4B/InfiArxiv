@@ -9,6 +9,7 @@
 // a menu:command event. Each runs the command once, by one path.
 
 import { isEditable } from "./keys";
+import { formatAriaShortcut, formatShortcut, isMac } from "./platform";
 import { isIME } from "./ui";
 
 export type Command =
@@ -67,39 +68,51 @@ export const COMMANDS: readonly Command[] = [
 interface Shortcut {
   /** The key, as keyName names it. */
   key: string;
-  /** Whether ⌘ is held; ctrl counts for it, except in a text field. */
+  /** Whether the primary command modifier is held (⌘ on macOS, Ctrl on Windows/Linux). */
   mod: boolean;
   alt?: boolean;
   shift?: boolean;
-  /** The shortcut as the menu shows it, for tooltips. */
-  label: string;
-  /** The shortcut as aria-keyshortcuts writes it. */
-  aria: string;
+  /** The shortcut as the menu shows it, for tooltips (resolved dynamically by platform). */
+  readonly label: string;
+  /** The shortcut as aria-keyshortcuts writes it (resolved dynamically by platform). */
+  readonly aria: string;
+}
+
+function shortcut(spec: { key: string; mod: boolean; alt?: boolean; shift?: boolean }): Shortcut {
+  return {
+    ...spec,
+    get label() {
+      return formatShortcut(spec);
+    },
+    get aria() {
+      return formatAriaShortcut(spec);
+    },
+  };
 }
 
 /** SHORTCUTS are the commands' keys, those of their menu items. */
 export const SHORTCUTS: Partial<Record<Command, Shortcut>> = {
-  quickOpen: { key: "p", mod: true, label: "⌘P", aria: "Meta+P" },
-  closeTab: { key: "w", mod: true, label: "⌘W", aria: "Meta+W" },
-  reopenTab: { key: "t", mod: true, shift: true, label: "⇧⌘T", aria: "Shift+Meta+T" },
-  prevTab: { key: "[", mod: true, shift: true, label: "⇧⌘[", aria: "Shift+Meta+[" },
-  nextTab: { key: "]", mod: true, shift: true, label: "⇧⌘]", aria: "Shift+Meta+]" },
-  assistant: { key: "a", mod: true, alt: true, label: "⌥⌘A", aria: "Alt+Meta+A" },
-  notes: { key: "n", mod: true, alt: true, label: "⌥⌘N", aria: "Alt+Meta+N" },
-  search: { key: "k", mod: true, label: "⌘K", aria: "Meta+K" },
-  viewOriginal: { key: "1", mod: true, alt: true, label: "⌥⌘1", aria: "Alt+Meta+1" },
-  viewTranslated: { key: "2", mod: true, alt: true, label: "⌥⌘2", aria: "Alt+Meta+2" },
-  viewSplit: { key: "3", mod: true, alt: true, label: "⌥⌘3", aria: "Alt+Meta+3" },
-  viewHover: { key: "4", mod: true, alt: true, label: "⌥⌘4", aria: "Alt+Meta+4" },
-  find: { key: "f", mod: true, label: "⌘F", aria: "Meta+F" },
-  findNext: { key: "g", mod: true, label: "⌘G", aria: "Meta+G" },
-  findPrevious: { key: "g", mod: true, shift: true, label: "⇧⌘G", aria: "Shift+Meta+G" },
-  back: { key: "[", mod: true, label: "⌘[", aria: "Meta+[" },
-  forward: { key: "]", mod: true, label: "⌘]", aria: "Meta+]" },
-  previousPage: { key: "PageUp", mod: false, label: "Page Up", aria: "PageUp" },
-  nextPage: { key: "PageDown", mod: false, label: "Page Down", aria: "PageDown" },
-  translate: { key: "t", mod: true, label: "⌘T", aria: "Meta+T" },
-  newChat: { key: "n", mod: true, label: "⌘N", aria: "Meta+N" },
+  quickOpen: shortcut({ key: "p", mod: true }),
+  closeTab: shortcut({ key: "w", mod: true }),
+  reopenTab: shortcut({ key: "t", mod: true, shift: true }),
+  prevTab: shortcut({ key: "[", mod: true, shift: true }),
+  nextTab: shortcut({ key: "]", mod: true, shift: true }),
+  assistant: shortcut({ key: "a", mod: true, alt: true }),
+  notes: shortcut({ key: "n", mod: true, alt: true }),
+  search: shortcut({ key: "k", mod: true }),
+  viewOriginal: shortcut({ key: "1", mod: true, alt: true }),
+  viewTranslated: shortcut({ key: "2", mod: true, alt: true }),
+  viewSplit: shortcut({ key: "3", mod: true, alt: true }),
+  viewHover: shortcut({ key: "4", mod: true, alt: true }),
+  find: shortcut({ key: "f", mod: true }),
+  findNext: shortcut({ key: "g", mod: true }),
+  findPrevious: shortcut({ key: "g", mod: true, shift: true }),
+  back: shortcut({ key: "[", mod: true }),
+  forward: shortcut({ key: "]", mod: true }),
+  previousPage: shortcut({ key: "PageUp", mod: false }),
+  nextPage: shortcut({ key: "PageDown", mod: false }),
+  translate: shortcut({ key: "t", mod: true }),
+  newChat: shortcut({ key: "n", mod: true }),
 };
 
 /** withShortcut is label with the command's shortcut after it, as a
@@ -157,10 +170,24 @@ interface KeyAction {
 }
 
 /**
+ * isPrimaryMod reports whether e carries the platform's primary shortcut
+ * modifier:
+ * - macOS: ⌘, or Ctrl outside text fields (so macOS Emacs caret keys ⌃F/⌃N/⌃K
+ *   keep working inside inputs).
+ * - Windows / Linux: Ctrl without Meta, including inside text fields (app
+ *   commands do not overlap standard editing shortcuts Ctrl+C/V/X/A/Z).
+ */
+function isPrimaryMod(e: Pick<ShortcutEvent, "metaKey" | "ctrlKey">, editable: boolean): boolean {
+  if (isMac()) return e.metaKey || (e.ctrlKey && !editable);
+  return e.ctrlKey && !e.metaKey;
+}
+
+/**
  * shortcutKey says which command a key event is the shortcut of, and what
  * to do with it; undefined for other keys, which go on as they would.
- * Ctrl counts for ⌘, as for the reader's zoom, except in a text field,
- * where macOS's ctrl keys move the caret (⌃F, ⌃N, ⌃K, ⌃T). A command's key
+ * On macOS Ctrl counts for ⌘ except in a text field, where macOS's ctrl keys
+ * move the caret (⌃F, ⌃N, ⌃K, ⌃T); on Windows/Linux Ctrl is the primary
+ * modifier everywhere (including inside text fields). A command's key
  * under an input method, or typed in a field where it is typing (TYPING),
  * is not run; the others' keys are kept from the menu, which would run
  * them, and the field's own left to it.
@@ -172,7 +199,7 @@ export function shortcutKey(e: ShortcutEvent): KeyAction | undefined {
     return { command, run: !isIME(e), keep: true };
   }
   const editable = isEditable(e.target);
-  const mod = e.metaKey || (e.ctrlKey && !editable);
+  const mod = isPrimaryMod(e, editable);
   if (e.metaKey && e.ctrlKey) return undefined;
   const key = keyName(e);
   let command: Command | undefined;
@@ -192,10 +219,10 @@ export function shortcutKey(e: ShortcutEvent): KeyAction | undefined {
   return { command, run: true, keep: !plain };
 }
 
-/** tabNumberKey recognizes ⌘1…⌘9 for jumping to the N-th tab (⌘9 = last). */
+/** tabNumberKey recognizes ⌘1…⌘9 (Ctrl+1…Ctrl+9 on Windows/Linux) for jumping to the N-th tab (9 = last). */
 export function tabNumberKey(e: ShortcutEvent): { index: number; run: boolean; keep: boolean } | undefined {
   const editable = isEditable(e.target);
-  const mod = e.metaKey || (e.ctrlKey && !editable);
+  const mod = isPrimaryMod(e, editable);
   if (!mod || (e.metaKey && e.ctrlKey) || e.altKey || e.shiftKey) return undefined;
   const key = keyName(e);
   if (!/^[1-9]$/.test(key)) return undefined;

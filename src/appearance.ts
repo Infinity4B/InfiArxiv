@@ -28,8 +28,8 @@ export const DEFAULT_FONT: TranslationFont = "songti";
  * style.css ("InfiSongti" / "InfiHeiti") that bind clear bold weights on
  * macOS, with cross-platform stand-ins for systems that lack them. */
 export const FONT_FAMILIES: Record<TranslationFont, string> = {
-  songti: '"InfiSongti", "Songti SC", STSong, "Noto Serif CJK SC", "Source Han Serif SC", serif',
-  heiti: '"InfiHeiti", "PingFang SC", "Heiti SC", STHeiti, "Noto Sans CJK SC", sans-serif',
+  songti: '"InfiSongti", "Songti SC", STSong, "SimSun", "NSimSun", "Noto Serif CJK SC", "Source Han Serif SC", serif',
+  heiti: '"InfiHeiti", "PingFang SC", "Heiti SC", STHeiti, "Microsoft YaHei", "DengXian", "SimHei", "Noto Sans CJK SC", sans-serif',
 };
 
 /** PDF_EXPORT_VERSION changes when exported PDFs render differently (fonts,
@@ -37,10 +37,21 @@ export const FONT_FAMILIES: Record<TranslationFont, string> = {
  * Kept in lockstep with PDFExportVersion in internal/library/library.go. */
 export const PDF_EXPORT_VERSION = 2;
 
-/** Stroke width (fraction of font size) for Heiti bold runs in exported PDFs:
- * STHeitiSC-Medium has weak contrast over STHeitiSC-Light, while CFF fonts
- * such as PingFang SC do not subset reliably in pdf-lib. */
+/** Stroke width (fraction of font size) for synthetic bold runs in exported
+ * PDFs when the selected font pair lacks a distinct bold weight (e.g. macOS
+ * STHeitiSC-Medium over STHeitiSC-Light, or Windows SimSun). */
 export const HEITI_BOLD_STROKE = 0.016;
+
+/**
+ * boldStrokeFor decides the PDF synthetic bold stroke width for a prepared
+ * ExportFonts pair. Uses the backend's `syntheticBold` flag (#217) whenever
+ * present, falling back to the legacy `font === "heiti"` heuristic when
+ * undefined.
+ */
+export function boldStrokeFor(fonts: { syntheticBold?: boolean }, font: TranslationFont): number | undefined {
+  const synthetic = typeof fonts.syntheticBold === "boolean" ? fonts.syntheticBold : font === "heiti";
+  return synthetic ? HEITI_BOLD_STROKE : undefined;
+}
 
 export function themeOf(a: Partial<AppearanceSettings> | undefined): Theme {
   const t = a?.theme;

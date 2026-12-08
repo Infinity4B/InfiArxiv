@@ -4,6 +4,7 @@
 // menu when tabs don't fit.
 
 import type { LibraryPaper, Task } from "./mygo";
+import { formatShortcut, revealInFileManager } from "./platform";
 import { popupMenu, type MenuItem } from "./reader";
 import { withShortcut } from "./shortcuts";
 import { isActive } from "./state";
@@ -61,7 +62,7 @@ export class TabBar {
       {
         type: "button",
         role: "tab",
-        title: "文献库 (⌘1)",
+        title: `文献库 (${formatShortcut({ mod: true, key: "1" })})`,
         onclick: () => this.host.activate(null),
         oncontextmenu: (e: MouseEvent) => {
           if (this.tabs.length === 0) return;
@@ -124,7 +125,7 @@ export class TabBar {
     }
     const homeLabel = homeView === "library" ? "文献库" : "发现";
     setText(this.homeTitle, "textContent", homeLabel);
-    setText(this.homeBtn, "title", `${homeLabel} (⌘1)`);
+    setText(this.homeBtn, "title", `${homeLabel} (${formatShortcut({ mod: true, key: "1" })})`);
 
     const homeActive = activeId === null;
     this.homeBtn.classList.toggle("active", homeActive);
@@ -312,7 +313,7 @@ export class TabBar {
       ["x", "关闭其他", () => this.host.closeOthers(paperId), hasOthers ? undefined : "没有其他标签页"],
       ["chevronRight", "关闭右侧", () => this.host.closeRight(paperId), hasRight ? undefined : "右侧没有标签页"],
       null,
-      ["folder", "在访达中显示", () => this.host.reveal(paperId)],
+      ["folder", revealInFileManager(), () => this.host.reveal(paperId)],
       ["copy", "复制 arXiv 链接", () => this.host.copyArxivLink(paperId), p?.absUrl ? undefined : "本地 PDF 没有 arXiv 链接"],
     ];
     popupMenu(at, items);

@@ -4,6 +4,7 @@
 // ID detection/refresh.
 
 import * as pdfjs from "pdfjs-dist";
+import { fileManagerName, formatShortcut, revealInFileManager } from "./platform";
 import {
   CategoryList,
   addTagToPaper,
@@ -575,7 +576,7 @@ export class LibraryPage {
               ? h("button", { type: "button", onclick: () => this.clearAllFilters() }, "清除全部筛选")
               : null,
           ),
-          fb.showDiscover && this.host.searchDiscover ? h("p.small.muted", "按 ↩ 直接前往发现页搜索") : null,
+          fb.showDiscover && this.host.searchDiscover ? h("p.small.muted", `按 ${formatShortcut({ key: "Enter" })} 直接前往发现页搜索`) : null,
         ),
       );
       return;
@@ -601,7 +602,7 @@ export class LibraryPage {
                 )
               : null,
           ),
-          h("p.small.muted", "按 ↩ 清除筛选查看匹配论文"),
+          h("p.small.muted", `按 ${formatShortcut({ key: "Enter" })} 清除筛选查看匹配论文`),
         ),
       );
       return;
@@ -1369,7 +1370,7 @@ export class LibraryPage {
       ...paperMenuItems(p),
       null,
       ["copy", "复制 BibTeX", () => this.copyBibTeX(p)],
-      ["folder", "在访达中显示", () => void run(() => LibraryService.reveal(p.id, ""))],
+      ["folder", revealInFileManager(), () => void run(() => LibraryService.reveal(p.id, ""))],
       p.absUrl ? ["external", "在 arXiv 打开", () => void LibraryService.openExternal(p.absUrl!)] : null,
       null,
       ["trash", "删除", () => void run(() => LibraryService.delete(p.id)), undefined, true],
@@ -1763,7 +1764,7 @@ export class LibraryPage {
         h("button.primary", { type: "button", onclick: () => this.host.openPaper(p.id) }, icon("book", 14), "打开"),
         h("button", { type: "button", onclick: () => this.host.translateMany([p]) }, icon("languages", 14), "翻译"),
         h("button", { type: "button", onclick: () => this.copyBibTeX(p) }, icon("copy", 14), "复制 BibTeX"),
-        h("button", { type: "button", onclick: () => void run(() => LibraryService.reveal(p.id, "")) }, icon("folder", 14), "访达"),
+        h("button", { type: "button", onclick: () => void run(() => LibraryService.reveal(p.id, "")) }, icon("folder", 14), fileManagerName()),
       ),
       metaActions.length ? h("div.lp-detail-meta-actions", metaActions) : null,
       tagSection,

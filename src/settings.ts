@@ -23,6 +23,7 @@ import {
 } from "./mygo";
 import { libraryGeneration, openPaperId, papers, setAllNoteTexts, setPapers, settings } from "./state";
 import { categories, setLibraryView, tagColors } from "./categories";
+import { altKeyName, revealInFileManager } from "./platform";
 import { choose, clear, confirmDialog, errorMessage, h, icon, modal, relTime, run, toast } from "./ui";
 
 export type Tab = "providers" | "translation" | "ask" | "appearance" | "library" | "sync";
@@ -629,7 +630,7 @@ function translationPane(pane: HTMLElement): PaneForm {
     pane,
     h(
       "p.pane-intro",
-      "阅读器识别论文段落后，把多个段落合并成一个请求发给模型，译文直接覆盖在原文对应位置，边翻译边显示（按住 ⌥ 键临时查看原文）。翻译完成后会自动生成译文 PDF，保存在文库文件夹中，也可以在阅读器工具栏的「导出 PDF」中导出译文 PDF 或对照版 PDF。",
+      `阅读器识别论文段落后，把多个段落合并成一个请求发给模型，译文直接覆盖在原文对应位置，边翻译边显示（按住 ${altKeyName()} 键临时查看原文）。翻译完成后会自动生成译文 PDF，保存在文库文件夹中，也可以在阅读器工具栏的「导出 PDF」中导出译文 PDF 或对照版 PDF。`,
     ),
     pickerField("模型", model, "建议选择快速、便宜的非推理模型，如 deepseek-v4-flash、qwen-plus、gemini-2.5-flash、claude-haiku 系列。"),
     price.el,
@@ -787,7 +788,7 @@ function appearancePane(pane: HTMLElement): PaneForm {
   clear(
     pane,
     h("p.pane-intro", "选择后立即生效并保存。"),
-    group("主题", themes, "“跟随系统”随 macOS 的浅色、深色外观切换。应用的菜单和系统对话框也会一起切换。"),
+    group("主题", themes, "“跟随系统”随系统的浅色、深色外观切换。应用的菜单和系统对话框也会一起切换。"),
     group(
       "译文字体",
       fonts,
@@ -877,7 +878,7 @@ async function libraryPane(pane: HTMLElement, token: number) {
             toast(
               next.inPath
                 ? `已安装命令行工具到 ${next.linkPath}`
-                : `已创建软链接 ${next.linkPath}，请将 ~/.local/bin 加入 PATH`,
+                : `已安装命令行工具到 ${next.linkPath}，请将其所在目录加入 PATH`,
               next.inPath ? "success" : "info",
               next.inPath ? 3500 : 7000,
             );
@@ -892,13 +893,14 @@ async function libraryPane(pane: HTMLElement, token: number) {
       ? "此版本未内置命令行工具。"
       : cli.installed
         ? `已安装：${cli.linkPath}`
-        : `将创建软链接 ${cli.linkPath}，在终端中直接使用 infiarxiv 命令管理文献库。`;
+        : `将安装命令行工具到 ${cli.linkPath}，在终端中直接使用 infiarxiv 命令管理文献库。`;
     const pathNotice =
       cli.available && !cli.inPath
         ? h(
             "span.field-hint",
-            "提示：~/.local/bin 不在当前 PATH 中，可在 ~/.zshrc 中添加：",
-            h("code", cli.pathHint),
+            cli.pathHint
+              ? ["提示：命令行工具所在目录不在当前 PATH 中，请将其加入 PATH：", h("code", cli.pathHint)]
+              : "提示：命令行工具所在目录不在当前 PATH 中，请手动将其加入系统 PATH。",
           )
         : null;
     clear(
@@ -919,7 +921,7 @@ async function libraryPane(pane: HTMLElement, token: number) {
     field("文库位置", h("div.path-box", { title: loc.path }, loc.path), loc.default ? "默认位置，在应用的数据目录中。" : undefined),
     h(
       "div.row-tight",
-      button("在访达中显示", () => void run(() => LibraryService.revealLibrary())),
+      button(revealInFileManager(), () => void run(() => LibraryService.revealLibrary())),
       button("更改位置…", () => void change(() => LibraryService.chooseLocation())),
       loc.default ? null : button("恢复默认位置", () => void change(() => LibraryService.resetLocation())),
     ),

@@ -1,5 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { COMMANDS, CommandGate, SHORTCUTS, isCommand, keyName, pageTurn, shortcutKey, tabNumberKey, withShortcut, type ShortcutEvent } from "./shortcuts";
+
+const origWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+
+function setPlatform(platform: "darwin" | "win32" | "linux") {
+  Object.defineProperty(globalThis, "window", {
+    value: { mygo: { platform } },
+    configurable: true,
+    writable: true,
+  });
+}
+
+afterEach(() => {
+  if (origWindowDescriptor) Object.defineProperty(globalThis, "window", origWindowDescriptor);
+  else delete (globalThis as { window?: unknown }).window;
+});
 
 const ev = (o: Partial<ShortcutEvent> = {}): ShortcutEvent => ({
   key: "f",
@@ -50,12 +65,52 @@ describe("shortcutKey", () => {
     expect(shortcutKey(ev({ key: "PageDown", code: "PageDown", metaKey: false }))).toEqual({ command: "nextPage", run: true, keep: false });
   });
 
-  it("takes ctrl for ⌘, but not in a text field, where ctrl keys move the caret", () => {
+  it("takes ctrl for ⌘ on macOS, but not in a text field, where ctrl keys move the caret", () => {
+    setPlatform("darwin");
     expect(command({ metaKey: false, ctrlKey: true })).toBe("find");
     expect(command({ key: "[", code: "BracketLeft", metaKey: false, ctrlKey: true })).toBe("back");
     expect(shortcutKey(ev({ metaKey: false, ctrlKey: true, target: textarea }))).toBeUndefined();
     expect(shortcutKey(ev({ key: "n", code: "KeyN", metaKey: false, ctrlKey: true, target: input }))).toBeUndefined();
+    expect(shortcutKey(ev({ key: "k", code: "KeyK", metaKey: false, ctrlKey: true, target: input }))).toBeUndefined();
+    expect(tabNumberKey(ev({ key: "1", code: "Digit1", metaKey: false, ctrlKey: true, target: input }))).toBeUndefined();
     expect(command({ ctrlKey: true })).toBeUndefined();
+  });
+
+  it("handles Ctrl+* shortcuts inside text fields on Windows without hijacking text editing keys", () => {
+    setPlatform("win32");
+    const editable = { tagName: "DIV", isContentEditable: true } as unknown as EventTarget;
+    const ctrl = (o: Partial<ShortcutEvent>) => ev({ metaKey: false, ctrlKey: true, ...o });
+
+    // Core app shortcuts work in inputs, textareas, and contentEditable editors.
+    expect(shortcutKey(ctrl({ key: "p", code: "KeyP", target: input }))).toEqual({ command: "quickOpen", run: true, keep: true });
+    expect(shortcutKey(ctrl({ key: "k", code: "KeyK", target: input }))).toEqual({ command: "search", run: true, keep: true });
+    expect(shortcutKey(ctrl({ key: "f", code: "KeyF", target: textarea }))).toEqual({ command: "find", run: true, keep: true });
+    expect(shortcutKey(ctrl({ key: "w", code: "KeyW", target: textarea }))).toEqual({ command: "closeTab", run: true, keep: true });
+    expect(shortcutKey(ctrl({ key: "n", code: "KeyN", target: editable }))).toEqual({ command: "newChat", run: true, keep: true });
+    expect(shortcutKey(ctrl({ key: "t", code: "KeyT", target: input }))).toEqual({ command: "translate", run: true, keep: true });
+    expect(shortcutKey(ctrl({ key: "T", code: "KeyT", shiftKey: true, target: input }))).toEqual({ command: "reopenTab", run: true, keep: true });
+    expect(shortcutKey(ctrl({ key: "a", code: "KeyA", altKey: true, target: textarea }))).toEqual({ command: "assistant", run: true, keep: true });
+
+    // Tab number switching Ctrl+1..9 works inside text fields too.
+    for (let n = 1; n <= 9; n++) {
+      expect(tabNumberKey(ctrl({ key: String(n), code: `Digit${n}`, target: input }))).toEqual({ index: n, run: true, keep: true });
+    }
+
+    // Standard editing shortcuts Ctrl+C/V/X/A/Z are never intercepted.
+    for (const [key, code] of [
+      ["c", "KeyC"],
+      ["v", "KeyV"],
+      ["x", "KeyX"],
+      ["a", "KeyA"],
+      ["z", "KeyZ"],
+    ]) {
+      expect(shortcutKey(ctrl({ key, code, target: textarea }))).toBeUndefined();
+      expect(shortcutKey(ctrl({ key, code, target: input }))).toBeUndefined();
+    }
+
+    // Windows key (Meta) does not trigger app shortcuts on Windows.
+    expect(shortcutKey(ev({ key: "f", code: "KeyF", metaKey: true, ctrlKey: false }))).toBeUndefined();
+    expect(tabNumberKey(ev({ key: "1", code: "Digit1", metaKey: true, ctrlKey: false }))).toBeUndefined();
   });
 
   it("leaves other keys and other modifiers alone", () => {
@@ -149,11 +204,23 @@ describe("commands", () => {
     expect(isCommand("settings")).toBe(false);
   });
 
-  it("put the shortcut in a tooltip", () => {
+  it("put the shortcut in a tooltip dynamically per platform", () => {
     expect(withShortcut("查找", "find")).toBe("查找 (⌘F)");
     expect(withShortcut("快速打开", "quickOpen")).toBe("快速打开 (⌘P)");
     expect(withShortcut("论文助手", "assistant")).toBe("论文助手 (⌥⌘A)");
+    expect(withShortcut("重新打开标签页", "reopenTab")).toBe("重新打开标签页 (⇧⌘T)");
     expect(withShortcut("目录", "outline")).toBe("目录");
+    expect(SHORTCUTS.find?.aria).toBe("Meta+F");
+
+    setPlatform("win32");
+    expect(withShortcut("查找", "find")).toBe("查找 (Ctrl+F)");
+    expect(withShortcut("快速打开", "quickOpen")).toBe("快速打开 (Ctrl+P)");
+    expect(withShortcut("论文助手", "assistant")).toBe("论文助手 (Ctrl+Alt+A)");
+    expect(withShortcut("重新打开标签页", "reopenTab")).toBe("重新打开标签页 (Ctrl+Shift+T)");
+    expect(withShortcut("上一个", "findPrevious")).toBe("上一个 (Ctrl+Shift+G)");
+    expect(withShortcut("目录", "outline")).toBe("目录");
+    expect(SHORTCUTS.find?.aria).toBe("Control+F");
+    expect(SHORTCUTS.assistant?.aria).toBe("Control+Alt+A");
   });
 });
 

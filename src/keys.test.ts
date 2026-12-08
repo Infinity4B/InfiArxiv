@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { LayerStack, isEditable, menuStep, peekKey } from "./keys";
+import { describe, expect, it, vi } from "vitest";
+import { LayerStack, handlePeekKey, isEditable, menuStep, peekKey } from "./keys";
 
 const esc = { key: "Escape", isComposing: false, keyCode: 27 };
 
@@ -125,6 +125,79 @@ describe("peekKey", () => {
     expect(peekKey({ type: "keydown", key: "Meta", altKey: true, metaKey: true, ctrlKey: false, target: body })).toBe(false);
     expect(peekKey({ type: "keydown", key: "ß", altKey: true, metaKey: true, ctrlKey: false, target: body })).toBe(false);
     expect(peekKey({ type: "keydown", key: "Alt", altKey: true, metaKey: false, ctrlKey: true, target: body })).toBe(false);
+  });
+});
+
+describe("handlePeekKey", () => {
+  const body = { tagName: "BODY" } as unknown as EventTarget;
+  const textarea = { tagName: "TEXTAREA" } as unknown as EventTarget;
+
+  const keyEv = (
+    o: Partial<Pick<KeyboardEvent, "type" | "key" | "altKey" | "metaKey" | "ctrlKey" | "target">>,
+  ) => ({
+    type: "keydown",
+    key: "Alt",
+    altKey: true,
+    metaKey: false,
+    ctrlKey: false,
+    target: body,
+    preventDefault: vi.fn(),
+    ...o,
+  });
+
+  it("calls preventDefault when entering, maintaining, and ending Alt peek", () => {
+    const state = { active: true, peeking: false };
+    const calls: boolean[] = [];
+    const setPeek = (on: boolean) => {
+      calls.push(on);
+      state.peeking = on;
+    };
+
+    const down = keyEv({ type: "keydown", key: "Alt", altKey: true });
+    handlePeekKey(down, state, setPeek);
+    expect(down.preventDefault).toHaveBeenCalledTimes(1);
+    expect(state.peeking).toBe(true);
+
+    // Key repeat while holding Alt still suppresses default menu activation.
+    const repeat = keyEv({ type: "keydown", key: "Alt", altKey: true });
+    handlePeekKey(repeat, state, setPeek);
+    expect(repeat.preventDefault).toHaveBeenCalledTimes(1);
+    expect(state.peeking).toBe(true);
+
+    // Releasing Alt (even after focus moved) ends peek and calls preventDefault.
+    const up = keyEv({ type: "keyup", key: "Alt", altKey: false, target: textarea });
+    handlePeekKey(up, state, setPeek);
+    expect(up.preventDefault).toHaveBeenCalledTimes(1);
+    expect(state.peeking).toBe(false);
+    expect(calls).toEqual([true, true, false]);
+  });
+
+  it("does not preventDefault when inactive, typing, in chords, or ending on a non-Alt key", () => {
+    const setPeek = vi.fn();
+
+    // Reader inactive: ignore Alt keydown.
+    const inactive = keyEv({ type: "keydown", key: "Alt", altKey: true });
+    handlePeekKey(inactive, { active: false, peeking: false }, setPeek);
+    expect(inactive.preventDefault).not.toHaveBeenCalled();
+    expect(setPeek).not.toHaveBeenCalled();
+
+    // Typing in textarea: ignore Alt keydown.
+    const typing = keyEv({ type: "keydown", key: "Alt", altKey: true, target: textarea });
+    handlePeekKey(typing, { active: true, peeking: false }, setPeek);
+    expect(typing.preventDefault).not.toHaveBeenCalled();
+    expect(setPeek).not.toHaveBeenCalled();
+
+    // Ctrl+Alt shortcut: do not swallow Alt.
+    const chord = keyEv({ type: "keydown", key: "Alt", altKey: true, ctrlKey: true });
+    handlePeekKey(chord, { active: true, peeking: false }, setPeek);
+    expect(chord.preventDefault).not.toHaveBeenCalled();
+    expect(setPeek).not.toHaveBeenCalled();
+
+    // Ending peek on a non-Alt key leaves that key un-prevented.
+    const other = keyEv({ type: "keydown", key: "a", altKey: false });
+    handlePeekKey(other, { active: true, peeking: true }, setPeek);
+    expect(other.preventDefault).not.toHaveBeenCalled();
+    expect(setPeek).toHaveBeenCalledWith(false);
   });
 });
 

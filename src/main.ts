@@ -11,6 +11,7 @@ import { importReport, isFileDrag, isOutside } from "./importing";
 import { openLayer } from "./keys";
 import { listenCommands, menuChanged } from "./menubar";
 import { night, toggleNight } from "./night";
+import { formatShortcut, revealInFileManager } from "./platform";
 import { withShortcut, type Command } from "./shortcuts";
 import { LAYOUT_VERSION } from "./layout";
 import { AnnotationsService, LibraryService, MenuService, NotesService, SettingsService, SyncService, TranslatorService, events, type LibraryPaper, type SyncInfo, type Task } from "./mygo";
@@ -321,7 +322,7 @@ discover.onOrphans = () => assistant.showOrphans();
 const titlebar = h(
   "header.titlebar",
   tabBar.el,
-  h("div.tb-right", syncBtn, tasksBtn, assistantToggle, notesToggle, iconButton("settings", "设置 (⌘,)", () => void openSettings())),
+  h("div.tb-right", syncBtn, tasksBtn, assistantToggle, notesToggle, iconButton("settings", `设置 (${formatShortcut({ mod: true, key: "," })})`, () => void openSettings())),
 );
 
 /** resizer is a drag handle on the right side panel's inner edge, which sets
@@ -749,7 +750,7 @@ function taskRow(t: Task): { el: HTMLElement; update: (t: Task) => void } {
         // shown; so can the log of one that left paragraphs untranslated.
         t.status === "failed" ? h("button.link", { title: "复制完整的错误信息", onclick: () => copyError(t) }, "复制错误") : null,
         t.status === "failed" || t.status === "review"
-          ? h("button.link", { title: "在访达中显示这篇论文的翻译日志", onclick: () => revealLog(t) }, "显示日志")
+          ? h("button.link", { title: revealInFileManager("这篇论文的翻译日志"), onclick: () => revealLog(t) }, "显示日志")
           : null,
         ["failed", "cancelled", "interrupted"].includes(t.status) ? h("button.link", { onclick: () => void run(() => TranslatorService.retry(t.id)) }, "重试") : null,
         t.status === "review" ? h("button.link", { title: "只翻译缺少的段落", onclick: () => void run(() => TranslatorService.retry(t.id)) }, "补译") : null,
