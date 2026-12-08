@@ -20,15 +20,55 @@ jobs:
       - run: npm ci
       - run: npm run check
 
-  windows-go:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
       - run: go vet ./...
       - run: go test -count=1 ./...
+      - run: npm ci
+      - run: npm run build:web
+      - name: Build Windows CLI
+        env:
+          INFIARXIV_TARGET_GOOS: windows
+          INFIARXIV_TARGET_GOARCH: amd64
+        run: npm run build:cli
+      - name: Build Windows app bundle (no installer)
+        run: npx mygo build -platform windows/amd64 -skip-build-command -skip-installer
+      - name: Smoke check Windows build and version metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $expected = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if (-not $expected) { throw "package.json missing version" }
+
+          $cliPath = "build/windows-amd64/bin/infiarxiv.exe"
+          if (-not (Test-Path $cliPath)) { throw "Missing bundled CLI: $cliPath" }
+          $cliVersion = (& $cliPath --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "infiarxiv.exe --version exited with $LASTEXITCODE" }
+          if ($cliVersion -ne $expected) { throw "Windows CLI version mismatch: got '$cliVersion', expected '$expected'" }
+
+          & $cliPath --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "infiarxiv.exe --help exited with $LASTEXITCODE" }
+
+          $exePath = "build/windows-amd64/InfiArxiv.exe"
+          if (-not (Test-Path $exePath)) { throw "Missing app executable: $exePath" }
+          $peVersion = (Get-Item $exePath).VersionInfo.ProductVersion
+          if ($null -eq $peVersion) { $peVersion = "" }
+          $peVersion = $peVersion.Trim()
+          if ($peVersion -ne $expected) { throw "Windows PE ProductVersion mismatch: got '$peVersion', expected '$expected'" }
+
+          if (Test-Path "build/windows-amd64/icon.png") { throw "Unexpected icon.png in build/windows-amd64" }
+          if (Test-Path "build/windows-amd64/icon.icns") { throw "Unexpected icon.icns in build/windows-amd64" }
+
+          Write-Host "Windows CI smoke check passed: version=$expected"
 
   pr-title:
     if: github.event_name == 'pull_request'

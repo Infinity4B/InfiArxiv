@@ -934,6 +934,7 @@ button.page-label:hover:not(:disabled) { background: var(--panel-2); color: var(
 .settings-nav button { border: 0; background: transparent; justify-content: flex-start; gap: 8px; height: var(--h-md); }
 .settings-nav button.active { background: var(--panel); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
 .settings-nav button.dirty::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: auto; }
+.settings-version { margin-top: auto; padding: 10px 10px 2px; font-size: var(--fs-xs); color: var(--faint); user-select: text; }
 .settings-pane { flex: 1; padding: 18px 22px 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; border-bottom-right-radius: var(--r-xl); }
 .settings-pane:not(:has(> .actions)) { padding-bottom: 18px; }
 .settings-pane > .actions {

@@ -1,0 +1,286 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "演练模式（仅构建与版本校验，不创建 GitHub Release）"
+        type: boolean
+        default: true
+      release_tag:
+        description: "可选：校验指定的发布标签（如 v0.1.0，留空则按 package.json 版本校验）"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+      dry_run: ${{ steps.check.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - id: check
+        name: Validate version SSOT and release tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            DRY_RUN="${INPUT_DRY_RUN:-true}"
+            EXPECTED_TAG="${INPUT_RELEASE_TAG:-}"
+          else
+            DRY_RUN="false"
+            EXPECTED_TAG="$REF_NAME"
+          fi
+          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+          if [ -n "$EXPECTED_TAG" ]; then
+            node scripts/check-version.mjs --tag "$EXPECTED_TAG" --github-output "$GITHUB_OUTPUT"
+          else
+            node scripts/check-version.mjs --github-output "$GITHUB_OUTPUT"
+          fi
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Cache mygo NSIS
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\mygo\nsis-*
+          key: mygo-nsis-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: mygo-nsis-${{ runner.os }}-
+      - run: npm ci
+      - name: Build Windows app and NSIS installer
+        env:
+          INFIARXIV_TARGET_GOOS: windows
+          INFIARXIV_TARGET_GOARCH: amd64
+          INFIARXIV_VERSION: ${{ needs.prepare.outputs.version }}
+          # Code signing extension point (configure windows.certificate / windows.signCommand in mygo.config.ts):
+          # MYGO_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: npx mygo build -platform windows/amd64
+      - name: Verify Windows version consistency and smoke test
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:EXPECTED_VERSION
+          $outDir = "build/windows-amd64"
+          $installer = "$outDir/infiarxiv-setup-$ver-amd64.exe"
+          $exe = "$outDir/InfiArxiv.exe"
+          $cli = "$outDir/bin/infiarxiv.exe"
+
+          if (-not (Test-Path $installer)) { throw "Missing NSIS installer: $installer" }
+          if (-not (Test-Path $exe)) { throw "Missing app executable: $exe" }
+          if (-not (Test-Path $cli)) { throw "Missing bundled CLI: $cli" }
+          if (Test-Path "$outDir/icon.png") { throw "Unexpected icon.png in $outDir (should be excluded)" }
+          if (Test-Path "$outDir/icon.icns") { throw "Unexpected icon.icns in $outDir (should be excluded)" }
+
+          $cliVersion = (& $cli --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "infiarxiv.exe --version exited with $LASTEXITCODE" }
+          if ($cliVersion -ne $ver) { throw "Windows CLI version mismatch: got '$cliVersion', expected '$ver'" }
+
+          & $cli --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "infiarxiv.exe --help exited with $LASTEXITCODE" }
+
+          $peVersion = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($null -eq $peVersion) { $peVersion = "" }
+          $peVersion = $peVersion.Trim()
+          if ($peVersion -ne $ver) { throw "Windows PE ProductVersion mismatch: got '$peVersion', expected '$ver'" }
+
+          Write-Host "Windows version checks passed: version=$ver"
+      - name: Package Windows portable zip and stage artifacts
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:EXPECTED_VERSION
+          $outDir = "build/windows-amd64"
+          $installerName = "infiarxiv-setup-$ver-amd64.exe"
+          $portableName = "infiarxiv-$ver-windows-amd64-portable.zip"
+          $stageDir = "dist-portable"
+          $releaseDir = "dist-release"
+
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stageDir, $releaseDir
+          New-Item -ItemType Directory -Force -Path $stageDir, $releaseDir | Out-Null
+
+          Get-ChildItem -Force $outDir | Where-Object {
+            $_.Name -ne $installerName -and
+            $_.Name -ne ".mygo-files" -and
+            -not $_.Name.StartsWith(".")
+          } | ForEach-Object {
+            Copy-Item -Recurse -Force $_.FullName -Destination (Join-Path $stageDir $_.Name)
+          }
+
+          if (-not (Test-Path "$stageDir/InfiArxiv.exe")) { throw "Portable staging missing InfiArxiv.exe" }
+          if (-not (Test-Path "$stageDir/bin/infiarxiv.exe")) { throw "Portable staging missing bin/infiarxiv.exe" }
+
+          Compress-Archive -Path "$stageDir/*" -DestinationPath "$releaseDir/$portableName" -Force
+          Copy-Item -Force "$outDir/$installerName" -Destination "$releaseDir/$installerName"
+          Get-ChildItem $releaseDir
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Code signing & notarization extension point:
+      # When Developer ID certificates are configured via repository secrets
+      # (APPLE_CERTIFICATE_BASE64, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+      # APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID), import the certificate
+      # into a temporary keychain and pass `-sign "$APPLE_SIGNING_IDENTITY"` (and
+      # configure `macos.notarize` in mygo.config.ts). Without certificates, mygo build
+      # defaults to ad-hoc signing (`-sign "-"`).
+      - name: Build macOS Universal DMG
+        env:
+          INFIARXIV_TARGET_GOOS: darwin
+          INFIARXIV_TARGET_GOARCH: universal
+          INFIARXIV_VERSION: ${{ needs.prepare.outputs.version }}
+          # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            npx mygo build -platform darwin/universal -sign "$APPLE_SIGNING_IDENTITY"
+          else
+            npx mygo build -platform darwin/universal
+          fi
+      - name: Verify macOS version consistency and smoke test
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          ver="$EXPECTED_VERSION"
+          app="build/darwin-universal/InfiArxiv.app"
+          dmg="build/darwin-universal/infiarxiv-${ver}.dmg"
+          cli="${app}/Contents/Resources/bin/infiarxiv"
+
+          test -f "$dmg" || { echo "Missing DMG: $dmg" >&2; exit 1; }
+          test -x "$cli" || { echo "Missing bundled CLI: $cli" >&2; exit 1; }
+
+          plist_version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${app}/Contents/Info.plist")"
+          if [ "$plist_version" != "$ver" ]; then
+            echo "macOS Info.plist CFBundleShortVersionString mismatch: got '$plist_version', expected '$ver'" >&2
+            exit 1
+          fi
+
+          cli_version="$("$cli" --version)"
+          if [ "$cli_version" != "$ver" ]; then
+            echo "macOS CLI version mismatch: got '$cli_version', expected '$ver'" >&2
+            exit 1
+          fi
+
+          "$cli" --help >/dev/null
+          echo "macOS version checks passed: version=${ver}"
+          mkdir -p dist-release
+          cp "$dmg" "dist-release/infiarxiv-${ver}.dmg"
+          ls -lh dist-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist-release/*
+          if-no-files-found: error
+
+  release:
+    needs: [prepare, build-windows, build-macos]
+    if: ${{ needs.prepare.outputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-macos
+          path: release-assets
+      - name: Verify assets and generate SHA256SUMS
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          test -f "infiarxiv-setup-${VERSION}-amd64.exe"
+          test -f "infiarxiv-${VERSION}-windows-amd64-portable.zip"
+          test -f "infiarxiv-${VERSION}.dmg"
+          rm -f SHA256SUMS
+          LC_ALL=C sha256sum * | sort -k2 > ../SHA256SUMS
+          mv ../SHA256SUMS ./SHA256SUMS
+          cat SHA256SUMS
+      - name: Create draft GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## 安装包说明
+
+          - **macOS (Universal, Apple Silicon + Intel)**：`infiarxiv-${VERSION}.dmg`
+          - **Windows (x64 安装包)**：`infiarxiv-setup-${VERSION}-amd64.exe`（自动注册 `.pdf` 打开方式与 `infiarxiv://` 深链）
+          - **Windows (x64 便携版)**：`infiarxiv-${VERSION}-windows-amd64-portable.zip`（解压后直接运行 `InfiArxiv.exe`）
+          - **校验和**：`SHA256SUMS`
+
+          ## 安装与安全提示
+
+          > 当前发行包尚未接入商业代码签名证书（macOS 为 ad-hoc 签名，Windows 为未签名安装包/可执行文件），系统可能会弹出安全拦截提示：
+          >
+          > - **macOS（Gatekeeper）**：拖入「应用程序」后，如提示“无法验证开发者”或“已损坏”，可在终端执行 `xattr -dr com.apple.quarantine /Applications/InfiArxiv.app` 后重新打开。
+          > - **Windows（SmartScreen）**：如提示“Windows 已保护你的电脑”，点击「更多信息」→「仍要运行」。
+          > - **Windows WebView2 Runtime**：应用依赖系统内置的 Microsoft Edge WebView2 Runtime（Windows 11 默认自带；如在部分精简版 Windows 10 上无法启动，请先安装 Microsoft Edge WebView2 Runtime）。
+          EOF
+          sed -i "s/\${VERSION}/${VERSION}/g" release-notes.md
+
+          # Future signing secrets extension point:
+          # Once macOS/Windows code signing secrets are enabled in build-macos / build-windows,
+          # update the unsigned notice above accordingly.
+          args=(release create "$TAG" --repo "$REPO" --target "$TARGET_SHA" --draft --title "InfiArxiv ${TAG}" --notes-file release-notes.md)
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}" release-assets/*

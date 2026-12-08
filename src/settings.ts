@@ -1,6 +1,7 @@
 // The settings dialog: model services, translation, questions, the app's
 // appearance, where the library folder is, and syncing it.
 import { FONT_FAMILIES, THEMES, TRANSLATION_FONTS, autoNoteHighlightOf, fontOf, linkPreviewOf, themeOf, type Theme, type TranslationFont } from "./appearance";
+import { formatAppVersion } from "./appversion";
 import { ensureAll } from "./autopdf";
 import { autoFill, fillUses, presetFor, testModelFor, unset, usable } from "./firstsetup";
 import { parseInteger, parsePrice, Tracker, type FormValues } from "./formstate";
@@ -30,6 +31,7 @@ export type Tab = "providers" | "translation" | "ask" | "appearance" | "library"
 
 let presets: Preset[] = [];
 let languages: Language[] = [];
+let appVersion: string | null = null;
 let opening: Promise<void> | null = null;
 
 async function reload() {
@@ -182,8 +184,17 @@ export async function openSettings(tab: Tab = "providers") {
   }
   if (opening) return opening;
   opening = (async () => {
-  if (!presets.length) [presets, languages] = await Promise.all([SettingsService.presets(), SettingsService.languages()]);
-  await reload();
+  const [ver] = await Promise.all([
+    appVersion === null ? SettingsService.appVersion().catch(() => "") : Promise.resolve(appVersion),
+    presets.length
+      ? Promise.resolve()
+      : Promise.all([SettingsService.presets(), SettingsService.languages()]).then(([p, l]) => {
+          presets = p;
+          languages = l;
+        }),
+    reload(),
+  ]);
+  appVersion = ver;
   const nav = h("nav.settings-nav");
   const pane = h("div.settings-pane");
   const tabs: [Tab, string, string][] = [
@@ -201,7 +212,7 @@ export async function openSettings(tab: Tab = "providers") {
   const changed = () => {
     const dirty = form?.dirty() ?? false;
     pane.classList.toggle("dirty", dirty);
-    for (const b of nav.children) b.classList.toggle("dirty", dirty && (b as HTMLElement).dataset.tab === current);
+    for (const b of nav.querySelectorAll<HTMLElement>("button[data-tab]")) b.classList.toggle("dirty", dirty && b.dataset.tab === current);
   };
   let asking: Promise<boolean> | null = null;
   const ask = async (f: PaneForm): Promise<boolean> => {
@@ -240,8 +251,8 @@ export async function openSettings(tab: Tab = "providers") {
       form = f ?? null;
       changed();
     };
-    for (const b of nav.children) {
-      const on = (b as HTMLElement).dataset.tab === t;
+    for (const b of nav.querySelectorAll<HTMLElement>("button[data-tab]")) {
+      const on = b.dataset.tab === t;
       b.classList.toggle("active", on);
       if (on) b.setAttribute("aria-current", "true");
       else b.removeAttribute("aria-current");
@@ -269,6 +280,7 @@ export async function openSettings(tab: Tab = "providers") {
   });
   pane.addEventListener("change", changed);
   for (const [t, label, ic] of tabs) nav.appendChild(h("button", { dataset: { tab: t }, onclick: () => void select(t) }, icon(ic, 15), label));
+  nav.appendChild(h("div.settings-version", { title: "当前版本" }, formatAppVersion(appVersion)));
   modal("设置", h("div.settings", nav, pane), { width: 860, beforeClose: async () => { const ok = await guard(); if (ok) paneCleanup?.(); return ok; } });
   show(tab);
   // The keyboard starts on the tab shown.

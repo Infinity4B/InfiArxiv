@@ -255,6 +255,12 @@ func (SettingsService) Languages() []Language {
 	}
 }
 
+// AppVersion returns the application version from the packaged bundle, or an
+// empty string when running unbundled during development.
+func (SettingsService) AppVersion() string {
+	return mygo.App.Version()
+}
+
 func contains(list []string, v string) bool {
 	for _, x := range list {
 		if x == v {
