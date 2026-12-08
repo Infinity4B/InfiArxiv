@@ -18,6 +18,9 @@ import (
 	"infiarxiv/skills"
 )
 
+// version is injected at build time via -ldflags "-X main.version=<ver>".
+var version = "dev"
+
 type cliEnv struct {
 	stdin       io.Reader
 	stdout      io.Writer
@@ -87,6 +90,8 @@ func run(ctx context.Context, rawArgs []string, env *cliEnv) error {
 		case tok == "-h" || tok == "--help":
 			printUsage(env.stdout)
 			return nil
+		case tok == "-v" || tok == "--version":
+			return cmdVersion(rawArgs[i+1:], preJSON, env)
 		default:
 			rest = rawArgs[i:]
 			i = len(rawArgs)
@@ -101,6 +106,9 @@ func run(ctx context.Context, rawArgs []string, env *cliEnv) error {
 	if cmd == "help" {
 		printUsage(env.stdout)
 		return nil
+	}
+	if cmd == "version" {
+		return cmdVersion(subArgs, preJSON, env)
 	}
 
 	resolveCtx := func(pf *parsedFlags) (dataDir string, asJSON bool, dev bool, err error) {
@@ -1312,6 +1320,25 @@ func cmdSkill(_ context.Context, args []string, env *cliEnv, res ctxResolver) er
 	}
 }
 
+func cmdVersion(args []string, preJSON bool, env *cliEnv) error {
+	pf, err := parseArgs(args)
+	if err != nil {
+		return err
+	}
+	if pf.Bool("help") {
+		fmt.Fprintln(env.stdout, "用法：infiarxiv version [--json]")
+		return nil
+	}
+	if len(pf.args) > 0 {
+		return fmt.Errorf("version 不接受多余参数：%s", strings.Join(pf.args, " "))
+	}
+	if preJSON || pf.Bool("json") {
+		return writeJSON(env.stdout, VersionOutput{Version: version})
+	}
+	fmt.Fprintln(env.stdout, version)
+	return nil
+}
+
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `infiarxiv — InfiArxiv 文献库命令行工具
 
@@ -1322,9 +1349,11 @@ func printUsage(w io.Writer) {
   --json               以 JSON 格式输出（所有命令均支持）
   --dev                使用开发版数据目录（InfiArxiv Dev）
   --data-dir <dir>     指定数据目录（也可用环境变量 INFIARXIV_DATA_DIR）
+  -v, --version        显示版本号
   -h, --help           显示帮助
 
 命令：
+  version              显示版本号
   list                 列出文献库 [--tag T]... [--starred] [--sort added|opened|title|published] [--limit N]
   show <id>            查看论文完整元数据、标签、译文、进度与文件路径
   search <query>       在文献库按标题、作者、摘要、arXiv 编号检索

@@ -853,3 +853,69 @@ func TestNotesCommandsDirectAndAppMode(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIVersion(t *testing.T) {
+	orig := version
+	t.Cleanup(func() { version = orig })
+	version = "0.1.0-rc.1"
+
+	f := newFixture(t, false, "")
+
+	for _, args := range [][]string{
+		{"--version"},
+		{"-v"},
+		{"version"},
+	} {
+		out, _, err := f.runCLI(args...)
+		if err != nil {
+			t.Fatalf("%v failed: %v", args, err)
+		}
+		if out != "0.1.0-rc.1\n" {
+			t.Fatalf("%v output = %q, want %q", args, out, "0.1.0-rc.1\n")
+		}
+	}
+
+	for _, args := range [][]string{
+		{"--version", "--json"},
+		{"--json", "--version"},
+		{"-v", "--json"},
+		{"--json", "-v"},
+		{"version", "--json"},
+		{"--json", "version"},
+	} {
+		out, _, err := f.runCLI(args...)
+		if err != nil {
+			t.Fatalf("%v failed: %v", args, err)
+		}
+		var got VersionOutput
+		if err := json.Unmarshal([]byte(out), &got); err != nil {
+			t.Fatalf("%v invalid json %q: %v", args, out, err)
+		}
+		if got.Version != "0.1.0-rc.1" {
+			t.Fatalf("%v json version = %q, want %q", args, got.Version, "0.1.0-rc.1")
+		}
+	}
+
+	helpOut, _, err := f.runCLI("version", "--help")
+	if err != nil {
+		t.Fatalf("version --help failed: %v", err)
+	}
+	if !strings.Contains(helpOut, "infiarxiv version") {
+		t.Fatalf("version --help output = %q", helpOut)
+	}
+
+	rootHelp, _, err := f.runCLI("--help")
+	if err != nil {
+		t.Fatalf("--help failed: %v", err)
+	}
+	if !strings.Contains(rootHelp, "--version") || !strings.Contains(rootHelp, "version") {
+		t.Fatalf("--help missing version documentation: %q", rootHelp)
+	}
+
+	if _, _, err := f.runCLI("version", "extra"); err == nil {
+		t.Fatalf("expected error for extra argument to version")
+	}
+	if _, _, err := f.runCLI("--version", "--unknown-flag"); err == nil {
+		t.Fatalf("expected error for unknown flag with --version")
+	}
+}

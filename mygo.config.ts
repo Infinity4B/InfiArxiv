@@ -1,10 +1,13 @@
 import { defineConfig } from "mygo-cli";
+import pkg from "./package.json" with { type: "json" };
+
+const version = (process.env.INFIARXIV_VERSION || pkg.version).trim();
 
 export default defineConfig({
   name: "InfiArxiv",
   slug: "infiarxiv",
   identifier: "com.infinity4b.infiarxiv",
-  version: "0.1.0",
+  version,
   copyright: "© 2026 Infinity4B",
   // `mygo dev` runs devCommand and loads devUrl; `mygo build` runs
   // buildCommand and embeds frontendDist into the app. INFIARXIV_DEV_PORT
@@ -37,8 +40,9 @@ export default defineConfig({
       ],
     },
   },
-  // …which the bundle holds as AppIcon.icns, so it need not ship twice.
-  resourcesExclude: ["icon.icns"],
+  // macOS holds AppIcon.icns and Windows embeds icon.png into its .syso
+  // resource object, so neither needs to be copied alongside the executable.
+  resourcesExclude: ["icon.icns", "icon.png"],
   // The app is written in Chinese: its bundle declares it, so the system's
   // menus and the web view's context menu are Chinese too.
   i18n: { dir: "locales", source: "zh-Hans" },

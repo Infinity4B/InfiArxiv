@@ -534,6 +534,13 @@ export interface Turn {
 
 /** SettingsService configures model services, translation and questions. */
 export const SettingsService = {
+  /**
+   * AppVersion returns the application version from the packaged bundle, or an
+   * empty string when running unbundled during development.
+   */
+  appVersion(): Promise<string> {
+    return call("SettingsService.AppVersion");
+  },
   /** CLIStatus reports the installation state of the bundled CLI tool. */
   cliStatus(): Promise<CLIStatus> {
     return call("SettingsService.CLIStatus");

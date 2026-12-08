@@ -119,6 +119,10 @@ type BibEntry struct {
 	BibTeX string `json:"bibtex"`
 }
 
+type VersionOutput struct {
+	Version string `json:"version"`
+}
+
 type SkillPrintOutput struct {
 	Name    string `json:"name"`
 	Content string `json:"content"`
