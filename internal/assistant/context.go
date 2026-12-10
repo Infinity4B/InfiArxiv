@@ -78,12 +78,21 @@ func SystemPrompt(o Options) string {
 	return b.String()
 }
 
-var wsRE = regexp.MustCompile(`[ \t\f\v\r]+`)
+var (
+	wsRE         = regexp.MustCompile(`[ \t\f\v\r]+`)
+	blankLinesRE = regexp.MustCompile(`\n\s*\n\s*\n+`)
+)
 
 // tidy collapses runs of spaces and blank lines.
 func tidy(s string) string {
-	s = wsRE.ReplaceAllString(s, " ")
-	s = regexp.MustCompile(`\n\s*\n\s*\n+`).ReplaceAllString(s, "\n\n")
+	if strings.Contains(s, "  ") || strings.ContainsAny(s, "\t\f\v\r") {
+		s = wsRE.ReplaceAllString(s, " ")
+	}
+	// Horizontal whitespace is now a single space. A blank-line run cannot
+	// match unless two line breaks are adjacent or separated by one space.
+	if strings.Contains(s, "\n\n") || strings.Contains(s, "\n \n") {
+		s = blankLinesRE.ReplaceAllString(s, "\n\n")
+	}
 	return strings.TrimSpace(s)
 }
 
@@ -148,14 +157,10 @@ var headingRE = regexp.MustCompile(`^(?:(?:\d+(?:\.\d+){0,3}\.?|[IVX]{1,5}\.|[A-
 
 func isHeading(line string) bool {
 	line = strings.TrimSpace(line)
-	if utf8.RuneCountInString(line) < 3 || utf8.RuneCountInString(line) > 100 || strings.HasSuffix(line, ".") && !regexp.MustCompile(`^[IVX]+\.$|^\d+\.$`).MatchString(line) {
-		return false
-	}
-	// Numbered lines that are really numbers in a table or an equation.
-	if regexp.MustCompile(`^\d+(\.\d+)?\s+\d`).MatchString(line) {
-		return false
-	}
-	return headingRE.MatchString(line)
+	// headingRE already requires a title after a numbered prefix: a bare
+	// "IV." or a numeric table row cannot be a heading.
+	n := utf8.RuneCountInString(line)
+	return n >= 3 && n <= 100 && !strings.HasSuffix(line, ".") && headingRE.MatchString(line)
 }
 
 // lastHeading returns the last heading line of text, if any.
@@ -175,26 +180,10 @@ func section(pages []string, page int, beforeOnPage string) string {
 	if page < 1 || page > len(pages) {
 		return ""
 	}
+	// Only the current page needs the viewer's flattened byte offset.
+	target, pos := len(flat(beforeOnPage)), 0
 	last := ""
-	scan := func(text string) {
-		for _, line := range strings.Split(text, "\n") {
-			if isHeading(line) {
-				last = flat(line)
-			}
-		}
-	}
-	for i := 0; i < page-1; i++ {
-		scan(pages[i])
-	}
-	// On the selection's page, only headings above the selection count. Find
-	// where the flattened text before it ends in the page's lines.
-	cur := pages[page-1]
-	if beforeOnPage == "" {
-		return last
-	}
-	target := len(flat(beforeOnPage))
-	pos := 0
-	for _, line := range strings.Split(cur, "\n") {
+	for line := range strings.SplitSeq(pages[page-1], "\n") {
 		if pos >= target {
 			break
 		}
@@ -203,14 +192,21 @@ func section(pages []string, page int, beforeOnPage string) string {
 		}
 		pos += len(flat(line)) + 1
 	}
+	// No need to inspect pages earlier than the nearest heading.
+	for i := page - 2; last == "" && i >= 0; i-- {
+		last = lastHeading(pages[i])
+	}
 	return last
 }
 
 func refsStart(pages []string) int {
-	re := regexp.MustCompile(`(?m)^\s*(References|REFERENCES|Bibliography|BIBLIOGRAPHY|参考文献)\s*$`)
 	for i := len(pages) - 1; i >= len(pages)/3 && i >= 0; i-- {
-		if re.MatchString(pages[i]) {
-			return i + 1
+		for line := range strings.SplitSeq(pages[i], "\n") {
+			// Match RE2's ASCII whitespace class (not all Unicode whitespace).
+			switch strings.Trim(line, " \t\r\f") {
+			case "References", "REFERENCES", "Bibliography", "BIBLIOGRAPHY", "参考文献":
+				return i + 1
+			}
 		}
 	}
 	return len(pages) + 1
@@ -286,11 +282,11 @@ func pageRanges(chosen []bool) string {
 	return strings.Join(parts, ", ")
 }
 
-func escapeTags(s string) string {
-	// Keep the paper's text from closing our tags.
-	return strings.NewReplacer("</paper_text>", "</ paper_text>", "</selection>", "</ selection>",
-		"</selected>", "</ selected>", "</question>", "</ question>").Replace(s)
-}
+// Keep the paper's text from closing our tags.
+var promptEscapes = strings.NewReplacer("</paper_text>", "</ paper_text>", "</selection>", "</ selection>",
+	"</selected>", "</ selected>", "</question>", "</ question>")
+
+func escapeTags(s string) string { return promptEscapes.Replace(s) }
 
 // FirstPrompt builds the first user message of a thread: the paper, its
 // text, the selection in context, and the question.
