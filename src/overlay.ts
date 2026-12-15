@@ -10,7 +10,7 @@ import { Slicer, fitAll, needsMagnifier, sideSlack, type LeadFit, type Measure }
 import { inlineRuns } from "./inline";
 import { analyze, type Layout, type PageText } from "./layout";
 import { asLaidOut, isLineList, lineBoxes, loose, splitBreakable, supFormula, type LineRect } from "./linebreak";
-import { linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkBox, type LinkState, type PageLink } from "./links";
+import { linkParts, markLinks, matchParagraphLinks, stripLinks, type LinkBox, type LinkState, type PageLink } from "./links";
 import { openLayer } from "./keys";
 import { placePopover } from "./magnify";
 import { pageText } from "./pagetext";
@@ -131,6 +131,9 @@ export class TranslationDoc {
 /** The class of the original's link boxes and text layer words that lie in a
  * stripped block (syncCovered). */
 const HIDDEN = "tr-covered";
+/** The class of cross-page bleed pseudo-annotations disabled on the original
+ * annotation layer (syncBleed). */
+const BLEED = "tr-bleed";
 
 const MIN_FIT = 0.5;
 /** How long, in ms, fitting may take in a frame before it waits for the
@@ -159,6 +162,7 @@ const PROBE = 1000;
 /** The links of the PDF under an overlay, and the way to follow them. */
 export interface Links {
   of(page: number): Promise<PageLink[]>;
+  dropped?(page: number): Promise<PageLink[]>;
   follow(link: PageLink): void;
 }
 
@@ -223,6 +227,7 @@ export class Overlay {
   /** The links of each page, once read, and the links each block's
    * translation goes on, by block. */
   private links = new Map<number, PageLink[]>();
+  private loadingLinks = new Set<number>();
   private blockLinks = new Map<number, PageLink[]>();
   /** The marked text each block's HTML was made from (markLinks). */
   private made = new WeakMap<HTMLElement, string>();
@@ -391,6 +396,7 @@ export class Overlay {
     this.stripped.clear();
     this.translatedIds = new Set(doc?.items.keys() ?? []);
     this.links.clear();
+    this.loadingLinks.clear();
     this.blockLinks.clear();
     this.doc = doc;
     if (doc) this.offDoc = doc.on((ids) => this.update(ids));
@@ -454,6 +460,7 @@ export class Overlay {
    * with the translation, as the exported PDF leaves no text there either.
    * Peek-original shows them again while ⌥ is held. */
   syncCovered(page: number, div: HTMLElement) {
+    this.syncBleed(page, div);
     const els = div.querySelectorAll<HTMLElement>(`.annotationLayer .linkAnnotation, .textLayer span[role="presentation"], .${HIDDEN}`);
     if (!els.length) return;
     const doc = this.doc;
@@ -477,6 +484,41 @@ export class Overlay {
       return linkInBoxes(rect, boxes);
     });
     els.forEach((a, i) => a.classList.toggle(HIDDEN, hide[i]!));
+  }
+
+  /** syncBleed disables pdfTeX cross-page bleed pseudo-annotations on the
+   * original .annotationLayer so neither click nor hover preview fires on
+   * footnotes, page numbers, or page corners. */
+  private syncBleed(page: number, div: HTMLElement) {
+    if (!this.source?.dropped) return;
+    if (!div.querySelector(".annotationLayer .linkAnnotation")) return;
+    const size = this.doc?.pages[page - 1];
+    void this.source.dropped(page).then((dropped) => {
+      if (!div.isConnected) return;
+      const cur = div.querySelectorAll<HTMLElement>(".annotationLayer .linkAnnotation");
+      if (!cur.length) return;
+      if (!dropped.length) {
+        for (const a of cur) a.classList.remove(BLEED);
+        return;
+      }
+      const ids = new Set(dropped.map((d) => d.id).filter((id): id is string => !!id));
+      const pr = size ? div.getBoundingClientRect() : null;
+      const hasGeom = !!(size && pr && pr.width > 0 && pr.height > 0);
+      const flags = Array.from(cur, (a) => {
+        const annotId = a.dataset.annotationId ?? a.querySelector<HTMLElement>("a[data-element-id]")?.dataset.elementId;
+        if (annotId && ids.has(annotId)) return true;
+        if (!hasGeom) return false;
+        const lr = a.getBoundingClientRect();
+        const rx = ((lr.left - pr!.left) / pr!.width) * size!.w;
+        const ry = ((lr.top - pr!.top) / pr!.height) * size!.h;
+        const rw = (lr.width / pr!.width) * size!.w;
+        const rh = (lr.height / pr!.height) * size!.h;
+        return dropped.some(
+          (d) => Math.abs(rx - d.rect.x) <= 2 && Math.abs(ry - d.rect.y) <= 2 && Math.abs(rw - d.rect.w) <= 2 && Math.abs(rh - d.rect.h) <= 2,
+        );
+      });
+      cur.forEach((a, i) => a.classList.toggle(BLEED, flags[i]!));
+    }, () => {});
   }
 
   /** setMarks shows or hides the marks on the blocks the translation left
@@ -620,8 +662,9 @@ export class Overlay {
       this.layerPages.set(layer, page);
       this.sizes?.observe(layer);
       for (const b of this.doc.byPage.get(page) ?? []) this.render(layer, b);
-      this.loadLinks(page);
+      this.loadPageAndChainLinks(page);
     }
+    this.syncBleed(page, div);
     layer.hidden = !this.visible;
     if (layer.parentElement !== div) {
       div.appendChild(layer);
@@ -902,16 +945,51 @@ export class Overlay {
     this.rehover();
   }
 
-  /** loadLinks reads a page's links, and links its translations to them. */
+  /** loadPageAndChainLinks loads a page's links and preloads links for any
+   * adjacent pages reached by multi-block paragraphs (Block.next). */
+  private loadPageAndChainLinks(page: number) {
+    const doc = this.doc;
+    if (!doc) return;
+    this.loadLinks(page);
+    for (const b of doc.byPage.get(page) ?? []) {
+      const chain = paragraphBlocks(doc.blocks, doc.prev, b.id);
+      if (chain.length <= 1) continue;
+      for (const id of chain) {
+        const cb = doc.blocks[id];
+        if (cb && cb.page !== page) this.loadLinks(cb.page);
+      }
+    }
+  }
+
+  /** loadLinks reads a page's links, and links its translations (and any
+   * already-rendered pages sharing a multi-block paragraph with it) to them. */
   private loadLinks(page: number) {
     const doc = this.doc;
-    if (!this.source || !doc) return;
+    if (!this.source || !doc || this.links.has(page) || this.loadingLinks.has(page)) return;
+    this.loadingLinks.add(page);
     void this.source.of(page).then((links) => {
-      const layer = this.layers.get(page);
-      if (doc !== this.doc || !layer || !links.length) return;
+      this.loadingLinks.delete(page);
+      if (doc !== this.doc) return;
       this.links.set(page, links);
-      for (const b of doc.byPage.get(page) ?? []) this.render(layer, b);
-    }, () => {});
+      if (!links.length) return;
+      const pagesToRender = new Set<number>([page]);
+      for (const b of doc.byPage.get(page) ?? []) {
+        const chain = paragraphBlocks(doc.blocks, doc.prev, b.id);
+        if (chain.length > 1) {
+          for (const id of chain) {
+            const cb = doc.blocks[id];
+            if (cb) pagesToRender.add(cb.page);
+          }
+        }
+      }
+      for (const p of pagesToRender) {
+        const layer = this.layers.get(p);
+        if (!layer) continue;
+        for (const b of doc.byPage.get(p) ?? []) this.render(layer, b);
+      }
+    }, () => {
+      this.loadingLinks.delete(page);
+    });
   }
 
   private render(layer: HTMLElement, b: Block) {
@@ -958,9 +1036,15 @@ export class Overlay {
     // A line list keeps its lines, flush left (white-space: pre-line).
     el.classList.toggle("lines", isLineList(b.text));
     // The links go on words of the text, set as they are: the fit stays.
-    const links = linksIn(b, this.links.get(b.page) ?? []);
+    const chainIds = paragraphBlocks(doc.blocks, doc.prev, b.id);
+    const chain = chainIds.map((id) => {
+      const cb = doc.blocks[id]!;
+      return { block: cb, links: this.links.get(cb.page) ?? [] };
+    });
+    const idx = chainIds.indexOf(b.id);
     const shown = asLaidOut(b.text, text);
-    const marked = markLinks(shown, matchLinks(shown, links, b.text));
+    const { links, spans } = matchParagraphLinks(shown, chain, idx, b.text);
+    const marked = markLinks(shown, spans);
     this.blockLinks.set(b.id, links);
     if (this.made.get(el) !== marked) {
       this.made.set(el, marked);

@@ -257,7 +257,7 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
   return { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer };
 });
 vi.mock("./mygo", () => ({ LibraryService: { openExternal: async () => {} } }));
-vi.mock("./pagetext", () => ({ pageLinks: async () => [] }));
+vi.mock("./pagetext", () => ({ pageLinks: async () => [], pageLinksResult: async () => ({ links: [], dropped: [] }) }));
 vi.mock("./ui", () => ({
   h: () => {
     const listeners = new Map<string, ((e: unknown) => void)[]>();

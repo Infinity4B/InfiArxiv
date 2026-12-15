@@ -14,7 +14,7 @@ import { colorAt, type RGB } from "./backdrop";
 import type { Rect } from "./geom";
 import { TranslatorService, type LibraryPaper, type Translation } from "./mygo";
 import { pixelSize } from "./pagepixels";
-import { pageLinks } from "./pagetext";
+import { pageLinksResult } from "./pagetext";
 // pdf-lib and fontkit are the worker's; the page loads them only when no
 // worker starts (see inPage).
 import type { ExportInput, ExportPage } from "./pdfexport";
@@ -205,8 +205,13 @@ async function make(paperId: string, language: string, bilingual: boolean): Prom
       const page = await pdf.getPage(i);
       const vp = page.getViewport({ scale: 1 });
       // Without its links, a page's translations go unlinked.
-      const links = await pageLinks(page).catch(() => undefined);
-      pages.push({ transform: vp.transform, width: vp.width, height: vp.height, ...(links ? { links } : {}) });
+      const res = await pageLinksResult(page).catch(() => undefined);
+      pages.push({
+        transform: vp.transform,
+        width: vp.width,
+        height: vp.height,
+        ...(res ? { links: res.links, ...(res.dropped.length ? { droppedLinks: res.dropped } : {}) } : {}),
+      });
       page.cleanup();
     }
     // pdf.js stays open while the PDFs are made, to draw the pages whose

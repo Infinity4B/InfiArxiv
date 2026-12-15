@@ -1333,6 +1333,8 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .textLayer span.tr-covered { -webkit-user-select: none; user-select: none; }
 :is(body, .reader).peek-original :is(.annotationLayer .linkAnnotation, .textLayer span).tr-covered { visibility: visible; }
 :is(body, .reader).peek-original .textLayer span.tr-covered { -webkit-user-select: text; user-select: text; }
+/* Cross-page pdfTeX bleed pseudo-annotations stay disabled even on original / peek views. */
+.annotationLayer .linkAnnotation.tr-bleed { display: none; pointer-events: none; }
 /* Temporary unstripped canvases shown on ⌥ peek-original (#138); as direct
    children of .canvasWrapper they inherit night mode's invert filter and sit
    under .night-images (z-index: 1). */

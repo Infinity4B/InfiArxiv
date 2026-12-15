@@ -1,6 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { TextItem } from "./layout";
-import { anchorLinks, anchorOf, linkBox, linkParts, linksIn, markLinks, matchLinks, stripLinks, type LinkSource, type LinkState, type PageLink } from "./links";
+import {
+  anchorLinks,
+  anchorOf,
+  filterBleedLinks,
+  linkBox,
+  linkParts,
+  linksIn,
+  markLinks,
+  matchLinks,
+  matchParagraphLinks,
+  stripLinks,
+  type LinkSource,
+  type LinkState,
+  type PageLink,
+} from "./links";
 import type { Box } from "./room";
 import data from "./testdata/2306.14048-links.json";
 
@@ -389,5 +403,230 @@ describe("protected inline text", () => {
   it("does not match math inside code", () => {
     const link: PageLink = { rect: { x: 0, y: 0, w: 1, h: 1 }, url: "https://example.test", label: "HOME", text: "HOME", pre: "", post: "" };
     expect(matchLinks("<code>$HOME</code> 图 2", [link])).toEqual([]);
+  });
+
+  it("matches URLs inside <code> while keeping non-URL anchors masked", () => {
+    const urlLink: PageLink = {
+      id: "188R",
+      rect: { x: 167.54, y: 630.44, w: 276.96, h: 10.52 },
+      url: "https://anonymous.4open.science/w/realtimewam/",
+      text: "https://anonymous.4open.science/w/realtimewam/.",
+      label: "https",
+      pre: "Project page: ",
+      post: "://anonymous.4open.science/w/realtimewam/.",
+    };
+    const figLink: PageLink = {
+      rect: { x: 100, y: 100, w: 10, h: 10 },
+      dest: "figure.2",
+      text: "2",
+      label: "2",
+      pre: "see Figure ",
+      post: " for",
+    };
+    const text = "项目主页：<code>https://anonymous.4open.science/w/realtimewam/</code>，且 <code>图 2</code> 不应误链。";
+    const spans = matchLinks(text, [urlLink, figLink]);
+    expect(spans.map((s) => [text.slice(s.start, s.end), s.link])).toEqual([
+      ["https://anonymous.4open.science/w/realtimewam/", 0],
+    ]);
+    // PUA marks land strictly inside <code>...</code>.
+    const marked = markLinks(text, spans);
+    expect(marked).toContain("<code>\uE100https://anonymous.4open.science/w/realtimewam/\uE000</code>");
+    expect(stripLinks(marked)).toBe(text);
+  });
+});
+
+describe("bleed link filtering, WHOLE fallback, cross-page pooling, and semicolon years (#224)", () => {
+  const PAGE_W = 612;
+  const PAGE_H = 792;
+  const pl = (overrides: Partial<PageLink> & Pick<PageLink, "rect">): PageLink => ({
+    text: "",
+    label: "",
+    pre: "",
+    post: "",
+    ...overrides,
+  });
+
+  it("filters pdfTeX cross-page bleed pseudo-annotations (2610.10079 p1/p2) without relying on Block.next", () => {
+    const p1Links: PageLink[] = [
+      pl({ id: "188R", rect: { x: 167.54, y: 630.44, w: 276.96, h: 10.52 }, url: "https://anonymous.4open.science/w/realtimewam/", text: "https://anonymous.4open.science/w/realtimewam/", label: "https" }),
+      pl({ id: "195R", rect: { x: 482.96, y: 695.04, w: 22.03, h: 10.9 }, dest: "cite.yuan2026fastwam", text: "Yuan", label: "Yuan", pre: "(Cen et al., 2025; Bi et al., 2025; Kim et al., 2026; ", post: " ∗Work done" }),
+      pl({ id: "200R", rect: { x: 107.0, y: 711.29, w: 397.99, h: 11.61 }, dest: "cite.yuan2026fastwam", text: "∗Work done during an internship at Tsinghua University.", label: "Work", pre: "Yuan ∗", post: " done during an internship at Tsinghua University." }),
+      pl({ id: "201R", rect: { x: 107.0, y: 720.9, w: 397.99, h: 12.94 }, dest: "cite.yuan2026fastwam", text: "†Corresponding author.", label: "Corresponding", pre: "University. †", post: " author." }),
+      pl({ id: "202R", rect: { x: 107.0, y: 750.38, w: 397.99, h: 13.95 }, dest: "cite.yuan2026fastwam", text: "1arXiv", label: "1arXiv", pre: "author. ", post: "" }),
+      pl({ id: "203R", rect: { x: -1.0, y: 791.0, w: 1.99, h: 1.99 }, dest: "cite.yuan2026fastwam" }),
+    ];
+    const r1 = filterBleedLinks(p1Links, PAGE_W, PAGE_H);
+    expect(r1.links.map((l) => l.id)).toEqual(["188R", "195R"]);
+    expect(r1.dropped.map((l) => l.id)).toEqual(["200R", "201R", "202R", "203R"]);
+
+    // Even without a compact sibling on the same page, wide bottom/top cite.* bleed is filtered independently.
+    const orphan = filterBleedLinks([p1Links[2]!, p1Links[3]!, p1Links[4]!], PAGE_W, PAGE_H);
+    expect(orphan.links).toEqual([]);
+    expect(orphan.dropped.map((l) => l.id)).toEqual(["200R", "201R", "202R"]);
+
+    // Page 2 corner and header degenerate artifacts (327R / 329R) are dropped while normal cites stay.
+    const p2Links: PageLink[] = [
+      pl({ id: "327R", rect: { x: -1.0, y: 791.0, w: 1.99, h: 1.99 }, dest: "cite.yuan2026fastwam" }),
+      pl({ id: "329R", rect: { x: 107.0, y: 37.96, w: 397.99, h: 1.99 }, dest: "cite.yuan2026fastwam" }),
+      pl({ id: "310R", rect: { x: 156.36, y: 259.84, w: 46.67, h: 10.9 }, dest: "cite.wang2026openwam", text: "Wang et al.,", label: "Wang", pre: "et al., 2026; ", post: " et al., 2026)." }),
+    ];
+    const r2 = filterBleedLinks(p2Links, PAGE_W, PAGE_H);
+    expect(r2.links.map((l) => l.id)).toEqual(["310R"]);
+    expect(r2.dropped.map((l) => l.id)).toEqual(["327R", "329R"]);
+  });
+
+  it("preserves full-width TOC links, long URLs, and normal multi-word citations in filterBleedLinks and WHOLE", () => {
+    const toc = pl({ id: "t1", rect: { x: 107, y: 720, w: 398, h: 12 }, dest: "section.1", text: "1 Introduction", label: "1" });
+    const longUrl = pl({ id: "u1", rect: { x: 107, y: 735, w: 373.6, h: 10 }, url: "https://proceedings.iclr.cc/paper_files/paper/2025/hash/abc.html", text: "https://proceedings.iclr.cc/paper_files/paper/2025/hash/abc.html", label: "https" });
+    const multiAuthor = pl({ id: "c1", rect: { x: 378.8, y: 412.1, w: 131.9, h: 10.9 }, dest: "cite.zhao2020sim", text: "Zhao, Queralta, and Westerlund", label: "Zhao" });
+    const res = filterBleedLinks([toc, longUrl, multiAuthor], PAGE_W, PAGE_H);
+    expect(res.dropped).toEqual([]);
+    expect(res.links.map((l) => l.id)).toEqual(["t1", "u1", "c1"]);
+
+    // TOC line still matches WHOLE fallback.
+    expect(matchLinks("1 引言", [toc], "1 Introduction")).toEqual([{ start: 0, end: 4, link: 0 }]);
+  });
+
+  it("never binds cite.* or Hfootnote.* via WHOLE fallback or wide-cite linksIn even on unfiltered input", () => {
+    const footBlock = { id: 4, x: 119.2, y: 710.0, w: 205.1, h: 22.4, size: 9, lines: 2, kind: "text" };
+    const bleedFoot = pl({
+      id: "200R",
+      rect: { x: 107.0, y: 711.29, w: 397.99, h: 11.61 },
+      dest: "cite.yuan2026fastwam",
+      text: "∗Work done during an internship at Tsinghua University.",
+      label: "Work",
+      pre: "",
+      post: " done during an internship at Tsinghua University.",
+    });
+    const hfoot = pl({
+      id: "hf1",
+      rect: { x: 119.2, y: 711.0, w: 200, h: 11 },
+      dest: "Hfootnote.1",
+      text: "∗Work done during an internship at Tsinghua University.",
+      label: "Work",
+      pre: "",
+      post: "",
+    });
+    // linksIn rejects wide cite.* link whose width greatly exceeds the narrow block.
+    expect(linksIn(footBlock, [bleedFoot])).toEqual([]);
+    // Even if passed directly to matchLinks, WHOLE fallback refuses both cite.* and Hfootnote.*.
+    const src = "∗Work done during an internship at Tsinghua University.\n†Corresponding author.";
+    const tr = "∗本工作于清华大学实习期间完成。\n†通讯作者。";
+    expect(matchLinks(tr, [bleedFoot], src)).toEqual([]);
+    expect(matchLinks(tr, [hfoot], src)).toEqual([]);
+  });
+
+  it("aggregates cross-page paragraph chain (id=3 + next=6) links and patches broken post context", () => {
+    const b3 = {
+      id: 3,
+      page: 1,
+      x: 106.9,
+      y: 684.5,
+      w: 397.7,
+      h: 21.1,
+      size: 10,
+      lines: 2,
+      kind: "text",
+      text: "World Action Models (WAMs) integrate visual dynamics modeling with action generation, providing predictive representations for robotic control (Cen et al., 2025; Bi et al., 2025; Kim et al., 2026; Yuan",
+    };
+    const b6 = {
+      id: 6,
+      page: 2,
+      x: 107.4,
+      y: 260.2,
+      w: 398.4,
+      h: 64.9,
+      size: 10,
+      lines: 6,
+      kind: "text",
+      text: "et al., 2026; Wang et al., 2026). However, their substantial inference cost limits how quickly a robot can respond to changes in its environment (Black et al., 2025b).",
+    };
+    const p1Pre = "robotic control (Cen et al., 2025; Bi et al., 2025; Kim et al., 2026; ";
+    const p1Links: PageLink[] = [
+      pl({ id: "189R", rect: { x: 287.14, y: 695.04, w: 39.23, h: 10.9 }, dest: "cite.cen2025worldvla", text: "(Cen et al.", label: "Cen", pre: "control (", post: " et al., 2025; Bi et al., 2025; Kim et al., 2026; Yuan" }),
+      pl({ id: "191R", rect: { x: 354.04, y: 695.04, w: 32.73, h: 10.9 }, dest: "cite.bi2025motus", text: "Bi et al.", label: "Bi", pre: "Cen et al., 2025; ", post: " et al., 2025; Kim et al., 2026; Yuan" }),
+      pl({ id: "193R", rect: { x: 414.44, y: 695.04, w: 40.86, h: 10.9 }, dest: "cite.kim2026cosmospolicy", text: "Kim et al.,", label: "Kim", pre: "Bi et al., 2025; ", post: " et al., 2026; Yuan" }),
+      pl({ id: "195R", rect: { x: 482.96, y: 695.04, w: 22.03, h: 10.9 }, dest: "cite.yuan2026fastwam", text: "Yuan", label: "Yuan", pre: p1Pre, post: " ∗Work done during an internship" }),
+    ];
+    const p2Links: PageLink[] = [
+      pl({ id: "332R", rect: { x: 107.0, y: 259.84, w: 21.29, h: 10.9 }, dest: "cite.yuan2026fastwam", text: "et al.,", label: "et", pre: "Figure 2 ", post: " al., 2026; Wang et al., 2026)." }),
+      pl({ id: "309R", rect: { x: 131.27, y: 259.84, w: 21.84, h: 10.9 }, dest: "cite.yuan2026fastwam", text: "2026;", label: "2026", pre: "Figure 2 et al., ", post: "; Wang et al., 2026)." }),
+      pl({ id: "310R", rect: { x: 156.36, y: 259.84, w: 46.67, h: 10.9 }, dest: "cite.wang2026openwam", text: "Wang et al.,", label: "Wang", pre: "et al., 2026; ", post: " et al., 2026)." }),
+      pl({ id: "312R", rect: { x: 456.92, y: 281.76, w: 46.84, h: 10.9 }, dest: "cite.black2025rtc", text: "Black et al.,", label: "Black", pre: "action (", post: " et al., 2025b)." }),
+    ];
+    const chain = [
+      { block: b3, links: p1Links },
+      { block: b6, links: p2Links },
+    ];
+    const tr3 = "世界动作模型（WAMs）提供预测性表征（Cen et al., 2025; Bi et al., 2025; Kim et al., 2026; Yuan et al., 2026; Wang et al., 2026）。";
+    const m3 = matchParagraphLinks(tr3, chain, 0, b3.text);
+    expect(m3.spans.map((s) => [tr3.slice(s.start, s.end), m3.links[s.link]!.dest, m3.links[s.link]!.page])).toEqual([
+      ["Cen et al., 2025", "cite.cen2025worldvla", 1],
+      ["Bi et al., 2025", "cite.bi2025motus", 1],
+      ["Kim et al., 2026", "cite.kim2026cosmospolicy", 1],
+      ["Yuan et al., 2026", "cite.yuan2026fastwam", 1],
+      ["Wang et al., 2026", "cite.wang2026openwam", 2],
+    ]);
+
+    // Continuation block id=6 only links Black et al., 2025b — no links from id=3 leak onto id=6.
+    const tr6 = "然而，其高昂的推理成本限制了响应速度（Black et al., 2025b）。";
+    const m6 = matchParagraphLinks(tr6, chain, 1, b6.text);
+    expect(m6.spans.map((s) => [tr6.slice(s.start, s.end), m6.links[s.link]!.dest, m6.links[s.link]!.page])).toEqual([
+      ["Black et al., 2025b", "cite.black2025rtc", 2],
+    ]);
+  });
+
+  it("keeps reading order and avoids cross-binding in two-column continuation with repeated author+year", () => {
+    const col1 = { id: 10, page: 1, x: 50, y: 650, w: 230, h: 40, size: 10, lines: 3, kind: "text", text: "First study by Smith et al. (2025) and" };
+    const col2 = { id: 11, page: 1, x: 320, y: 60, w: 230, h: 40, size: 10, lines: 3, kind: "text", text: "second study by Smith et al. (2025) here." };
+    const s1a = pl({ rect: { x: 120, y: 660, w: 40, h: 10 }, dest: "cite.smith_first", text: "Smith et al.", label: "Smith", pre: "by ", post: " et al. (2025) and" });
+    const s1y = pl({ rect: { x: 165, y: 660, w: 20, h: 10 }, dest: "cite.smith_first", text: "2025", label: "2025", pre: "by Smith et al. (", post: ") and" });
+    const s2a = pl({ rect: { x: 390, y: 70, w: 40, h: 10 }, dest: "cite.smith_second", text: "Smith et al.", label: "Smith", pre: "by ", post: " et al. (2025) here." });
+    const s2y = pl({ rect: { x: 435, y: 70, w: 20, h: 10 }, dest: "cite.smith_second", text: "2025", label: "2025", pre: "by Smith et al. (", post: ") here." });
+    const all = [s1a, s1y, s2a, s2y];
+    const chain = [
+      { block: col1, links: all },
+      { block: col2, links: all },
+    ];
+    // When each column keeps its own citation, each column binds to its own target.
+    const r1 = matchParagraphLinks("首项研究 Smith et al. (2025)", chain, 0, col1.text);
+    expect(r1.spans.map((s) => r1.links[s.link]!.dest)).toEqual(["cite.smith_first"]);
+    const r2 = matchParagraphLinks("第二项研究 Smith et al. (2025)", chain, 1, col2.text);
+    expect(r2.spans.map((s) => r2.links[s.link]!.dest)).toEqual(["cite.smith_second"]);
+    // When translation merges both citations into col1 and leaves col2 without citations,
+    // col1 preserves exact reading order and col2 gets no spurious link.
+    const mergedTr = "首项研究 Smith et al. (2025) 与第二项研究 Smith et al. (2025)";
+    const rMerged = matchParagraphLinks(mergedTr, chain, 0, col1.text);
+    expect(rMerged.spans.map((s) => rMerged.links[s.link]!.dest)).toEqual(["cite.smith_first", "cite.smith_second"]);
+    const rEmpty = matchParagraphLinks("此处继续讨论该结论。", chain, 1, col2.text);
+    expect(rEmpty.spans).toEqual([]);
+  });
+
+  it("matches semicolon-separated multi-suffix years without swallowing a following author", () => {
+    const ji1 = pl({ rect: { x: 10, y: 10, w: 40, h: 10 }, dest: "cite.ji2026sag", text: "2026c;", label: "2026c", pre: "(Ji et al., ", post: ";b)" });
+    const ji2 = pl({ rect: { x: 52, y: 10, w: 8, h: 10 }, dest: "cite.ji2026testtimesparsity", text: "b)", label: "b", pre: "(Ji et al., 2026c;", post: ")" });
+    const li1 = pl({ rect: { x: 10, y: 30, w: 40, h: 10 }, dest: "cite.li2025spvla", text: "2026c", label: "2026c", pre: "(Li et al., ", post: ";b)" });
+    const li2 = pl({ rect: { x: 52, y: 30, w: 8, h: 10 }, dest: "cite.li2026elegantvla", text: ";b", label: "b", pre: "(Li et al., 2026c;", post: ")" });
+    expect(anchorOf(ji2)).toEqual({ kind: "cite", label: "Ji et al (2026b)", author: "Ji et al", year: "2026b" });
+    expect(anchorOf(li2)).toEqual({ kind: "cite", label: "Li et al (2026b)", author: "Li et al", year: "2026b" });
+
+    const text = "剪枝方法（Ji et al., 2026c;b），调度方法（Li et al., 2026c;b）。";
+    const spans = matchLinks(text, [ji1, ji2, li1, li2]);
+    expect(spans.map((s) => [text.slice(s.start, s.end), [ji1, ji2, li1, li2][s.link]!.dest])).toEqual([
+      ["Ji et al., 2026c", "cite.ji2026sag"],
+      ["b", "cite.ji2026testtimesparsity"],
+      ["Li et al., 2026c", "cite.li2025spvla"],
+      ["b", "cite.li2026elegantvla"],
+    ]);
+
+    // Does not swallow another author or prose after a semicolon.
+    const combined = "结合多项工作（Ji et al., 2026c;b; Li et al., 2026c;b; a survey）。";
+    const cSpans = matchLinks(combined, [ji1, ji2, li1, li2]);
+    expect(cSpans.map((s) => [combined.slice(s.start, s.end), [ji1, ji2, li1, li2][s.link]!.dest])).toEqual([
+      ["Ji et al., 2026c", "cite.ji2026sag"],
+      ["b", "cite.ji2026testtimesparsity"],
+      ["Li et al., 2026c", "cite.li2025spvla"],
+      ["b", "cite.li2026elegantvla"],
+    ]);
   });
 });

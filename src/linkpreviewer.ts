@@ -212,6 +212,7 @@ export class LinkPreviewer {
     }
 
     // Original PDF annotation link (.annotationLayer .linkAnnotation[data-internal-link])
+    if (anchor.classList.contains("tr-bleed")) return null;
     if (anchor.classList.contains("tr-covered") && !anchor.closest(".peek-original") && !document.body.classList.contains("peek-original")) return null;
     const pageEl = anchor.closest<HTMLElement>(".page[data-page-number]");
     const page = Number(pageEl?.dataset.pageNumber);
@@ -464,11 +465,17 @@ async function resolveOriginalLink(
   anchor: HTMLElement,
   annotId: string | undefined,
 ): Promise<PageLink | null> {
-  const links = await view.links.of(page);
+  if (anchor.classList.contains("tr-bleed")) return null;
+  const [links, dropped] = await Promise.all([
+    view.links.of(page),
+    view.links.dropped ? view.links.dropped(page) : Promise.resolve([]),
+  ]);
+  if (annotId && dropped.some((l) => l.id === annotId)) return null;
   if (!links.length) return null;
   if (annotId) {
     const byId = links.find((l) => l.id === annotId);
     if (byId) return isInternalLink(byId) ? byId : null;
+    if (links.some((l) => l.id !== undefined)) return null;
   }
   // Fallback: match by geometric center on the page.
   const pr = pageEl.getBoundingClientRect();
@@ -478,6 +485,9 @@ async function resolveOriginalLink(
   const ar = anchor.getBoundingClientRect();
   const cx = ((ar.left + ar.width / 2 - pr.left) / pr.width) * vp.width;
   const cy = ((ar.top + ar.height / 2 - pr.top) / pr.height) * vp.height;
+  if (dropped.some((l) => cx >= l.rect.x - 2 && cx <= l.rect.x + l.rect.w + 2 && cy >= l.rect.y - 2 && cy <= l.rect.y + l.rect.h + 2)) {
+    return null;
+  }
   const hit = links.find(
     (l) => isInternalLink(l) && cx >= l.rect.x - 2 && cx <= l.rect.x + l.rect.w + 2 && cy >= l.rect.y - 2 && cy <= l.rect.y + l.rect.h + 2,
   );

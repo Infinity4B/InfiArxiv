@@ -38,7 +38,7 @@ registerHooks({
 });
 
 const { HEITI_BOLD_STROKE } = await import("../../src/appearance.ts");
-const { pageLinks } = await import("../../src/pagetext.ts");
+const { pageLinksResult } = await import("../../src/pagetext.ts");
 const { exportPDF } = await import("../../src/pdfexport.ts");
 
 function usage(): never {
@@ -162,13 +162,13 @@ try {
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
     const vp = page.getViewport({ scale: 1 });
-    const links = await pageLinks(page as never).catch(() => undefined);
-    if (links) totalLinks += links.length;
+    const res = await pageLinksResult(page as never).catch(() => undefined);
+    if (res) totalLinks += res.links.length;
     pages.push({
       transform: vp.transform,
       width: vp.width,
       height: vp.height,
-      ...(links ? { links } : {}),
+      ...(res ? { links: res.links, ...(res.dropped.length ? { droppedLinks: res.dropped } : {}) } : {}),
     });
     page.cleanup();
   }

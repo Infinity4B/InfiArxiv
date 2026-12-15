@@ -4,7 +4,7 @@ import type { PDFPageProxy } from "pdfjs-dist";
 import { parseHex } from "./backdrop.ts";
 import { boxOf, intersectClip, mul, pathBounds } from "./geom.ts";
 import type { Frame, PageText, Rule, TextItem } from "./layout.ts";
-import { anchorLinks, type LinkSource, type PageLink } from "./links.ts";
+import { anchorLinks, filterBleedLinks, type BleedFilterResult, type LinkSource, type PageLink } from "./links.ts";
 
 /** pageText reads a page's text items, their fonts' metrics, and the real
  * names of the fonts, which tell bold, italic and monospaced text apart.
@@ -452,11 +452,12 @@ function pieces(d: ArrayLike<number>, box: (x0: number, y0: number, x1: number, 
   flush();
 }
 
-/** pageLinks reads a page's links, internal ones and URLs, with the words
- * they lie on (anchorLinks), placed by the widths of the fonts' glyphs. */
-export async function pageLinks(page: PDFPageProxy): Promise<PageLink[]> {
+/** pageLinksResult reads a page's links, internal ones and URLs, with the words
+ * they lie on (anchorLinks), placed by the widths of the fonts' glyphs, and
+ * separates cross-page bleed pseudo-annotations (filterBleedLinks). */
+export async function pageLinksResult(page: PDFPageProxy): Promise<BleedFilterResult> {
   const annots = ((await page.getAnnotations()) as (LinkSource & { subtype?: string })[]).filter((a) => a.subtype === "Link" && (a.dest || a.url));
-  if (!annots.length) return [];
+  if (!annots.length) return { links: [], dropped: [] };
   const vp = page.getViewport({ scale: 1 });
   const tc = await page.getTextContent();
   const items = tc.items.filter((x) => "str" in x) as PageText["items"];
@@ -470,8 +471,15 @@ export async function pageLinks(page: PDFPageProxy): Promise<PageLink[]> {
     const f = page.commonObjs.get(id) as { widths?: unknown; composite?: unknown; type?: unknown } | null;
     if (f && !f.composite && f.type !== "Type3" && f.widths && typeof f.widths === "object") widths[id] = f.widths as Record<number, number>;
   }
-  return anchorLinks(
+  const raw = anchorLinks(
     { viewportTransform: vp.transform, items, widths },
     annots.map((a) => ({ id: a.id, rect: a.rect, dest: a.dest, url: a.url, color: a.color, borderColor: a.borderColor, borderStyle: a.borderStyle })),
   );
+  return filterBleedLinks(raw, vp.width, vp.height);
+}
+
+/** pageLinks reads a page's links, internal ones and URLs, with cross-page
+ * bleed pseudo-annotations filtered out. */
+export async function pageLinks(page: PDFPageProxy): Promise<PageLink[]> {
+  return (await pageLinksResult(page)).links;
 }

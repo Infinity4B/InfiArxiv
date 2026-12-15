@@ -205,6 +205,67 @@ describe("renderInline: code and colours", () => {
     // as the paper turns black.
     expect(renderInline("<c=#c00000>红</c>")).toContain("--c: rgb(192 0 0); --c-night: rgb(");
   });
+
+  it("renders a URL inside <code> matched by matchLinks as a clickable .tr-link inside .tr-code (#224)", () => {
+    const link: PageLink = {
+      id: "188R",
+      rect: { x: 167.54, y: 630.44, w: 276.96, h: 10.52 },
+      url: "https://anonymous.4open.science/w/realtimewam/",
+      text: "https://anonymous.4open.science/w/realtimewam/.",
+      label: "https",
+      pre: "Project page: ",
+      post: "://anonymous.4open.science/w/realtimewam/.",
+    };
+    const text = "项目主页：<code>https://anonymous.4open.science/w/realtimewam/</code>。";
+    const marked = markLinks(text, matchLinks(text, [link]));
+    expect(renderInline(marked, [link])).toBe(
+      `项目主页：<code class="tr-code"><span class="tr-link" data-link="0">https://anonymous.<wbr>4open.<wbr>science/<wbr>w/<wbr>realtimewam/</span></code>。`,
+    );
+  });
+
+  it("marks dropped bleed annotations on .annotationLayer with .tr-bleed via syncCovered (#224)", async () => {
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const mkAnnot = (id: string) => {
+      const classes = new Set<string>();
+      return {
+        dataset: { annotationId: id },
+        classList: {
+          toggle: (c: string, on?: boolean) => (on ? classes.add(c) : classes.delete(c)),
+          remove: (c: string) => classes.delete(c),
+          has: (c: string) => classes.has(c),
+        },
+        querySelector: () => null,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+      };
+    };
+    const keepEl = mkAnnot("195R");
+    const bleedFootEl = mkAnnot("200R");
+    const bleedPageNoEl = mkAnnot("202R");
+    const annots = [keepEl, bleedFootEl, bleedPageNoEl];
+    const div = {
+      isConnected: true,
+      querySelector: (sel: string) => (sel.includes(".linkAnnotation") ? annots[0] : null),
+      querySelectorAll: (sel: string) => (sel.includes(".linkAnnotation") ? annots : []),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 612, height: 792 }),
+    } as unknown as HTMLElement;
+    const dropped: PageLink[] = [
+      { id: "200R", rect: { x: 107, y: 711.29, w: 397.99, h: 11.61 }, dest: "cite.yuan2026fastwam", text: "∗Work", label: "Work", pre: "", post: "" },
+      { id: "202R", rect: { x: 107, y: 750.38, w: 397.99, h: 13.95 }, dest: "cite.yuan2026fastwam", text: "1arXiv", label: "1arXiv", pre: "", post: "" },
+    ];
+    const overlay = new Overlay(() => div, {
+      of: async () => [],
+      dropped: async () => dropped,
+      follow: () => {},
+    });
+    overlay.syncCovered(1, div);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(keepEl.classList.has("tr-bleed")).toBe(false);
+    expect(bleedFootEl.classList.has("tr-bleed")).toBe(true);
+    expect(bleedPageNoEl.classList.has("tr-bleed")).toBe(true);
+    overlay.dispose();
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("measure (#152)", () => {

@@ -16,6 +16,7 @@ import {
   PDFRef,
   PDFString,
   TextRenderingMode,
+  type PDFContext,
   type PDFFont,
   type PDFObject,
   type PDFPage,
@@ -40,8 +41,9 @@ import { fitLeading } from "./fit";
 import { mul, type Rect } from "./geom";
 import { inlineRuns } from "./inline";
 import { asLaidOut, footMark, isLineList, loose, splitBreakable, supDigits } from "./linebreak";
-import { linkParts, linksIn, markLinks, matchLinks, toRect, type LinkState, type PageLink } from "./links";
+import { filterBleedLinks, linkParts, markLinks, matchParagraphLinks, toRect, type LinkState, type PageLink } from "./links";
 import type { Block } from "./mygo";
+import { paragraphBlocks } from "./pairing";
 import { leading, pageRooms, type Box, type Room } from "./room";
 import { stripText } from "./strip";
 
@@ -52,6 +54,8 @@ export interface ExportPage {
   height: number;
   /** The page's links, with the words they lie on (pageLinks). */
   links?: PageLink[];
+  /** Cross-page bleed pseudo-annotations dropped on this page, to strip in relink. */
+  droppedLinks?: PageLink[];
 }
 
 export interface ExportAnnotation {
@@ -108,7 +112,11 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
   const byPage = new Map<number, Block[]>();
   // Every block of a page, translated or not, bounds the others' rooms.
   const allByPage = new Map<number, Block[]>();
+  const byId: (Block | undefined)[] = [];
+  const prev = new Map<number, number>();
   for (const b of inp.blocks) {
+    byId[b.id] = b;
+    if (b.next) prev.set(b.next, b.id);
     const all = allByPage.get(b.page) ?? [];
     all.push(b);
     allByPage.set(b.page, all);
@@ -118,6 +126,15 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     byPage.set(b.page, list);
   }
   const pages = doc.getPages();
+  const pageFiltered = inp.pages.map((vp) => {
+    const res = filterBleedLinks(vp.links ?? [], vp.width, vp.height);
+    const dropped = [...(vp.droppedLinks ?? []), ...res.dropped];
+    return { links: res.links, dropped };
+  });
+  // Snapshot original /Link annotations on every page before relink mutates
+  // any page, so cross-page paragraph citations can clone dicts from their
+  // source page regardless of iteration order.
+  const origPageLinks = pages.map((p, i) => (inp.pages[i] ? linkAnnots(p, inp.pages[i]!.transform) : []));
   let done = 0;
   for (const [pageNo, blocks] of byPage) {
     const page = pages[pageNo - 1];
@@ -127,8 +144,14 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
     const rooms = pageRooms(all);
     const laid = blocks.map((b) => {
       const text = asLaidOut(b.text, inp.items.get(b.id)!);
-      const links = linksIn(b, vp.links ?? []);
-      const marked = markLinks(text, matchLinks(text, links, b.text));
+      const chainIds = paragraphBlocks(byId, prev, b.id);
+      const chain = chainIds.map((id) => {
+        const cb = byId[id]!;
+        return { block: cb, links: pageFiltered[cb.page - 1]?.links ?? [] };
+      });
+      const idx = chainIds.indexOf(b.id);
+      const { links, spans } = matchParagraphLinks(text, chain, idx, b.text);
+      const marked = markLinks(text, spans);
       return { b, links, ...layBlock(b, rooms.get(b.id)!, marked, b.kind === "heading" ? bold : regular, bold, symbols, mono) };
     });
     // The original's words go from where the translations go: each
@@ -161,8 +184,16 @@ export async function exportPDF(inp: ExportInput): Promise<{ translated: Uint8Ar
       for (const k of set.links) if (k.link >= 0 && k.link < l.links.length) placed.push({ link: l.links[k.link]!, rect: k.rect });
     }
     page.pushOperators(setCharacterSpacing(0), popGraphicsState());
-    relink(page, vp.transform, covers, placed);
+    relink(page, vp.transform, covers, placed, pageFiltered[pageNo - 1]?.dropped ?? [], origPageLinks, pageNo);
     inp.onProgress?.(++done, byPage.size);
+  }
+  // Clean bleed pseudo-annotations on pages with no translated blocks as well.
+  for (let i = 0; i < pages.length; i++) {
+    const pageNo = i + 1;
+    if (byPage.has(pageNo)) continue;
+    const vp = inp.pages[i];
+    const dropped = pageFiltered[i]?.dropped;
+    if (vp && dropped?.length) relink(pages[i]!, vp.transform, [], [], dropped, origPageLinks, pageNo);
   }
   if (inp.title) doc.setTitle(inp.title);
   const translated = await doc.save();
@@ -318,24 +349,65 @@ const same = (a: Rect, b: Rect) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + M
  * words: hyperref's \pdflinkmargin. */
 const LINK_MARGIN = 1;
 
-/** relink takes the links off what the translations cover, whose words
- * are gone, and puts each link that goes on words of a translation there:
- * a copy of the original link, to the same place, on each line of the
- * words, with its border (/Border or /BS, and /C): viewers draw the box
- * the original has around the translation's words. */
-function relink(page: PDFPage, t: number[], covers: Rect[], placed: { link: PageLink; rect: Rect }[]) {
-  const annots = page.node.Annots();
-  if (!annots) return;
+/** buildLinkDict constructs a standard PDF /Link annotation dictionary when a
+ * cross-page or synthetic link has no matching original annotation dict to clone. */
+function buildLinkDict(ctx: PDFContext, link: PageLink): PDFDict | null {
+  let dict: PDFDict | null = null;
+  if (link.url) {
+    dict = ctx.obj({
+      Type: PDFName.of("Annot"),
+      Subtype: LINK,
+      Border: [0, 0, 0],
+      A: { Type: PDFName.of("Action"), S: PDFName.of("URI"), URI: PDFString.of(link.url) },
+    });
+  } else if (typeof link.dest === "string") {
+    dict = ctx.obj({
+      Type: PDFName.of("Annot"),
+      Subtype: LINK,
+      Border: [0, 0, 0],
+      Dest: PDFString.of(link.dest),
+    });
+  }
+  if (!dict) return null;
+  if (link.box) {
+    const b = link.box;
+    dict.set(PDFName.of("C"), ctx.obj(b.color.map((c) => Math.round((c / 255) * 1000) / 1000)));
+    dict.set(PDFName.of("Border"), ctx.obj([0, 0, b.width]));
+    const style = b.style === "dashed" ? "D" : b.style === "underline" ? "U" : "S";
+    dict.set(PDFName.of("BS"), ctx.obj({ W: b.width, S: PDFName.of(style), ...(b.dash?.length ? { D: b.dash } : {}) }));
+  }
+  return dict;
+}
+
+/** relink takes the links off what the translations cover (plus any cross-page
+ * bleed pseudo-annotations dropped on the page), and puts each link that goes
+ * on words of a translation there: a copy of the original link (from this page
+ * or its source page in a cross-page paragraph, or a rebuilt /Link dict), to
+ * the same place, on each line of the words, with its border (/Border or /BS,
+ * and /C). */
+function relink(
+  page: PDFPage,
+  t: number[],
+  covers: Rect[],
+  placed: { link: PageLink; rect: Rect }[],
+  dropped: readonly PageLink[],
+  origPageLinks: readonly { i: number; dict: PDFDict; rect: Rect }[][],
+  pageNo: number,
+) {
+  let annots = page.node.Annots();
+  if (!annots && !placed.length) return;
   const ctx = page.doc.context;
   const links = linkAnnots(page, t);
+  const inv = invert(t);
   const copies = placed.flatMap(({ link, rect: line }) => {
-    const orig = links.find((l) => same(l.rect, link.rect));
-    if (!orig) return [];
+    const srcPage = link.page ?? pageNo;
+    const srcList = origPageLinks[srcPage - 1] ?? [];
+    const orig = srcList.find((l) => same(l.rect, link.rect)) ?? (srcPage !== pageNo ? links.find((l) => same(l.rect, link.rect)) : undefined);
+    const d = orig ? orig.dict.clone(ctx) : buildLinkDict(ctx, link);
+    if (!d) return [];
     // Clear of the words on either side, as hyperref's boxes are, so that
     // a border never runs into a narrow mark: ¹.
     const rect = { ...line, x: line.x - LINK_MARGIN, w: line.w + 2 * LINK_MARGIN };
-    const d = orig.dict.clone(ctx);
-    const inv = invert(t);
     const [x1, y1] = [inv[0]! * rect.x + inv[2]! * rect.y + inv[4]!, inv[1]! * rect.x + inv[3]! * rect.y + inv[5]!];
     const [x2, y2] = [inv[0]! * (rect.x + rect.w) + inv[2]! * (rect.y + rect.h) + inv[4]!, inv[1]! * (rect.x + rect.w) + inv[3]! * (rect.y + rect.h) + inv[5]!];
     d.set(N.Rect, ctx.obj([Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)].map((v) => Math.round(v * 1000) / 1000)));
@@ -343,8 +415,18 @@ function relink(page: PDFPage, t: number[], covers: Rect[], placed: { link: Page
     for (const k of [N.AP, N.QuadPoints, N.StructParent, N.NM]) d.delete(k);
     return [ctx.register(d)];
   });
-  for (const l of [...links].reverse()) if (covers.some((c) => centreIn(l.rect, c))) annots.remove(l.i);
-  for (const ref of copies) annots.push(ref);
+  if (annots) {
+    for (const l of [...links].reverse()) {
+      if (covers.some((c) => centreIn(l.rect, c)) || dropped.some((d) => same(l.rect, d.rect))) annots.remove(l.i);
+    }
+  }
+  if (copies.length) {
+    if (!annots) {
+      annots = ctx.obj([]) as PDFArray;
+      page.node.set(PDFName.of("Annots"), annots);
+    }
+    for (const ref of copies) annots.push(ref);
+  }
 }
 
 /** destsOf reads a document's named destinations: the name tree in its
