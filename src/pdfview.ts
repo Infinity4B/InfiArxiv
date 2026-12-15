@@ -6,10 +6,10 @@ import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } fro
 import "pdfjs-dist/web/pdf_viewer.css";
 import { unwrapLines } from "./copytext";
 import { clamp } from "./geom";
-import type { PageLink } from "./links";
+import type { BleedFilterResult, PageLink } from "./links";
 import { LibraryService } from "./mygo";
 import type { Links } from "./overlay";
-import { pageLinks } from "./pagetext";
+import { pageLinksResult } from "./pagetext";
 import { h } from "./ui";
 import { joinChunks, type LoadProgress } from "./loading";
 import { destPoint, flattenOutline, type OutlineEntry, type PagePlace } from "./outline";
@@ -123,7 +123,7 @@ export class PdfView {
   /** Counts loads and closes, so that only the latest load shows its document. */
   private loadSeq = 0;
   /** The links of the open document's pages, as they are read. */
-  private linkCache = new Map<number, Promise<PageLink[]>>();
+  private linkCache = new Map<number, Promise<BleedFilterResult>>();
   onPage: ((page: number, total: number) => void) | null = null;
   onScale: ((scale: number) => void) | null = null;
   /** Called when pdf.js has drawn a page (again), e.g. to add a layer.
@@ -579,21 +579,24 @@ export class PdfView {
   /** The links of the open document, for a translation over it: read once
    * a page, and followed as pdf.js follows its own. */
   readonly links: Links = {
-    of: (n) => {
-      const doc = this.doc;
-      if (!doc || n < 1 || n > doc.numPages) return Promise.resolve([]);
-      let p = this.linkCache.get(n);
-      if (!p) {
-        p = doc.getPage(n).then(pageLinks).catch(() => []);
-        this.linkCache.set(n, p);
-      }
-      return p;
-    },
+    of: (n) => this.readLinks(n).then((r) => r.links),
+    dropped: (n) => this.readLinks(n).then((r) => r.dropped),
     follow: (l) => {
       if (l.url) void LibraryService.openExternal(l.url).catch(() => {});
       else if (l.dest && this.doc) this.linkService.goToDestination(l.dest as string | unknown[]).catch(() => {});
     },
   };
+
+  private readLinks(n: number): Promise<BleedFilterResult> {
+    const doc = this.doc;
+    if (!doc || n < 1 || n > doc.numPages) return Promise.resolve({ links: [], dropped: [] });
+    let p = this.linkCache.get(n);
+    if (!p) {
+      p = doc.getPage(n).then(pageLinksResult).catch(() => ({ links: [], dropped: [] }));
+      this.linkCache.set(n, p);
+    }
+    return p;
+  }
 
   get document() {
     return this.doc;

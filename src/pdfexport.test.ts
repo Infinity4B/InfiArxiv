@@ -422,6 +422,182 @@ describe("exportPDF links", () => {
     const doc = await PDFDocument.load(out.translated);
     expect(links(doc.getPages()[0]!).map(rect)).toEqual([[100, 50, 160, 60]]);
   });
+
+  it("exports a URL inside <code> with its URI link annotation (#224)", async () => {
+    const doc = await PDFDocument.create();
+    const p1 = doc.addPage([612, 792]);
+    const ctx = doc.context;
+    const T612 = [1, 0, 0, -1, 0, 792];
+    const urlStr = "https://anonymous.4open.science/w/realtimewam/";
+    p1.node.set(
+      PDFName.of("Annots"),
+      ctx.obj([
+        ctx.register(
+          ctx.obj({
+            Type: "Annot",
+            Subtype: "Link",
+            Rect: [167.54, 792 - 640.96, 444.5, 792 - 630.44],
+            Border: [0, 0, 0],
+            A: { S: "URI", URI: PDFString.of(urlStr) },
+          }),
+        ),
+      ]),
+    );
+    const urlLink: PageLink = {
+      id: "188R",
+      rect: toRect(T612, [167.54, 792 - 640.96, 444.5, 792 - 630.44]),
+      url: urlStr,
+      text: urlStr,
+      label: "https",
+      pre: "Project page: ",
+      post: "://anonymous.4open.science/w/realtimewam/",
+    };
+    const tr = `Project page: <code>${urlStr}</code>.`;
+    // Verify runsOf preserves both code and link.
+    const marked = markLinks(tr, matchLinks(tr, [urlLink]));
+    expect(runsOf(marked).some((r) => r.code && r.link === 0 && r.text === urlStr)).toBe(true);
+
+    const out = await exportPDF({
+      original: await doc.save(),
+      pages: [{ transform: T612, width: 612, height: 792, links: [urlLink] }],
+      blocks: [{ id: 1, page: 1, x: 80, y: 600, w: 460, h: 45, size: 10, lines: 2, kind: "text", text: `Project page: ${urlStr}.` }],
+      items: new Map([[1, tr]]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: false,
+    });
+    const saved = await PDFDocument.load(out.translated);
+    const annots = links(saved.getPages()[0]!);
+    expect(annots).toHaveLength(1);
+    const action = annots[0]!.lookup(PDFName.of("A"), PDFDict);
+    expect(action.get(PDFName.of("S"))).toBe(PDFName.of("URI"));
+    expect((action.lookup(PDFName.of("URI")) as PDFString).decodeText()).toBe(urlStr);
+  });
+
+  it("relocates cross-page paragraph citations onto page 1 and strips footnote, page-number and corner bleed links (#224)", async () => {
+    const doc = await PDFDocument.create();
+    const [p1, p2, p3] = [doc.addPage([612, 792]), doc.addPage([612, 792]), doc.addPage([612, 792])];
+    const ctx = doc.context;
+    const T612 = [1, 0, 0, -1, 0, 792];
+    const destNames = [
+      "cite.cen2025worldvla",
+      "cite.bi2025motus",
+      "cite.kim2026cosmospolicy",
+      "cite.yuan2026fastwam",
+      "cite.wang2026openwam",
+      "cite.black2025rtc",
+    ];
+    const dests = ctx.obj({
+      Names: destNames.flatMap((name) => [PDFString.of(name), ctx.obj([p3.ref, PDFName.of("XYZ"), 0, 792, 0])]),
+    });
+    doc.catalog.set(PDFName.of("Names"), ctx.obj({ Dests: ctx.register(dests) }));
+    const pdfRect = (x: number, y: number, w: number, h: number) => [x, 792 - y - h, x + w, 792 - y];
+    const makeAnnot = (r: number[], dest: string) =>
+      ctx.register(ctx.obj({ Type: "Annot", Subtype: "Link", Rect: r, Border: [0, 0, 0], Dest: PDFString.of(dest) }));
+
+    const rCen = pdfRect(287.14, 695.04, 39.23, 10.9);
+    const rBi = pdfRect(354.04, 695.04, 32.73, 10.9);
+    const rKim = pdfRect(414.44, 695.04, 40.86, 10.9);
+    const rYuan = pdfRect(482.96, 695.04, 22.03, 10.9);
+    const rFoot1 = pdfRect(107.0, 711.29, 397.99, 11.61);
+    const rFoot2 = pdfRect(107.0, 720.9, 397.99, 12.94);
+    const rPageNo = pdfRect(107.0, 750.38, 397.99, 13.95);
+    const rCorner1 = pdfRect(-1.0, 791.0, 1.99, 1.99);
+    p1.node.set(
+      PDFName.of("Annots"),
+      ctx.obj([
+        makeAnnot(rCen, "cite.cen2025worldvla"),
+        makeAnnot(rBi, "cite.bi2025motus"),
+        makeAnnot(rKim, "cite.kim2026cosmospolicy"),
+        makeAnnot(rYuan, "cite.yuan2026fastwam"),
+        makeAnnot(rFoot1, "cite.yuan2026fastwam"),
+        makeAnnot(rFoot2, "cite.yuan2026fastwam"),
+        makeAnnot(rPageNo, "cite.yuan2026fastwam"),
+        makeAnnot(rCorner1, "cite.yuan2026fastwam"),
+      ]),
+    );
+
+    const rCorner2 = pdfRect(-1.0, 791.0, 1.99, 1.99);
+    const rHeader2 = pdfRect(107.0, 37.96, 397.99, 1.99);
+    const rYuan2 = pdfRect(107.0, 259.84, 21.29, 10.9);
+    const rWang = pdfRect(156.36, 259.84, 46.67, 10.9);
+    const rBlack = pdfRect(456.92, 281.76, 46.84, 10.9);
+    p2.node.set(
+      PDFName.of("Annots"),
+      ctx.obj([
+        makeAnnot(rCorner2, "cite.yuan2026fastwam"),
+        makeAnnot(rHeader2, "cite.yuan2026fastwam"),
+        makeAnnot(rYuan2, "cite.yuan2026fastwam"),
+        makeAnnot(rWang, "cite.wang2026openwam"),
+        makeAnnot(rBlack, "cite.black2025rtc"),
+      ]),
+    );
+
+    const p1Links: PageLink[] = [
+      { id: "189R", rect: toRect(T612, rCen), dest: "cite.cen2025worldvla", text: "(Cen et al.", label: "Cen", pre: "control (", post: " et al., 2025; Bi et al., 2025; Kim et al., 2026; Yuan" },
+      { id: "191R", rect: toRect(T612, rBi), dest: "cite.bi2025motus", text: "Bi et al.", label: "Bi", pre: "Cen et al., 2025; ", post: " et al., 2025; Kim et al., 2026; Yuan" },
+      { id: "193R", rect: toRect(T612, rKim), dest: "cite.kim2026cosmospolicy", text: "Kim et al.,", label: "Kim", pre: "Bi et al., 2025; ", post: " et al., 2026; Yuan" },
+      { id: "195R", rect: toRect(T612, rYuan), dest: "cite.yuan2026fastwam", text: "Yuan", label: "Yuan", pre: "Kim et al., 2026; ", post: " ∗Work done during an internship" },
+      { id: "200R", rect: toRect(T612, rFoot1), dest: "cite.yuan2026fastwam", text: "∗Work done during an internship at Tsinghua University.", label: "Work", pre: "", post: " done during an internship at Tsinghua University." },
+      { id: "201R", rect: toRect(T612, rFoot2), dest: "cite.yuan2026fastwam", text: "†Corresponding author.", label: "Corresponding", pre: "", post: " author." },
+      { id: "202R", rect: toRect(T612, rPageNo), dest: "cite.yuan2026fastwam", text: "1arXiv", label: "1arXiv", pre: "", post: "" },
+      { id: "203R", rect: toRect(T612, rCorner1), dest: "cite.yuan2026fastwam", text: "", label: "", pre: "", post: "" },
+    ];
+    const p2Links: PageLink[] = [
+      { id: "327R", rect: toRect(T612, rCorner2), dest: "cite.yuan2026fastwam", text: "", label: "", pre: "", post: "" },
+      { id: "329R", rect: toRect(T612, rHeader2), dest: "cite.yuan2026fastwam", text: "", label: "", pre: "", post: "" },
+      { id: "332R", rect: toRect(T612, rYuan2), dest: "cite.yuan2026fastwam", text: "et al.,", label: "et", pre: "Figure 2 ", post: " al., 2026; Wang et al., 2026)." },
+      { id: "310R", rect: toRect(T612, rWang), dest: "cite.wang2026openwam", text: "Wang et al.,", label: "Wang", pre: "et al., 2026; ", post: " et al., 2026)." },
+      { id: "312R", rect: toRect(T612, rBlack), dest: "cite.black2025rtc", text: "Black et al.,", label: "Black", pre: "action (", post: " et al., 2025b)." },
+    ];
+
+    const out = await exportPDF({
+      original: await doc.save(),
+      pages: [
+        { transform: T612, width: 612, height: 792, links: p1Links },
+        { transform: T612, width: 612, height: 792, links: p2Links },
+        { transform: T612, width: 612, height: 792, links: [] },
+      ],
+      blocks: [
+        { id: 3, page: 1, next: 6, x: 106.9, y: 684.5, w: 397.7, h: 24, size: 9, lines: 2, kind: "text", text: "World Action Models (Cen et al., 2025; Bi et al., 2025; Kim et al., 2026; Yuan" },
+        { id: 4, page: 1, x: 119.2, y: 710.0, w: 205.1, h: 24, size: 9, lines: 2, kind: "text", text: "∗Work done during an internship at Tsinghua University.\n†Corresponding author." },
+        { id: 6, page: 2, x: 107.4, y: 260.2, w: 398.4, h: 45, size: 10, lines: 3, kind: "text", text: "et al., 2026; Wang et al., 2026). However, cost is high (Black et al., 2025b)." },
+      ],
+      items: new Map([
+        [3, "WAMs (Cen et al., 2025; Bi et al., 2025; Kim et al., 2026; Yuan et al., 2026; Wang et al., 2026)."],
+        [4, "∗Work done during internship.\n†Corresponding author."],
+        [6, "However, cost is high (Black et al., 2025b)."],
+      ]),
+      regular: liberation,
+      bold: liberation,
+      bilingual: false,
+    });
+    const saved = await PDFDocument.load(out.translated);
+    const destOf = (d: PDFDict) => (d.lookup(PDFName.of("Dest")) as PDFString).decodeText();
+    const p1Annots = links(saved.getPages()[0]!);
+    // Page 1 has exactly the 5 body citations (including Wang cloned from page 2),
+    // with zero footnote citations, zero page-number bleed (202R) and zero corner bleed (203R).
+    expect(p1Annots.map(destOf)).toEqual([
+      "cite.cen2025worldvla",
+      "cite.bi2025motus",
+      "cite.kim2026cosmospolicy",
+      "cite.yuan2026fastwam",
+      "cite.wang2026openwam",
+    ]);
+    // Every citation on page 1 sits inside body block 3 (y < 710), never on the footnote or page number.
+    for (const a of p1Annots) {
+      const [, y1, , y2] = rect(a) as [number, number, number, number];
+      expect(792 - y2).toBeGreaterThanOrEqual(680);
+      expect(792 - y1).toBeLessThan(710);
+    }
+    // Yuan et al., 2026 covers the whole citation phrase, wider than bare "Yuan".
+    const yuanRect = rect(p1Annots[3]!) as [number, number, number, number];
+    expect(yuanRect[2] - yuanRect[0]).toBeGreaterThan(50);
+
+    // Page 2 keeps only Black et al., 2025b, stripping corner (327R) and header (329R) bleed.
+    const p2Annots = links(saved.getPages()[1]!);
+    expect(p2Annots.map(destOf)).toEqual(["cite.black2025rtc"]);
+  });
 });
 
 describe("underlines", () => {

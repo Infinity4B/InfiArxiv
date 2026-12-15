@@ -67,6 +67,14 @@ export interface PageLink {
   post: string;
   /** The box the original draws around it, if any. */
   box?: LinkBox;
+  /** The 1-based page this link originated from, when pooled across pages. */
+  page?: number;
+}
+
+/** Result of filtering cross-page bleed pseudo-annotations on a page. */
+export interface BleedFilterResult {
+  links: PageLink[];
+  dropped: PageLink[];
 }
 
 /** The text of a page with what draws it, to read the words under links. */
@@ -253,13 +261,93 @@ export function anchorLinks(page: LinkPage, sources: LinkSource[]): PageLink[] {
   return out;
 }
 
-/** linksIn returns the links of a page whose middle lies in a block. */
-export function linksIn(b: Box, links: PageLink[]): PageLink[] {
+/** linksIn returns the links of a page whose middle lies in a block.
+ * Wide cite.* links that significantly exceed the block's own width are
+ * excluded so cross-page bleed annotations never bind to narrow blocks. */
+export function linksIn(b: Box, links: readonly PageLink[]): PageLink[] {
   return links.filter((l) => {
+    if (isCite(l) && b.w > 0 && l.rect.w > Math.max(b.w * 1.4, b.w + 8)) return false;
     const cx = l.rect.x + l.rect.w / 2;
     const cy = l.rect.y + l.rect.h / 2;
     return cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h;
   });
+}
+
+function isDegenerateInternalLink(l: PageLink, pageW: number, pageH: number): boolean {
+  if (l.url) return false;
+  const { x, y, w, h } = l.rect;
+  if (w <= 2 || h <= 2.5) return true;
+  if (x + w <= 2 || y + h <= 2) return true;
+  if (pageW > 0 && x >= pageW - 2) return true;
+  if (pageH > 0 && y >= pageH - 2) return true;
+  return false;
+}
+
+function estimateTextSpan(links: readonly PageLink[], pageW: number, pageH: number): number {
+  if (!(pageW > 0)) return 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const l of links) {
+    if (isDegenerateInternalLink(l, pageW, pageH)) continue;
+    // Ignore vertical margin stamps (e.g. arXiv sidebar) when estimating body text width.
+    if (l.rect.x < 0.05 * pageW || l.rect.x + l.rect.w > 0.95 * pageW) continue;
+    if (l.rect.x < minX) minX = l.rect.x;
+    if (l.rect.x + l.rect.w > maxX) maxX = l.rect.x + l.rect.w;
+  }
+  const span = maxX > minX ? maxX - minX : 0;
+  return span >= 0.45 * pageW ? span : 0.72 * pageW;
+}
+
+/** filterBleedLinks identifies and drops pdfTeX / hyperref cross-page link
+ * bleed pseudo-annotations (off-page or degenerate tiny internal rects, and
+ * wide non-citation cite.* rects bleeding over footnotes, page numbers or
+ * running headers), while preserving legitimate full-width TOC, heading and
+ * URL links as well as normal multi-word citations. */
+export function filterBleedLinks(links: readonly PageLink[], pageW: number, pageH: number): BleedFilterResult {
+  if (!links.length) return { links: [], dropped: [] };
+  const degenerate = new Set<PageLink>();
+  for (const l of links) {
+    if (isDegenerateInternalLink(l, pageW, pageH)) degenerate.add(l);
+  }
+  const textSpan = estimateTextSpan(links, pageW, pageH);
+  const compactByDest = new Map<string, PageLink[]>();
+  if (textSpan > 0) {
+    for (const l of links) {
+      if (degenerate.has(l) || !isCite(l) || typeof l.dest !== "string") continue;
+      if (l.rect.w < 0.35 * textSpan) {
+        const list = compactByDest.get(l.dest) ?? [];
+        list.push(l);
+        compactByDest.set(l.dest, list);
+      }
+    }
+  }
+  const kept: PageLink[] = [];
+  const dropped: PageLink[] = [];
+  for (const l of links) {
+    if (degenerate.has(l)) {
+      dropped.push(l);
+      continue;
+    }
+    if (isCite(l) && textSpan > 0) {
+      const anchor = anchorOf(l);
+      if (anchor?.kind !== "cite") {
+        const inMarginBand = pageH > 0 && (l.rect.y >= 0.72 * pageH || l.rect.y + l.rect.h <= 0.15 * pageH);
+        const siblings = typeof l.dest === "string" ? compactByDest.get(l.dest) : undefined;
+        const hasCompactSibling = !!siblings?.some((o) => o !== l);
+        const wideSpan = l.rect.w >= 0.55 * textSpan;
+        const wideColumn = pageW > 0 && l.rect.w >= 0.35 * pageW;
+        if (
+          (wideSpan && (inMarginBand || hasCompactSibling || l.rect.w >= 0.75 * textSpan)) ||
+          (wideColumn && inMarginBand && hasCompactSibling)
+        ) {
+          dropped.push(l);
+          continue;
+        }
+      }
+    }
+    kept.push(l);
+  }
+  return { links: kept, dropped };
 }
 
 // ---------------------------------------------------------- what they are
@@ -321,8 +409,8 @@ const WHO = String.raw`${NAME}${ETAL}|${NAME}${AND}${NAME}(?:${ETAL})?|${NAME}(?
 /** A year, with its letter if the authors have two that year (2025a), and
  * 年 if a translation adds it. */
 const YEAR = String.raw`(?:1[89]|20)\d{2}[a-z]?(?![${LAT}\d])(?:\s*年)?`;
-/** The years of one author: 2023, 2024; 2024b,a. */
-const YEARS = String.raw`${YEAR}(?:\s*[,，、]\s*(?:${YEAR}|[a-z](?![${LAT}\d])))*`;
+/** The years of one author: 2023, 2024; 2024b,a; 2026c;b. */
+const YEARS = String.raw`${YEAR}(?:\s*[,，、;；]\s*(?:${YEAR}|[a-z](?![${LAT}\d])))*`;
 /** A citation by its authors and years, Carion et al. (2025) or (Carion et
  * al., 2025; Yao et al., 2023), the years ending with the brackets, or
  * where the next citation starts; or by its authors alone, Hua et al.,
@@ -406,8 +494,9 @@ function authorYear(l: PageLink): Anchor | null {
   return null;
 }
 
-/** Citations' names, to tell their links apart. */
+/** Citations' and footnotes' names, to tell their links apart. */
 const isCite = (l: PageLink) => typeof l.dest === "string" && /^cite\./.test(l.dest);
+const isFootnote = (l: PageLink) => typeof l.dest === "string" && /^Hfootnote(?:\.|$)/i.test(l.dest);
 
 /** anchorOf tells what a link's words are, or null if it cannot tell
  * well enough to find them in a translation. */
@@ -482,7 +571,7 @@ function footnoteMarks(text: string, plain: string, n: string): { start: number;
  * translation shows them: [38] as it is, Figure 2 as 图 2, Section 3 as
  * 第 3 节, a URL as it is, a footnote's mark as its superscript. plain is
  * the translation with its formulas and tags blanked, text as it is. */
-function find(plain: string, a: Anchor, text: string): { start: number; end: number }[] {
+function find(plain: string, a: Anchor, text: string, urlPlain = plain): { start: number; end: number }[] {
   // All the matches of re; or, with label, the label alone, which re
   // captures last, at the end of what it matches.
   const all = (re: RegExp, label = false) =>
@@ -521,13 +610,18 @@ function find(plain: string, a: Anchor, text: string): { start: number; end: num
   }
   if (a.kind === "url") {
     // An address as the page shows it: without its scheme; a mail one
-    // whole, not the end of another (a@x.org of ba@x.org).
+    // whole, not the end of another (a@x.org of ba@x.org). Search urlPlain
+    // so URLs inside <code>…</code> match at their exact offsets while tags
+    // and non-code formulas remain masked.
     const mail = /^mailto:/i.test(a.label);
-    const bare = a.label.replace(/^(?:[a-z]+:\/\/|mailto:)/i, "");
-    const found = all(new RegExp(String.raw`${mail ? String.raw`(?<![\w.%+-])(?:mailto:)?` : "(?:[a-z]+://)?"}${esc(bare)}/?`, "gi"));
-    if (found.length) return found;
+    const bare = mail ? a.label.replace(/^mailto:/i, "") : a.label.replace(/^[a-z]+:\/\//i, "").replace(/\/+$/, "");
+    if (bare) {
+      const re = new RegExp(String.raw`${mail ? String.raw`(?<![\w.%+-])(?:mailto:)?` : "(?:[a-z]+://)?"}${esc(bare)}/?`, "gi");
+      const found = [...urlPlain.matchAll(re)].map((m) => ({ start: m.index, end: m.index + m[0].length }));
+      if (found.length) return found;
+    }
     // A part of the URL: what a line break left of it in the paragraph.
-    return [...plain.matchAll(/(?:https?:(?:\/\/)?|www\.)[^\s<>"'，。；、）」】]*/gi)]
+    return [...urlPlain.matchAll(/(?:https?:(?:\/\/)?|www\.)[^\s\u0001<>"'，。；、）」】]*/gi)]
       .filter((m) => {
         const t = m[0].replace(/[.,;:)\]]+$/, (p) => (/^https?:$/i.test(m[0]) ? p : ""));
         return t.length >= 6 && a.label.toLowerCase().startsWith(t.toLowerCase());
@@ -577,12 +671,15 @@ const letters = (s: string) => s.replace(INLINE_MATH, "").replace(TAG, "").repla
  * source (its original text), that nothing else finds goes on the whole
  * translation, if no other link is in it. Anything else is left unlinked:
  * no link ever goes on the wrong words. */
-export function matchLinks(text: string, links: PageLink[], source?: string): LinkSpan[] {
+const anchorKey = (a: Anchor) => `${a.kind}\n${a.label}\n${a.listed ? 1 : 0}`;
+
+export function matchLinks(text: string, links: readonly PageLink[], source?: string): LinkSpan[] {
   if (!links.length) return [];
   // Formulas and tags are never linked, nor linked across: they become
   // blanks of their length, so that places stay those of the text.
   const blank = (m: string) => "\u0001".repeat(m.length);
   const plain = matchingText(text, blank);
+  const urlPlain = matchingText(text, blank, true);
   const anchors = links.map(anchorOf);
   // The links of a citation by authors and year are one: its names' and
   // its year's, to one target. Where the year's names run on before the
@@ -599,22 +696,26 @@ export function matchLinks(text: string, links: PageLink[], source?: string): Li
   links.forEach((_l, i) => {
     const a = anchors[i];
     if (!a) return;
-    const key = `${a.kind}\n${a.label}\n${a.listed ? 1 : 0}`;
+    const key = anchorKey(a);
     const g = groups.get(key) ?? { anchor: a, links: [] };
     g.links.push(i);
     groups.set(key, g);
   });
   const spans: LinkSpan[] = [];
   for (const g of groups.values()) {
-    const places = find(plain, g.anchor, text).sort((a, b) => a.start - b.start);
+    const places = find(plain, g.anchor, text, urlPlain).sort((a, b) => a.start - b.start);
     if (!places.length) continue;
     const one = new Set(g.links.map((i) => targetOf(links[i]!))).size === 1;
     if (one) for (const p of places) spans.push({ ...p, link: g.links[0]! });
     else if (places.length === g.links.length) places.forEach((p, n) => spans.push({ ...p, link: g.links[n]! }));
+    else {
+      const runs = g.links.filter((idx, k) => k === 0 || targetOf(links[idx]!) !== targetOf(links[g.links[k - 1]!]!));
+      if (places.length === runs.length) places.forEach((p, n) => spans.push({ ...p, link: runs[n]! }));
+    }
   }
   if (!spans.length && source) {
     const all = letters(source).length;
-    const whole = links.findIndex((l) => all > 0 && letters(l.text).length >= WHOLE * all);
+    const whole = links.findIndex((l) => !isCite(l) && !isFootnote(l) && all > 0 && letters(l.text).length >= WHOLE * all);
     const start = text.length - text.trimStart().length;
     const end = text.trimEnd().length;
     if (whole >= 0 && end > start) spans.push({ start, end, link: whole });
@@ -624,6 +725,122 @@ export function matchLinks(text: string, links: PageLink[], source?: string): Li
   const out: LinkSpan[] = [];
   for (const s of spans) if (!out.length || s.start >= out[out.length - 1]!.end) out.push(s);
   return out;
+}
+
+/** One block of a multi-block paragraph chain, with its page's links. */
+export interface ParagraphBlockInput {
+  block: Box & { page?: number; text?: string };
+  links: readonly PageLink[];
+}
+
+function patchCrossBreakLink(l: PageLink, curText: string, prevText: string, nextText: string): PageLink {
+  if (!isCite(l) || !l.label || authorYear(l)) return l;
+  if (nextText) {
+    const nextHead = nextText.slice(0, 120);
+    const winStart = Math.max(0, curText.length - 80);
+    const win = curText.slice(winStart);
+    const rel = win.lastIndexOf(l.label);
+    if (rel >= 0) {
+      const tail = curText.slice(winStart + rel + l.label.length);
+      const post = (tail.endsWith("-") ? tail.slice(0, -1) : `${tail} `) + nextHead;
+      const cand = { ...l, post };
+      if (authorYear(cand)) return cand;
+    } else if (!curText) {
+      const at = l.text.lastIndexOf(l.label);
+      const after = at >= 0 ? l.text.slice(at + l.label.length) : "";
+      const cand = { ...l, post: `${after} ${nextHead}` };
+      if (authorYear(cand)) return cand;
+    }
+  }
+  if (prevText) {
+    const prevTail = prevText.slice(-120);
+    const headWin = curText.slice(0, 80);
+    const pos = headWin.indexOf(l.label);
+    if (pos >= 0) {
+      const head = curText.slice(0, pos);
+      const pre = (prevTail.endsWith("-") ? prevTail.slice(0, -1) : `${prevTail} `) + head;
+      const cand = { ...l, pre };
+      if (authorYear(cand)) return cand;
+    } else if (!curText) {
+      const at = l.text.indexOf(l.label);
+      const before = at >= 0 ? l.text.slice(0, at) : "";
+      const cand = { ...l, pre: `${prevTail} ${before}` };
+      if (authorYear(cand)) return cand;
+    }
+  }
+  return l;
+}
+
+/** matchParagraphLinks matches links for one block of a paragraph chain
+ * (split across a page or column break via Block.next). It patches broken
+ * cross-break cite.* contexts with the adjacent block's text, prefers the
+ * block's own links, borrows neighbor blocks' links when the translation
+ * pulled citations across the break, and preserves reading order when the
+ * same author+year refers to distinct targets in one paragraph. */
+export function matchParagraphLinks(
+  text: string,
+  chain: readonly ParagraphBlockInput[],
+  index: number,
+  source?: string,
+): { links: PageLink[]; spans: LinkSpan[] } {
+  const cur = chain[index];
+  if (!cur) return { links: [], spans: [] };
+  const texts = chain.map((c) => (c.block.text ?? "").replace(TAG, ""));
+  const perBlock = chain.map((c, i) => {
+    const prevText = i > 0 ? texts[i - 1]! : "";
+    const nextText = i + 1 < chain.length ? texts[i + 1]! : "";
+    const curText = texts[i]!;
+    return linksIn(c.block, c.links).map((raw) => {
+      const patched = patchCrossBreakLink(raw, curText, prevText, nextText);
+      return c.block.page !== undefined && patched.page === undefined ? { ...patched, page: c.block.page } : patched;
+    });
+  });
+  const own = perBlock[index]!;
+  if (chain.length <= 1) return { links: own, spans: matchLinks(text, own, source) };
+
+  const others = perBlock.flatMap((list, i) => (i === index ? [] : list));
+  if (!others.length) return { links: own, spans: matchLinks(text, own, source) };
+
+  const links = [...own, ...others];
+  const ownSpans = matchLinks(text, own, source);
+  const allInOrder = perBlock.flat();
+  const indexOfLink = new Map<PageLink, number>();
+  links.forEach((l, i) => indexOfLink.set(l, i));
+  const chainSpans = matchLinks(text, allInOrder).map((s) => ({
+    start: s.start,
+    end: s.end,
+    link: indexOfLink.get(allInOrder[s.link]!)!,
+  }));
+
+  const targetsByKey = new Map<string, Set<string>>();
+  for (const l of allInOrder) {
+    const a = anchorOf(l);
+    if (!a) continue;
+    const key = anchorKey(a);
+    const set = targetsByKey.get(key) ?? new Set<string>();
+    set.add(targetOf(l));
+    targetsByKey.set(key, set);
+  }
+
+  const merged = ownSpans.map((s) => ({ ...s }));
+  for (const cs of chainSpans) {
+    const exact = merged.find((ms) => ms.start === cs.start && ms.end === cs.end);
+    if (exact) {
+      const a = anchorOf(links[cs.link]!);
+      const key = a ? anchorKey(a) : "";
+      if (key && (targetsByKey.get(key)?.size ?? 0) > 1 && targetOf(links[exact.link]!) !== targetOf(links[cs.link]!)) {
+        exact.link = cs.link;
+      }
+      continue;
+    }
+    if (!merged.some((ms) => cs.start < ms.end && cs.end > ms.start)) {
+      merged.push(cs);
+    }
+  }
+  merged.sort((a, b) => a.start - b.start || b.end - a.end);
+  const out: LinkSpan[] = [];
+  for (const s of merged) if (!out.length || s.start >= out[out.length - 1]!.end) out.push(s);
+  return { links, spans: out };
 }
 
 // ---------------------------------------------------- marks in the text
@@ -639,15 +856,17 @@ const PROTECTED = /[\u{F0000}-\u{F0FFF}]/gu;
 const protectPUA = (s: string) => s.replace(MARKS, (c) => String.fromCodePoint(0xf0000 + c.charCodeAt(0) - 0xe000));
 const restorePUA = (s: string) => s.replace(PROTECTED, (c) => String.fromCharCode(0xe000 + c.codePointAt(0)! - 0xf0000));
 
-/** Masks formulas and code spans while preserving source offsets for matching. */
-function matchingText(text: string, blank: (s: string) => string): string {
+/** Masks formulas and tags (and optionally code spans) while preserving source offsets for matching. */
+function matchingText(text: string, blank: (s: string) => string, keepCode = false): string {
   const hidden: [number, number][] = [...text.matchAll(/<code>[\s\S]*?<\/code>/g)].map((m) => [m.index, m.index + m[0].length]);
   const covered = (a: number, b: number) => hidden.some(([x, y]) => a < y && b > x);
   let out = text.replace(TAG, blank);
   for (const m of text.matchAll(INLINE_MATH)) {
     if (!covered(m.index, m.index + m[0].length)) out = out.slice(0, m.index) + blank(m[0]) + out.slice(m.index + m[0].length);
   }
-  for (const [a, b] of hidden) out = out.slice(0, a) + blank(text.slice(a, b)) + out.slice(b);
+  if (!keepCode) {
+    for (const [a, b] of hidden) out = out.slice(0, a) + blank(text.slice(a, b)) + out.slice(b);
+  }
   return out;
 }
 
