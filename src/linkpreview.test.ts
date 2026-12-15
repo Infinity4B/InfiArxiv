@@ -3,6 +3,7 @@ import {
   HIDE_DELAY_MS,
   PreviewHoverMachine,
   SHOW_DELAY_MS,
+  captionFromLines,
   classifyTarget,
   computeCropBox,
   computePreviewSize,
@@ -199,6 +200,96 @@ describe("computeCropBox", () => {
     expect(crop.x + crop.w).toBe(304);
     expect(crop.y).toBe(72);
     expect(crop.y + crop.h).toBe(278);
+  });
+
+  const figure = { pageW, pageH, targetX: 147, kind: "figure" } as const;
+  const caption = (y: number, h: number, x = 107, w = 398): PreviewBlock => ({ kind: "caption", x, y, w, h });
+
+  it("includes the full image above a bottom caption (Figure 2)", () => {
+    const crop = computeCropBox({
+      ...figure, targetY: 191.8, blocks: [caption(195.3, 43.1)],
+      visuals: [{ x: 108, y: 81.9, w: 396, h: 104 }],
+    });
+    expect(crop.y).toBeLessThanOrEqual(82);
+    expect(crop.y + crop.h).toBeGreaterThanOrEqual(238.4);
+  });
+
+  it("excludes the left paragraph beside a right wrapfigure (Figure 5)", () => {
+    const crop = computeCropBox({
+      ...figure, targetX: 357, targetY: 477.8,
+      blocks: [{ kind: "text", x: 107, y: 358, w: 199, h: 108 }, caption(481.3, 65, 313.3, 192.9)],
+      visuals: [{ x: 313.9, y: 368.7, w: 190.1, h: 103 }],
+    });
+    expect(crop.x).toBeCloseTo(313.3);
+    expect(crop.y).toBeLessThanOrEqual(369);
+    expect(crop.y + crop.h).toBeGreaterThanOrEqual(546.3);
+  });
+
+  it("keeps plot text inside the form but stops at preceding prose (Figure 9)", () => {
+    const crop = computeCropBox({
+      ...figure, targetY: 496.5, blocks: [
+        { kind: "text", x: 107, y: 272, w: 398, h: 43.1 },
+        { kind: "text", x: 170, y: 474.7, w: 271, h: 8.2 }, caption(500, 32),
+      ],
+      visuals: [{ x: 108, y: 326.5, w: 396, h: 160 }],
+    });
+    expect(crop.y).toBeGreaterThanOrEqual(315.1);
+    expect(crop.y).toBeLessThanOrEqual(327);
+  });
+
+  it("never crosses Figure 10's caption even when Figure 11 is within the panel gap", () => {
+    const crop = computeCropBox({
+      ...figure, targetY: 633.9, blocks: [caption(335, 32), caption(637.4, 21.2)],
+      visuals: [{ x: 126, y: 82, w: 360, h: 250 }, { x: 126, y: 370, w: 360, h: 254 }],
+    });
+    expect(crop.y).toBeGreaterThanOrEqual(367);
+    expect(crop.y).toBeLessThanOrEqual(370);
+  });
+
+  it("walks down from a top caption and across subfigure labels", () => {
+    const crop = computeCropBox({
+      ...figure, targetY: 90, blocks: [caption(93, 22), { kind: "text", x: 150, y: 290, w: 60, h: 10 }],
+      visuals: [{ x: 108, y: 310, w: 396, h: 100 }, { x: 108, y: 120, w: 396, h: 160 }],
+    });
+    expect(crop.y).toBeLessThanOrEqual(93);
+    expect(crop.y + crop.h).toBeGreaterThanOrEqual(410);
+  });
+
+  it("looks above an unclassified first-page teaser rather than into the abstract", () => {
+    const crop = computeCropBox({
+      ...figure, targetY: 320.8, blocks: [{ kind: "heading", x: 278, y: 377, w: 56, h: 11 }],
+      visuals: [{ x: 108, y: 135.7, w: 396, h: 179.2 }],
+    });
+    expect(crop.y).toBeLessThanOrEqual(135.7);
+    expect(crop.y + crop.h).toBeGreaterThanOrEqual(320.8);
+    expect(crop.y + crop.h).toBeLessThan(377);
+  });
+
+  it.each(["Fig. 1", "Figure 1"])("recovers %s and continuation lines without the Abstract", (prefix) => {
+    const line = (top: number, text: string) => ({ top, bottom: top + 9, size: 9, x0: 108, x1: 504, text });
+    const lines = [line(325, prefix + ": teaser"), line(336, "continued"), line(347, "Abstract")];
+    const cap = captionFromLines(lines, 320.8)!;
+    expect(cap).toMatchObject({ y: 325, h: 20, kind: "caption" });
+    expect(captionFromLines(lines, 240)).toBeNull();
+    const crop = computeCropBox({ ...figure, targetY: 320.8, blocks: [cap], visuals: [{ x: 108, y: 201, w: 396, h: 114 }] });
+    expect(crop.y).toBeLessThanOrEqual(201);
+    expect(crop.y + crop.h).toBeGreaterThanOrEqual(345);
+  });
+
+  it("falls back upward to a heading or the default window without visuals", () => {
+    const input = { ...figure, targetY: 480, blocks: [caption(484, 40)] };
+    expect(computeCropBox(input).y).toBeLessThanOrEqual(484 - 0.3 * pageH);
+    expect(computeCropBox({ ...input, blocks: [...input.blocks, { kind: "heading", x: 108, y: 280, w: 90, h: 20 }] }).y).toBe(300);
+  });
+
+  it("prioritizes the image over padding and long captions in either direction", () => {
+    const visuals = [{ x: 108, y: 110, w: 396, h: 536 }];
+    for (const cap of [caption(654, 70), caption(30, 70)]) {
+      const crop = computeCropBox({ ...figure, targetY: cap.y - 3, blocks: [cap], visuals });
+      expect(crop.h).toBeCloseTo(pageH * 0.68);
+      expect(crop.y).toBeLessThanOrEqual(110);
+      expect(crop.y + crop.h).toBeGreaterThanOrEqual(646);
+    }
   });
 
   it("extends top-captioned tables to include their cell blocks below", () => {

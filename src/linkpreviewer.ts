@@ -5,22 +5,25 @@
 import * as pdfjs from "pdfjs-dist";
 import { linkPreviewEnabled } from "./appearance";
 import { openLayer } from "./keys";
-import { analyze } from "./layout";
+import { analyze, linesOf } from "./layout";
 import type { PageLink } from "./links";
 import {
   PreviewHoverMachine,
+  captionFromLines,
   classifyTarget,
   computeCropBox,
   computePreviewSize,
   destKeyOf,
   extractTargetLabel,
+  figureCaption,
   isInternalLink,
+  needsFigureVisuals,
   placePreview,
   type PreviewBlock,
 } from "./linkpreview";
 import { night } from "./night";
 import type { Overlay, TranslationDoc } from "./overlay";
-import { pageText } from "./pagetext";
+import { pageText, visualBoundsOf, type VisualBox } from "./pagetext";
 import type { PdfView } from "./pdfview";
 
 /** Maximum cached rendered preview canvases kept per open PDF. */
@@ -58,6 +61,7 @@ export class LinkPreviewer {
   private cachedDoc: pdfjs.PDFDocumentProxy | null = null;
   private canvasCache = new Map<string, CacheEntry>();
   private layoutCache = new Map<number, Promise<PreviewBlock[]>>();
+  private visualCache = new Map<number, Promise<VisualBox[]>>();
   private cleanups: (() => void)[] = [];
 
   constructor(private getTranslationDoc: () => TranslationDoc | null) {
@@ -187,6 +191,7 @@ export class LinkPreviewer {
     }
     this.canvasCache.clear();
     this.layoutCache.clear();
+    this.visualCache.clear();
     this.cachedDoc = null;
   }
 
@@ -249,7 +254,7 @@ export class LinkPreviewer {
 
     const kind = classifyTarget(link!);
     const label = extractTargetLabel(link!);
-    const crop = computeCropBox({
+    const input = {
       pageW: target.pageW,
       pageH: target.pageH,
       targetX: target.x,
@@ -257,7 +262,21 @@ export class LinkPreviewer {
       kind,
       label,
       blocks,
-    });
+    };
+    let visuals: VisualBox[] | undefined;
+    if (kind === "figure") {
+      const cap = figureCaption(input);
+      if (needsFigureVisuals(cap, target.y)) {
+        const [boxes, fallback] = await Promise.all([
+          this.pageVisuals(doc, target.page),
+          cap ? null : this.rawCaption(doc, target.page, target.y).catch(() => null),
+        ]);
+        if (stale() || payload.view.document !== doc) return;
+        visuals = boxes;
+        if (fallback) input.blocks = [...blocks, fallback];
+      }
+    }
+    const crop = computeCropBox({ ...input, visuals });
     const cssSize = computePreviewSize(crop, payload.view.scale, { w: window.innerWidth, h: window.innerHeight });
     const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
     const cacheKey = `${destKeyOf(link!.dest!)}|${cssSize.w}x${cssSize.h}@${dpr}`;
@@ -288,6 +307,7 @@ export class LinkPreviewer {
     }
     this.canvasCache.clear();
     this.layoutCache.clear();
+    this.visualCache.clear();
     this.cachedDoc = nextDoc;
   }
 
@@ -320,6 +340,30 @@ export class LinkPreviewer {
       this.layoutCache.set(page, p);
     }
     return p;
+  }
+
+  private pageVisuals(doc: pdfjs.PDFDocumentProxy, page: number): Promise<VisualBox[]> {
+    let pending = this.visualCache.get(page);
+    if (!pending) {
+      pending = doc.getPage(page).then(async (pdfPage) => {
+        const vp = pdfPage.getViewport({ scale: 1 });
+        const ops = await pdfPage.getOperatorList({ annotationMode: pdfjs.AnnotationMode?.DISABLE ?? 0 });
+        return visualBoundsOf(ops.fnArray, ops.argsArray, vp.transform, vp.width, vp.height);
+      }).catch(() => []);
+      this.visualCache.set(page, pending);
+    }
+    return pending;
+  }
+
+  private async rawCaption(doc: pdfjs.PDFDocumentProxy, page: number, targetY: number) {
+    const pdfPage = await doc.getPage(page);
+    const vp = pdfPage.getViewport({ scale: 1 });
+    const tc = await pdfPage.getTextContent();
+    const lines = linesOf({
+      width: vp.width, height: vp.height, viewportTransform: vp.transform,
+      items: tc.items.filter((item) => "str" in item), styles: tc.styles,
+    });
+    return captionFromLines(lines, targetY);
   }
 
   private async renderCrop(
