@@ -5,6 +5,9 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import "pdfjs-dist/web/pdf_viewer.css";
 import { unwrapLines } from "./copytext";
+import { FloatBoundsStore, resolveOriginalLink } from "./floatbounds";
+import { classifyFloatJumpTarget, excludedDestination } from "./linkpreview";
+import { computeCenteredScroll, type FloatTarget } from "./splitsync";
 import { clamp } from "./geom";
 import type { BleedFilterResult, PageLink } from "./links";
 import { LibraryService } from "./mygo";
@@ -16,6 +19,15 @@ import { destPoint, flattenOutline, type OutlineEntry, type PagePlace } from "./
 import { RedrawQueue, attachGlyphStripper, type StripPagePlan } from "./stripcanvas";
 import { findPageMetric, wheelScrollDelta, type PageMetric, type ScrollLayout } from "./splitsync";
 import { Burst, PinchInput, anchoredScroll, clampScale, pagePoint, type Box, type Point } from "./zoom";
+
+const FLOAT_SOLVE_TIMEOUT_MS = 500;
+
+interface ClickContext {
+  page: number;
+  pageEl: HTMLElement;
+  anchor: HTMLElement;
+  annotId?: string;
+}
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -214,7 +226,12 @@ export class PdfView {
   private bodyObs: MutationObserver;
   private resizeFrame = 0;
 
-  constructor() {
+  private jumpSeq = 0;
+  private pendingClickCtx?: ClickContext;
+  private nativeDest: PDFLinkService["goToDestination"];
+  onFloatJump?: (target: FloatTarget, pdf: pdfjs.PDFPageProxy) => void;
+
+  constructor(private bounds = new FloatBoundsStore()) {
     // pdf.js sizes its invisible text layer by measuring text on a canvas,
     // where generic families such as sans-serif resolve as for English;
     // under the app's lang="zh-CN" the page would resolve them to a wider
@@ -247,6 +264,17 @@ export class PdfView {
     });
     this.hookRenderingQueue();
     this.linkService.setViewer(this.viewer);
+    this.nativeDest = this.linkService.goToDestination.bind(this.linkService);
+    // A native click can run a microtask checkpoint between capture and
+    // pdf.js's onclick. Keep that context only on the dispatching event.
+    const clicks = new WeakMap<Event, ClickContext>();
+    this.linkService.goToDestination = async dest => {
+      const event = globalThis.window?.event;
+      const ctx = this.pendingClickCtx ?? (event && clicks.get(event));
+      if (event) clicks.delete(event);
+      this.pendingClickCtx = undefined;
+      await this.goToDest(dest, undefined, ctx);
+    };
     // pdf.js tells its history the place a jump leaves, once it knows the
     // destination is good and just before it scrolls there: the reader
     // keeps its own (navigation.ts).
@@ -304,7 +332,10 @@ export class PdfView {
       const { current, total } = e.matchesCount;
       this.tellFind({ current, total, pending: e.state === FindState.PENDING });
     });
-    const input = () => this.onUserInput?.();
+    const input = () => {
+      this.cancelJump();
+      this.onUserInput?.();
+    };
     for (const ev of ["wheel", "pointerdown", "touchstart", "keydown"]) this.el.addEventListener(ev, input, { passive: true });
     // A pinch, or the wheel with ⌘ or ctrl held, zooms about the pointer:
     // once a frame, the pages stretched until the pinch rests.
@@ -366,6 +397,19 @@ export class PdfView {
     this.bodyObs.observe(document.body, { attributes: true, attributeFilter: ["class"] });
     // External links open in the browser, not in the app's window.
     this.el.addEventListener("click", (e) => {
+      const anchor = (e.target as HTMLElement).closest<HTMLElement>(".annotationLayer .linkAnnotation[data-internal-link]");
+      if (anchor && !anchor.classList.contains("tr-bleed") && window.getSelection()?.isCollapsed !== false) {
+        const pageEl = anchor.closest<HTMLElement>(".page[data-page-number]");
+        const page = Number(pageEl?.dataset.pageNumber);
+        if (pageEl && page >= 1) {
+          const annotId = anchor.dataset.annotationId ?? anchor.querySelector<HTMLElement>("a[data-element-id]")?.dataset.elementId;
+          const ctx = this.pendingClickCtx = { page, pageEl, anchor, annotId };
+          clicks.set(e, ctx);
+          queueMicrotask(() => {
+            if (this.pendingClickCtx === ctx) this.pendingClickCtx = undefined;
+          });
+        }
+      }
       const a = (e.target as HTMLElement).closest("a") as HTMLAnchorElement | null;
       if (a && /^https?:/.test(a.href)) {
         e.preventDefault();
@@ -558,6 +602,7 @@ export class PdfView {
   /** teardown takes the document out of the viewer at once, then destroys
    * it and any loading task, unless another view owns it (see share). */
   private async teardown() {
+    this.cancelJump();
     // Nothing waits for the pages of a document that is going away.
     this.pagesSettled = false;
     this.invalidateLayout();
@@ -583,7 +628,7 @@ export class PdfView {
     dropped: (n) => this.readLinks(n).then((r) => r.dropped),
     follow: (l) => {
       if (l.url) void LibraryService.openExternal(l.url).catch(() => {});
-      else if (l.dest && this.doc) this.linkService.goToDestination(l.dest as string | unknown[]).catch(() => {});
+      else if (l.dest && this.doc) void this.goToDest(l.dest, l);
     },
   };
 
@@ -606,13 +651,63 @@ export class PdfView {
    * place it leaves is told to onJump. A page the document lacks is
    * ignored. */
   goToPage(n: number) {
+    this.cancelJump();
     if (this.doc) this.linkService.goToPage(n);
   }
 
-  /** goToDest scrolls to a destination of the document, named or
-   * explicit, as a link to it would (see goToPage). */
-  async goToDest(dest: string | unknown[]): Promise<void> {
-    if (this.doc) await this.linkService.goToDestination(dest).catch(() => {});
+  cancelJump() {
+    this.jumpSeq++;
+  }
+
+  /** Bind the real page before measuring heterogeneous placeholder pages. */
+  prepareFloatPage(page: number, pdf: pdfjs.PDFPageProxy) {
+    const pv = this.viewer.getPageView(page - 1);
+    if (pv && !pv.pdfPage) pv.setPdfPage?.(pdf);
+    this.invalidateLayout();
+  }
+
+  /** Returns true when the companion pane has already been handled. */
+  async goToDest(dest: string | unknown[], hint?: PageLink, ctx?: ClickContext): Promise<boolean> {
+    const seq = ++this.jumpSeq;
+    const doc = this.doc;
+    if (!doc) return false;
+    const fallback = () => this.nativeDest(dest).then(() => false, () => false);
+    const link = hint ?? { dest, rect: { x: 0, y: 0, w: 0, h: 0 }, text: "", label: "", pre: "", post: "" };
+    if (excludedDestination(dest) || (!ctx && !classifyFloatJumpTarget(link))) return fallback();
+
+    const from = this.viewState;
+    const current = () => seq === this.jumpSeq && this.doc === doc;
+    const solve = async () => {
+      const source = ctx ? await resolveOriginalLink(this, ctx.page, ctx.pageEl, ctx.anchor, ctx.annotId) : link;
+      if (!source || !current() || !classifyFloatJumpTarget(source)) return null;
+      const target = await this.bounds.resolveTarget(doc, this, dest);
+      if (!target || !current()) return null;
+      return this.bounds.resolveFloatBox(doc, source, target);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), FLOAT_SOLVE_TIMEOUT_MS);
+    });
+    const region = await Promise.race([solve(), timeout]).catch(() => null);
+    clearTimeout(timer);
+    if (!current()) return true;
+    if (!region?.box) {
+      this.cancelJump();
+      return fallback();
+    }
+    const { target, box, page } = region;
+    this.stateSeq++;
+    this.prepareFloatPage(target.page, page);
+    const layout = this.scrollLayout();
+    const m = layout?.page(target.page);
+    if (!layout || !m || !m.width || !m.height) return fallback();
+    const pos = computeCenteredScroll(box, target, m, layout);
+    this.onJump?.(from);
+    this.el.scrollTop = pos.scrollTop;
+    this.el.scrollLeft = pos.scrollLeft;
+    this.viewer.update();
+    this.onFloatJump?.({ ...target, box }, page);
+    return true;
   }
 
   /** resolveDest resolves a named or explicit PDF destination into its
@@ -637,6 +732,7 @@ export class PdfView {
     return this.viewer.currentPageNumber;
   }
   set page(n: number) {
+    this.cancelJump();
     if (this.doc) this.viewer.currentPageNumber = Math.max(1, Math.min(n, this.doc.numPages));
   }
   get pages() {
@@ -647,6 +743,7 @@ export class PdfView {
   }
   /** Zooms at once, and draws the pages at the new scale right away. */
   set scale(s: number) {
+    this.cancelJump();
     this.endFit();
     this.viewer.currentScale = clampScale(s);
     this.invalidateLayout();
@@ -655,6 +752,7 @@ export class PdfView {
     return this.fitPending || this.viewer.currentScaleValue === "page-width";
   }
   fitWidth() {
+    this.cancelJump();
     this.endFit();
     this.viewer.currentScaleValue = "page-width";
     this.invalidateLayout();
@@ -667,6 +765,7 @@ export class PdfView {
    * drawn again once the zooming stops (ZOOM_REDRAW_MS), and the point
    * `at` (in the window; the view's centre if none) stays where it is. */
   zoomTo(scale: number, at?: Point) {
+    this.cancelJump();
     if (!this.doc) return;
     const c = this.el;
     const r = c.getBoundingClientRect();
@@ -768,6 +867,7 @@ export class PdfView {
    * shown, going on or back; the same again steps to the next or previous
    * match. How far it gets is told to onFind. */
   find(query: string, previous = false) {
+    this.cancelJump();
     const again = query === this.findQuery && this.findDoc === this.doc && !!this.doc;
     this.findQuery = query;
     this.findDoc = this.doc;
@@ -850,6 +950,7 @@ export class PdfView {
    * at a side, across in the middle; one that shows, away from the edges,
    * stays where it is. */
   revealRect(r: { left: number; top: number; width: number; height: number }) {
+    this.cancelJump();
     const c = this.el;
     const box = c.getBoundingClientRect();
     const top = box.top + c.clientTop;
@@ -909,6 +1010,7 @@ export class PdfView {
    * without yielding to microtasks or rAF (#164). Otherwise it waits for pages
    * and/or one frame after rescaling; only the latest call scrolls. */
   setViewState(s: ViewState, live = true): Promise<void> {
+    this.cancelJump();
     const seq = ++this.stateSeq;
     if (this.pagesSettled && this.doc) {
       if (!this.takeScale(s, live)) {
@@ -1836,7 +1938,7 @@ async function readOutline(doc: pdfjs.PDFDocumentProxy): Promise<OutlineEntry[]>
 }
 
 /** A resolved internal PDF destination in top-left scale-1 page units. */
-interface DestTarget {
+export interface DestTarget {
   page: number;
   /** X coordinate in top-left page units, or null when the destination did not specify X. */
   x: number | null;

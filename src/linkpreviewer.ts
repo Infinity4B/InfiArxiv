@@ -5,25 +5,18 @@
 import * as pdfjs from "pdfjs-dist";
 import { linkPreviewEnabled } from "./appearance";
 import { openLayer } from "./keys";
-import { analyze, linesOf } from "./layout";
+import { FloatBoundsStore, resolveOriginalLink } from "./floatbounds";
 import type { PageLink } from "./links";
 import {
   PreviewHoverMachine,
-  captionFromLines,
-  classifyTarget,
   computeCropBox,
   computePreviewSize,
   destKeyOf,
-  extractTargetLabel,
-  figureCaption,
   isInternalLink,
-  needsFigureVisuals,
   placePreview,
-  type PreviewBlock,
 } from "./linkpreview";
 import { night } from "./night";
-import type { Overlay, TranslationDoc } from "./overlay";
-import { pageText, visualBoundsOf, type VisualBox } from "./pagetext";
+import type { Overlay } from "./overlay";
 import type { PdfView } from "./pdfview";
 
 /** Maximum cached rendered preview canvases kept per open PDF. */
@@ -60,11 +53,9 @@ export class LinkPreviewer {
   private active = true;
   private cachedDoc: pdfjs.PDFDocumentProxy | null = null;
   private canvasCache = new Map<string, CacheEntry>();
-  private layoutCache = new Map<number, Promise<PreviewBlock[]>>();
-  private visualCache = new Map<number, Promise<VisualBox[]>>();
   private cleanups: (() => void)[] = [];
 
-  constructor(private getTranslationDoc: () => TranslationDoc | null) {
+  constructor(private bounds: FloatBoundsStore) {
     this.machine = new PreviewHoverMachine<HoverPayload>({
       onShow: (payload) => void this.show(payload),
       onHide: () => this.hidePopup(),
@@ -190,8 +181,7 @@ export class LinkPreviewer {
       entry.canvas.width = entry.canvas.height = 0;
     }
     this.canvasCache.clear();
-    this.layoutCache.clear();
-    this.visualCache.clear();
+    this.bounds.reset();
     this.cachedDoc = null;
   }
 
@@ -247,37 +237,12 @@ export class LinkPreviewer {
     const link = await payload.resolveLink();
     if (!isInternalLink(link) || stale() || payload.view.document !== doc) return;
 
-    const target = await payload.view.resolveDest(link!.dest!);
+    const target = await this.bounds.resolveTarget(doc, payload.view, link!.dest!);
     if (!target || stale() || payload.view.document !== doc) return;
 
-    const blocks = await this.pageBlocks(doc, target.page);
-    if (stale() || payload.view.document !== doc) return;
-
-    const kind = classifyTarget(link!);
-    const label = extractTargetLabel(link!);
-    const input = {
-      pageW: target.pageW,
-      pageH: target.pageH,
-      targetX: target.x,
-      targetY: target.y,
-      kind,
-      label,
-      blocks,
-    };
-    let visuals: VisualBox[] | undefined;
-    if (kind === "figure") {
-      const cap = figureCaption(input);
-      if (needsFigureVisuals(cap, target.y)) {
-        const [boxes, fallback] = await Promise.all([
-          this.pageVisuals(doc, target.page),
-          cap ? null : this.rawCaption(doc, target.page, target.y).catch(() => null),
-        ]);
-        if (stale() || payload.view.document !== doc) return;
-        visuals = boxes;
-        if (fallback) input.blocks = [...blocks, fallback];
-      }
-    }
-    const crop = computeCropBox({ ...input, visuals });
+    const region = await this.bounds.resolveFloatBox(doc, link!, target).catch(() => null);
+    if (!region || stale() || payload.view.document !== doc) return;
+    const crop = computeCropBox(region.input, region.box);
     const cssSize = computePreviewSize(crop, payload.view.scale, { w: window.innerWidth, h: window.innerHeight });
     const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
     const cacheKey = `${destKeyOf(link!.dest!)}|${cssSize.w}x${cssSize.h}@${dpr}`;
@@ -307,8 +272,6 @@ export class LinkPreviewer {
       entry.canvas.width = entry.canvas.height = 0;
     }
     this.canvasCache.clear();
-    this.layoutCache.clear();
-    this.visualCache.clear();
     this.cachedDoc = nextDoc;
   }
 
@@ -323,48 +286,6 @@ export class LinkPreviewer {
         oldest.canvas.width = oldest.canvas.height = 0;
       }
     }
-  }
-
-  private async pageBlocks(doc: pdfjs.PDFDocumentProxy, page: number): Promise<PreviewBlock[]> {
-    const trDoc = this.getTranslationDoc();
-    if (trDoc) {
-      const fromDoc = trDoc.byPage.get(page);
-      if (fromDoc) return fromDoc;
-    }
-    let p = this.layoutCache.get(page);
-    if (!p) {
-      p = doc
-        .getPage(page)
-        .then((pdfPage) => pageText(pdfPage))
-        .then((pt) => analyze([pt]).blocks)
-        .catch(() => []);
-      this.layoutCache.set(page, p);
-    }
-    return p;
-  }
-
-  private pageVisuals(doc: pdfjs.PDFDocumentProxy, page: number): Promise<VisualBox[]> {
-    let pending = this.visualCache.get(page);
-    if (!pending) {
-      pending = doc.getPage(page).then(async (pdfPage) => {
-        const vp = pdfPage.getViewport({ scale: 1 });
-        const ops = await pdfPage.getOperatorList({ annotationMode: pdfjs.AnnotationMode?.DISABLE ?? 0 });
-        return visualBoundsOf(ops.fnArray, ops.argsArray, vp.transform, vp.width, vp.height);
-      }).catch(() => []);
-      this.visualCache.set(page, pending);
-    }
-    return pending;
-  }
-
-  private async rawCaption(doc: pdfjs.PDFDocumentProxy, page: number, targetY: number) {
-    const pdfPage = await doc.getPage(page);
-    const vp = pdfPage.getViewport({ scale: 1 });
-    const tc = await pdfPage.getTextContent();
-    const lines = linesOf({
-      width: vp.width, height: vp.height, viewportTransform: vp.transform,
-      items: tc.items.filter((item) => "str" in item), styles: tc.styles,
-    });
-    return captionFromLines(lines, targetY);
   }
 
   private async renderCrop(
@@ -500,40 +421,4 @@ function findLinkAnchor(target: EventTarget | null): HTMLElement | null {
   const tr = target.closest<HTMLElement>(".tr-link");
   if (tr) return tr;
   return target.closest<HTMLElement>(".annotationLayer .linkAnnotation[data-internal-link]");
-}
-
-async function resolveOriginalLink(
-  view: PdfView,
-  page: number,
-  pageEl: HTMLElement,
-  anchor: HTMLElement,
-  annotId: string | undefined,
-): Promise<PageLink | null> {
-  if (anchor.classList.contains("tr-bleed")) return null;
-  const [links, dropped] = await Promise.all([
-    view.links.of(page),
-    view.links.dropped ? view.links.dropped(page) : Promise.resolve([]),
-  ]);
-  if (annotId && dropped.some((l) => l.id === annotId)) return null;
-  if (!links.length) return null;
-  if (annotId) {
-    const byId = links.find((l) => l.id === annotId);
-    if (byId) return isInternalLink(byId) ? byId : null;
-    if (links.some((l) => l.id !== undefined)) return null;
-  }
-  // Fallback: match by geometric center on the page.
-  const pr = pageEl.getBoundingClientRect();
-  const doc = view.document;
-  if (!doc || !(pr.width > 0 && pr.height > 0)) return null;
-  const vp = (await doc.getPage(page)).getViewport({ scale: 1 });
-  const ar = anchor.getBoundingClientRect();
-  const cx = ((ar.left + ar.width / 2 - pr.left) / pr.width) * vp.width;
-  const cy = ((ar.top + ar.height / 2 - pr.top) / pr.height) * vp.height;
-  if (dropped.some((l) => cx >= l.rect.x - 2 && cx <= l.rect.x + l.rect.w + 2 && cy >= l.rect.y - 2 && cy <= l.rect.y + l.rect.h + 2)) {
-    return null;
-  }
-  const hit = links.find(
-    (l) => isInternalLink(l) && cx >= l.rect.x - 2 && cx <= l.rect.x + l.rect.w + 2 && cy >= l.rect.y - 2 && cy <= l.rect.y + l.rect.h + 2,
-  );
-  return hit ?? null;
 }

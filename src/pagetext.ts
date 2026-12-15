@@ -18,13 +18,14 @@ import { anchorLinks, filterBleedLinks, type BleedFilterResult, type LinkSource,
  * whose edges part its labels, and the colour each glyph is drawn in. So it
  * is read for every page, without the annotations' appearances: a link's
  * border is no underline, nor a frame. */
-export async function pageText(page: PDFPageProxy): Promise<PageText> {
+export async function pageText(page: PDFPageProxy, onOperators?: (ops: Awaited<ReturnType<PDFPageProxy["getOperatorList"]>>) => void): Promise<PageText> {
   const vp = page.getViewport({ scale: 1 });
   const tc = await page.getTextContent();
   const items = tc.items.filter((x) => "str" in x) as PageText["items"];
   const ids = new Set(items.filter((it) => it.str).map((it) => it.fontName));
   const known = (id: string) => page.commonObjs.has(id);
   const ops = await page.getOperatorList({ annotationMode: ANNOTATIONS_OFF }).catch(() => undefined);
+  if (ops) onOperators?.(ops);
   const paint = ops ? paintOf(ops.fnArray, ops.argsArray, vp.transform) : { rules: [], frames: [], glyphs: [] };
   inkItems(items, paint.glyphs);
   // The links' boxes: the words in them are in the links' colour.

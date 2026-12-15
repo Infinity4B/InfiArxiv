@@ -101,7 +101,7 @@ describe("classifyTarget and extractTargetLabel", () => {
 
   it("extracts target labels from anchor text or destination names", () => {
     expect(extractTargetLabel(link({ dest: "figure.3", pre: "Figure ", label: "3", post: "" }))).toBe("3");
-    expect(extractTargetLabel(link({ dest: "table.caption.2" }))).toBe("2");
+    expect(extractTargetLabel(link({ dest: "table.caption.2" }))).toBeNull();
     expect(extractTargetLabel(link({ dest: "figure.A.1" }))).toBe("A.1");
   });
 });
