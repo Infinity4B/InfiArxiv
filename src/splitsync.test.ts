@@ -322,3 +322,18 @@ describe("SplitScrollSync", () => {
     expect(right.el.scrollTop).toBe(0);
   });
 });
+
+it.each([600, 1050])("centres both panes with a %ipx follower and no scroll echo", width => {
+  const a = makeFakeView({ layout: makeLayout({ clientWidth: 600 }), fitsWidth: true });
+  const b = makeFakeView({ layout: makeLayout({ clientWidth: width, pageH: width * 4 / 3, pageW: width }), fitsWidth: true });
+  const sync = new SplitScrollSync(a, b);
+  sync.setActive(true);
+  sync.setDriver(a);
+  a.el.scrollTop = 826 + 200 - 450;
+  b.onScrollWrite = () => sync.follow(b);
+  sync.followFloat(a, { page: 2, pageW: 600, pageH: 800, box: { x: 50, y: 100, w: 500, h: 200 } });
+  sync.follow(a);
+  expect(a.el.scrollTop).toBe(576);
+  expect(b.el.scrollTop).toBeCloseTo(b.layout!.page(2)!.top + width / 3 - 450);
+  expect(b.setViewStateCalls).toEqual([]);
+});

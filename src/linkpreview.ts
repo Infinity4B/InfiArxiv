@@ -37,7 +37,7 @@ interface Columns {
 }
 
 /** Inputs to computeCropBox, all in top-left scale-1 page units. */
-interface CropInput {
+export interface CropInput {
   pageW: number;
   pageH: number;
   targetX: number | null;
@@ -70,14 +70,43 @@ export function destKeyOf(dest: string | unknown[]): string {
   return typeof dest === "string" ? `n:${dest}` : `e:${JSON.stringify(dest)}`;
 }
 
+type LinkHint = Pick<PageLink, "dest" | "url" | "label" | "text" | "pre" | "post">;
+type FloatKind = "figure" | "table";
+
+export function excludedDestination(dest: PageLink["dest"]) {
+  return typeof dest === "string" &&
+    /^(?:algorithm|lstlisting|(?:sub){0,2}section|(?:sub)?paragraph|chapter|part|appendix|cite|bib|equation|AMS|H?footnote|theorem|lemma|lot|lof|page|item)\*?(?:[.:]|$)/i.test(dest);
+}
+
+function printedAnchor(link: LinkHint) {
+  const a = anchorOf({ rect: { x: 0, y: 0, w: 0, h: 0 }, ...link });
+  if (a?.kind === "figure" || a?.kind === "table") return a;
+  const match = /(?:^|[^a-z])(figure|fig\.|table|图|表)\s*((?:[A-Z]\.?)?\d+(?:\.\d+)?[a-z]?)\s*$/i.exec(
+    link.pre + (link.label || link.text),
+  ) ?? /^(figure|fig\.|table|图|表)\s*((?:[A-Z]\.?)?\d+(?:\.\d+)?[a-z]?)\b/i.exec(link.text);
+  return match ? { kind: /^(?:表|table)/i.test(match[1]!) ? "table" : "figure", label: match[2]! } : a;
+}
+
+export function classifyFloatJumpTarget(link: LinkHint): FloatKind | null {
+  if (!isInternalLink(link) || excludedDestination(link.dest)) return null;
+  if (typeof link.dest === "string") {
+    if (/^(?:sub)?fig(?:ure)?\*?[.:]/i.test(link.dest)) return "figure";
+    if (/^(?:sub)?(?:tab(?:le)?\*?|tbl)[.:]/i.test(link.dest)) return "table";
+  }
+  const kind = printedAnchor(link)?.kind;
+  return kind === "figure" || kind === "table" ? kind : null;
+}
+
 /** classifyTarget classifies what an internal link points to from its named
  * destination and surrounding anchor text. */
-export function classifyTarget(link: Pick<PageLink, "dest" | "url" | "label" | "text" | "pre" | "post">): TargetKind {
+export function classifyTarget(link: LinkHint): TargetKind {
+  const float = classifyFloatJumpTarget(link);
+  if (float) return float;
   if (typeof link.dest === "string") {
     const d = link.dest;
     if (/^(?:cite|bib)\./i.test(d)) return "reference";
-    if (/^(?:sub)?figure\./i.test(d) || /^(?:algorithm|lstlisting)\./i.test(d)) return "figure";
-    if (/^(?:sub)?table\./i.test(d)) return "table";
+    // Preserve algorithm previews, but never opt them into centred jumps.
+    if (/^(?:algorithm|lstlisting)\./i.test(d)) return "figure";
     if (/^(?:equation|AMS)\./i.test(d)) return "equation";
     if (/^H?footnote\./i.test(d)) return "footnote";
     if (/^(?:section|subsection|subsubsection|paragraph|subparagraph|chapter|appendix|part)\./i.test(d)) return "section";
@@ -107,12 +136,13 @@ export function classifyTarget(link: Pick<PageLink, "dest" | "url" | "label" | "
 
 /** extractTargetLabel returns the figure/table/etc. number label if known,
  * e.g. "3" for Figure 3 or "A.2" for Table A.2. */
-export function extractTargetLabel(link: Pick<PageLink, "dest" | "url" | "label" | "text" | "pre" | "post">): string | null {
-  const a = anchorOf({ rect: { x: 0, y: 0, w: 0, h: 0 }, ...link });
-  if (a && a.kind !== "url" && a.kind !== "text" && a.label) return a.label;
+export function extractTargetLabel(link: LinkHint): string | null {
+  const a = printedAnchor(link);
+  if (a && (a.kind === "figure" || a.kind === "table")) return a.label;
   if (typeof link.dest === "string") {
-    const m = /^(?:sub)?(?:figure|table|algorithm|lstlisting)\.(?:caption\.)?([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)/i.exec(link.dest);
-    if (m?.[1]) return m[1];
+    if (/\.caption\./i.test(link.dest)) return null;
+    const m = /^(?:sub)?(?:fig(?:ure)?|tab(?:le)?|tbl|algorithm|lstlisting)\*?[.:]((?:[A-Z]\.?)?\d+(?:\.\d+)*[a-z]?)$/i.exec(link.dest);
+    if (m) return m[1]!;
   }
   return link.label || null;
 }
@@ -207,19 +237,19 @@ function findReferenceBlock(candidates: readonly PreviewBlock[], targetX: number
   return best;
 }
 
-const escRE = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const plain = (text = "") => text.replace(/<\/?(?:b|i|u|code|c(?:=#[\da-f]+)?)>/gi, "").trim();
+const captionPrefix = /^(Figure|Fig\.|Table|Algorithm|Listing)\s*((?:[A-Z]\.?)?\d+(?:\.\d+)?[a-z]?)\b/i;
 
-function captionMatchesLabel(text: string | undefined, kind: "figure" | "table", label: string | null | undefined): boolean {
-  if (!text || !label) return false;
-  const prefix = kind === "table" ? "Table" : "(?:Figure|Fig\\.|Algorithm|Listing)";
-  const exact = new RegExp(`^${prefix}\\s*${escRE(label)}(?![0-9.])`, "i");
-  if (exact.test(text.trim())) return true;
-  // Subfigure label like "3a" -> match caption "Figure 3".
-  const base = label.replace(/[a-z]$/i, "");
-  if (base && base !== label) {
-    return new RegExp(`^${prefix}\\s*${escRE(base)}(?![0-9.])`, "i").test(text.trim());
-  }
-  return false;
+function captionInfo(b: PreviewBlock, label?: string | null) {
+  if (b.kind !== "caption" && b.kind !== "text") return null;
+  const text = plain(b.text);
+  const m = captionPrefix.exec(text);
+  if (!m) return null;
+  const exact = !!label && [label, label.replace(/[a-z]$/i, "")].some((l) => l.toLowerCase() === m[2]!.toLowerCase());
+  const rest = text.slice(m[0].length).trim();
+  if (b.kind === "text" && !/^[:.\-–—]/.test(rest) &&
+      (/^[a-z]/.test(rest) || (!/^<b>/i.test(b.text?.trim() ?? "") && !(exact && /^[A-Z]/.test(rest))))) return null;
+  return { kind: /^table/i.test(m[1]!) ? "table" : "figure", exact };
 }
 
 function spansBothColumns(b: PreviewBlock, cols: Columns, pageW: number): boolean {
@@ -250,23 +280,22 @@ function findCaptionBlock(
   pageW: number,
   pageH: number,
 ): PreviewBlock | null {
-  const below = blocks
-    .filter((b) => b.kind === "caption" && b.y + b.h >= targetY - 4 && b.y - targetY <= pageH * 0.65)
-    .sort((a, b) => a.y - b.y);
-  if (!below.length) return null;
-
-  const compat = below.filter((b) => captionCompatible(b, cols, targetX, pageW));
-  if (label) {
-    const labelCompat = compat.find((b) => captionMatchesLabel(b.text, kind, label));
-    if (labelCompat) return labelCompat;
-    const labelAny = below.find((b) => captionMatchesLabel(b.text, kind, label));
-    if (labelAny) return labelAny;
+  let best: PreviewBlock | null = null;
+  let score = Infinity;
+  for (const b of blocks) {
+    if (bottom(b) < targetY - 4 || b.y - targetY > pageH * 0.92) continue;
+    const info = b.kind === "caption" && !b.text ? { kind, exact: false } : captionInfo(b, label);
+    if (info?.kind !== kind) continue;
+    // Exact number, compatible column, layout caption, then nearest anchor.
+    const rank = (info.exact ? 0 : 8) + (captionCompatible(b, cols, targetX, pageW) ? 0 : 4)
+      + (b.kind === "caption" ? 0 : 2);
+    const distance = rank * pageH + Math.abs(b.y - targetY);
+    if (distance < score) {
+      score = distance;
+      best = b;
+    }
   }
-  // Prefer a caption matching the kind prefix (e.g. "Figure" vs "Table") in the same column.
-  const kindRE = kind === "table" ? /^Table\b/i : /^(?:Figure|Fig\.|Algorithm|Listing)\b/i;
-  const kindCompat = compat.find((b) => b.text && kindRE.test(b.text.trim()));
-  if (kindCompat) return kindCompat;
-  return compat[0] ?? below[0] ?? null;
+  return best;
 }
 
 function columnSpanFor(cols: Columns, blocks: readonly PreviewBlock[], targetX: number | null, targetY: number): [number, number] {
@@ -298,7 +327,7 @@ function columnSpanFor(cols: Columns, blocks: readonly PreviewBlock[], targetX: 
 
 export function figureCaption(input: CropInput): PreviewBlock | null {
   const { blocks, pageW, pageH, targetX, targetY, label } = input;
-  return findCaptionBlock(blocks, detectColumns(blocks, pageW), "figure", label, targetX, targetY, pageW, pageH);
+  return findCaptionBlock(blocks, detectColumns(blocks, pageW), input.kind === "table" ? "table" : "figure", label, targetX, targetY, pageW, pageH);
 }
 
 /** A first-page teaser can precede the first paragraph retained by layout.
@@ -307,13 +336,12 @@ export function captionFromLines(
   lines: readonly { x0: number; x1: number; top: number; bottom: number; size: number; text: string }[],
   targetY: number,
 ): PreviewBlock | null {
-  const prefix = /^\s*(?:Figure|Fig\.)\s*\d+\b/i;
-  const index = lines.findIndex((l) => Math.abs(l.top - targetY) <= 14 && prefix.test(l.text));
+  const index = lines.findIndex((l) => Math.abs(l.top - targetY) <= 14 && captionPrefix.test(plain(l.text)));
   const first = lines[index];
   if (!first) return null;
   let right = first.x1, end = first.bottom;
   for (const l of lines.slice(index + 1)) {
-    if (l.top - end > first.size * 0.65 || prefix.test(l.text) || /^\s*abstract\b/i.test(l.text)) break;
+    if (l.top - end > first.size * 0.65 || captionPrefix.test(plain(l.text)) || /^\s*abstract\b/i.test(l.text)) break;
     if (Math.abs(l.x0 - first.x0) > first.size * 2 || Math.abs(l.size - first.size) > 1) continue;
     right = Math.max(right, l.x1);
     end = Math.max(end, l.bottom);
@@ -358,7 +386,7 @@ function inPlot(b: PreviewBlock, visuals: readonly Rect[]) {
   return next - prev <= FIGURE_GAP;
 }
 
-function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, targetY: number): Rect | null {
+function figureBounds(input: CropInput, cols: Columns, cap: PreviewBlock | null, targetY: number): Rect | null {
   const { blocks, pageW, pageH, targetX, visuals: all = [] } = input;
   const top = cap?.y ?? targetY;
   const end = cap ? bottom(cap) : targetY;
@@ -396,13 +424,21 @@ function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, t
   let ceiling = 0, floor = pageH;
   for (const b of blocks) {
     if (b === cap || b.x >= x1 - 4 || b.x + b.w <= x0 + 4) continue;
-    if (b.kind !== "heading" && b.kind !== "caption" &&
+    if (b.kind !== "heading" && b.kind !== "caption" && !captionInfo(b) &&
         !((b.kind === "text" || b.kind === "reference") && !inPlot(b, visuals))) continue;
     if (bottom(b) <= top) ceiling = Math.max(ceiling, bottom(b));
     if (b.y >= end) floor = Math.min(floor, b.y);
   }
 
   let panels = adjacentPanels(visuals, top, ceiling, true);
+  // A preceding table's horizontal rules can be within the panel gap.
+  if (blocks.some(b => captionInfo(b)?.kind === "table" && b.y < top)) {
+    const firstImage = panels.filter(v => v.h > 24);
+    if (firstImage.length) {
+      const edge = Math.min(...firstImage.map(v => v.y));
+      panels = panels.filter(v => v.y >= edge);
+    }
+  }
   const above = panels.length > 0;
   if (!cap) {
     // Without a caption a lone rule is weak evidence. Preserve the usual
@@ -413,6 +449,11 @@ function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, t
     panels = adjacentPanels(visuals, end, floor, false);
   }
 
+  // The column is a search window. Use actual panel and caption widths for zoomed jumps.
+  if (cap && panels.length) {
+    x0 = cap.x;
+    x1 = right(cap);
+  }
   let y0 = Math.min(top, targetY), y1 = end;
   for (const v of panels) {
     y0 = Math.min(y0, v.y);
@@ -420,26 +461,144 @@ function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, t
     x0 = Math.min(x0, v.x);
     x1 = Math.max(x1, v.x + v.w);
   }
-  const maxHeight = pageH * MAX_FLOAT_HEIGHT_RATIO;
-  if (!panels.length) {
-    y0 = ceiling > 0 ? Math.max(ceiling, y1 - maxHeight) : Math.max(0, top - pageH * DEFAULT_HEIGHT_RATIO);
+  if (!panels.length) y0 = ceiling || Math.max(0, top - pageH * DEFAULT_HEIGHT_RATIO);
+  return clampRect(Math.max(minX, x0), y0, Math.min(maxX, x1), y1, pageW, pageH);
+}
+
+const right = (r: Rect) => r.x + r.w;
+const rule = (r: Rect) => r.h <= 4 && r.w > 30;
+
+function tableBounds(input: CropInput, cap: PreviewBlock, visuals: Rect[]): Rect | null {
+  const { pageH, pageW, blocks, targetY } = input;
+  let left = 0, limit = pageW;
+  // A short centred title alone tells us nothing about the table width.
+  // Only clip at a neighbouring column when it actually overlaps the title.
+  for (const b of blocks) {
+    if (b === cap || bottom(b) <= cap.y || b.y >= bottom(cap) || b.kind === "cell") continue;
+    if (right(b) <= cap.x) left = Math.max(left, right(b));
+    if (b.x >= right(cap)) limit = Math.min(limit, b.x);
   }
-  // Drop padding before trimming the caption end on tall figures.
-  const pad = Math.max(0, Math.min(PAD_Y, (maxHeight - (y1 - y0)) / 2));
-  y0 = Math.max(ceiling, y0 - pad);
-  y1 = Math.min(floor, y1 + pad);
-  if (y1 - y0 > maxHeight) {
-    if (above || !panels.length) y1 = y0 + maxHeight;
-    else y0 = y1 - maxHeight;
+  const overlaps = (b: Rect) => b.x < limit - 4 && right(b) > left + 4;
+  let floor = pageH, ceiling = 0;
+  const cells: Rect[] = [];
+  const rows: Rect[] = [];
+  for (const b of blocks) {
+    if (b === cap || !overlaps(b)) continue;
+    if (b.kind === "cell") {
+      cells.push(b);
+      continue;
+    }
+    // A column of values or a misclassified row between rules isn't prose.
+    const title = captionInfo(b) || (b.kind === "caption" && !/^\([a-z]\)/i.test(plain(b.text)));
+    const prose = b.kind === "reference" || (b.kind === "text" && b.w > (limit - left) * 0.56 && b.h > 22);
+    const heading = b.kind === "heading" && !/^(?:\d+\s|\([a-z]\))/i.test(plain(b.text));
+    // Some table headers are classified as section headings. A short label
+    // immediately between two matching rules is part of the table.
+    if (heading && visuals.some(v => rule(v) && bottom(v) <= b.y && b.y - bottom(v) <= 12 &&
+        v.x < right(b) && right(v) > b.x && visuals.some(r => rule(r) &&
+        r.y >= bottom(b) && r.y - bottom(b) <= 12 && Math.abs(r.x - v.x) < 6 && Math.abs(r.w - v.w) < 6))) continue;
+    if (!title && !prose && !heading) {
+      if (b.kind === "text" && b.h <= 18) rows.push(b);
+      continue;
+    }
+    if (bottom(b) <= cap.y) ceiling = Math.max(ceiling, bottom(b));
+    if (b.y >= bottom(cap)) floor = Math.min(floor, b.y);
   }
-  const padX = minX > 0 || maxX < pageW ? 0 : PAD_X;
-  return clampRect(Math.max(minX, x0 - padX), y0, Math.min(maxX, x1 + padX), y1, pageW, pageH);
+
+  const marks = visuals.filter((v) => overlaps(v) && v.w > 30 && v.x >= left - 4 && right(v) <= limit + 4);
+  function body(above: boolean, textOnly = false): Rect[] {
+    const start = above ? cap.y : bottom(cap);
+    const near = (r: Rect) => above ? -bottom(r) : r.y;
+    const far = (r: Rect) => above ? -r.y : bottom(r);
+    const origin = above ? -start : start;
+    const eligible = (r: Rect) => near(r) >= origin - (above ? 5 : Math.max(5, cap.h - 6)) && far(r) <= (above ? -ceiling : floor) + 3;
+    const candidates = (textOnly ? rows : [...marks, ...cells]).filter(eligible).sort((a, b) => near(a) - near(b));
+    const found: Rect[] = [];
+    let edge = origin;
+    for (const r of candidates) {
+      const gap = near(r) - edge;
+      if (textOnly) {
+        if (gap > (found.length ? 8 : 16)) break;
+        found.push(r);
+        edge = Math.max(edge, far(r));
+        continue;
+      }
+      const aligned = found.some(v => Math.abs(v.x - r.x) < 8 && Math.abs(right(v) - right(r)) < 8);
+      const row = found.some(v => v.w > 30 && r.x >= v.x - 8 && right(r) <= right(v) + 8);
+      // Row shading can coalesce into one tall rectangle flush with a rule.
+      const shaded = r.h <= 90 && row && (gap <= 5 || candidates.some(v => rule(v) && Math.abs(near(v) - far(r)) <= 4));
+      if (r.h > 40 && !cells.includes(r) && !shaded) {
+        if (Math.abs(near(r) - origin) < 6 &&
+            candidates.some(v => rule(v) && (v.x >= right(r) || right(v) <= r.x))) continue;
+        break;
+      }
+      if (gap > FIGURE_GAP && !(aligned && r.h <= 24)) break;
+      found.push(r);
+      edge = Math.max(edge, far(r));
+    }
+    return found;
+  }
+  let parts = body(false);
+  if (!parts.length) parts = body(true);
+  if (!parts.length) parts = body(false, true);
+  if (!parts.length) parts = body(true, true);
+  if (!parts.length) return null;
+  // A side plot sharing the rows' vertical extent belongs to the table.
+  const end = Math.max(bottom(cap), ...parts.map(bottom));
+  for (const v of marks) {
+    if (v.h > 40 && Math.abs(v.y - bottom(cap)) < 6 && Math.abs(bottom(v) - end) < 18) parts.push(v);
+  }
+  return clampRect(Math.max(left, Math.min(cap.x, ...parts.map(p => p.x))),
+    Math.min(targetY, cap.y, ...parts.map(p => p.y)), Math.min(limit, Math.max(right(cap), ...parts.map(right))),
+    Math.max(end, ...parts.map(bottom)), pageW, pageH);
+}
+
+/** Physical bounds in page units. Only previews may trim these. */
+export function solveFloatBounds(input: CropInput): Rect | null {
+  const { kind, blocks, pageH, pageW, targetY } = input;
+  if (kind !== "figure" && kind !== "table") return null;
+  const cap = figureCaption(input);
+  const margin = Math.min(52, pageH * 0.07);
+  const visuals = (input.visuals ?? []).filter(v => !rule(v) || (v.y >= margin && v.y <= pageH - margin));
+  const cols = detectColumns(blocks, pageW);
+  if (cap && !needsFigureVisuals(cap, targetY)) {
+    // hypcap points to the top, sometimes a baseline inside the image.
+    const panels = visuals.filter(v => v.y >= targetY - 20 && bottom(v) <= cap.y + 4 &&
+      v.x < right(cap) && right(v) > cap.x && (kind === "table" || v.h > 4));
+    const [x0, x1] = spansBothColumns(cap, cols, pageW) ? [cols.contentLeft, cols.contentRight]
+      : cap.x < cols.mid ? cols.left! : cols.right!;
+    return clampRect(Math.min(cap.x, panels.length ? pageW : x0, ...panels.map(v => v.x)),
+      Math.min(targetY, ...panels.map(v => v.y)), Math.max(right(cap), panels.length ? 0 : x1, ...panels.map(right)),
+      bottom(cap), pageW, pageH);
+  }
+  if (kind === "table") return cap ? tableBounds(input, cap, visuals) : null;
+  return figureBounds({ ...input, visuals }, cols, cap, targetY);
+}
+
+function paddedFloat(input: CropInput, box: Rect) {
+  const max = input.pageH * MAX_FLOAT_HEIGHT_RATIO;
+  const pad = Math.max(0, Math.min(PAD_Y, (max - box.h) / 2));
+  let y = box.y - pad, end = bottom(box) + pad;
+  let padX = PAD_X;
+  const atCaption = needsFigureVisuals(figureCaption(input), input.targetY);
+  if (input.kind === "figure" && atCaption) {
+    for (const b of input.blocks) {
+      if (bottom(b) <= box.y) y = Math.max(y, bottom(b));
+      else if (b.y >= bottom(box)) end = Math.min(end, b.y);
+      else if (b.x >= right(box) || right(b) <= box.x) padX = 0;
+    }
+  }
+  if (end - y > max) {
+    if (input.targetY - box.y < 36 && atCaption) y = end - max;
+    else end = y + max;
+  }
+  return clampRect(box.x - padX, y, right(box) + padX, end, input.pageW, input.pageH);
 }
 
 /** computeCropBox computes the target PDF region (in top-left scale-1 page units)
  * to render inside the link preview popup. */
-export function computeCropBox(input: CropInput): Rect {
-  const { pageW, pageH, targetX, kind, label, blocks } = input;
+export function computeCropBox(input: CropInput, solved = solveFloatBounds(input)): Rect {
+  const { pageW, pageH, targetX, kind, blocks } = input;
   const targetY = Math.max(0, Math.min(pageH, input.targetY));
   if (!(pageW > 0 && pageH > 0)) return { x: 0, y: 0, w: 1, h: 1 };
 
@@ -470,51 +629,8 @@ export function computeCropBox(input: CropInput): Rect {
     }
   }
 
+  if (solved) return paddedFloat(input, solved);
   const cols = detectColumns(blocks, pageW);
-
-  // 2. A figure destination may point at the caption itself.
-  if (kind === "figure" || kind === "table") {
-    const cap = findCaptionBlock(blocks, cols, kind, label, targetX, targetY, pageW, pageH);
-    if (kind === "figure" && needsFigureVisuals(cap, targetY)) {
-      const crop = figureCrop(input, cols, cap, targetY);
-      if (crop) return crop;
-    }
-    if (cap) {
-      let x0: number;
-      let x1: number;
-      if (!cols.twoColumn || spansBothColumns(cap, cols, pageW)) {
-        x0 = Math.min(cols.contentLeft, cap.x);
-        x1 = Math.max(cols.contentRight, cap.x + cap.w);
-      } else {
-        const [cx0, cx1] = cap.x + cap.w / 2 < cols.mid ? cols.left! : cols.right!;
-        x0 = Math.min(cx0, cap.x);
-        x1 = Math.max(cx1, cap.x + cap.w);
-      }
-      const y0 = Math.min(targetY, cap.y);
-      let y1 = cap.y + cap.h;
-      // Top-captioned table: include contiguous table cell blocks below the caption
-      // (or fall back to the default height window so the table itself is visible).
-      if (kind === "table" && cap.y - targetY < 36) {
-        const cells = blocks
-          .filter((b) => b.kind === "cell" && b.y >= cap.y + cap.h - 4 && b.x + b.w > x0 - 12 && b.x < x1 + 12)
-          .sort((a, b) => a.y - b.y);
-        let bottom = y1;
-        let foundCell = false;
-        for (const c of cells) {
-          const maxGap = foundCell ? 28 : 40;
-          if (c.y - bottom > maxGap) break;
-          foundCell = true;
-          bottom = Math.max(bottom, c.y + c.h);
-          x0 = Math.min(x0, c.x);
-          x1 = Math.max(x1, c.x + c.w);
-        }
-        if (foundCell) y1 = bottom;
-        else if (y1 - y0 < pageH * 0.15) y1 = Math.max(y1, y0 + pageH * DEFAULT_HEIGHT_RATIO);
-      }
-      if (y1 - y0 > pageH * MAX_FLOAT_HEIGHT_RATIO) y1 = y0 + pageH * MAX_FLOAT_HEIGHT_RATIO;
-      return clampRect(x0 - PAD_X, y0 - PAD_Y, x1 + PAD_X, y1 + PAD_Y, pageW, pageH);
-    }
-  }
 
   // 3. Section / Appendix / Equation / Footnote / Other (and captionless fallback):
   //    fixed-height window (~30% of page height) in the target's column.

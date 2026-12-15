@@ -2,7 +2,7 @@
 // panes locked on the same frame during wheel/trackpad scrolling, and syncs
 // non-wheel scrolling (scrollbar, keyboard, find, jump) synchronously without
 // extra rAF/await hops when both panes are ready at the same scale.
-import { clamp } from "./geom";
+import { clamp, type Rect } from "./geom";
 import type { ViewState } from "./pdfview";
 
 /** Pixel height of one line for DOM_DELTA_LINE wheel events (matches zoom.ts). */
@@ -29,6 +29,31 @@ export interface ScrollLayout {
   readonly clientHeight: number;
   readonly maxScrollTop: number;
   readonly maxScrollLeft: number;
+}
+
+export interface FloatTarget {
+  page: number;
+  pageW: number;
+  pageH: number;
+  box: Rect;
+}
+
+/** PDF units include neither the viewer zoom nor the CSS DPI conversion. */
+export function computeCenteredScroll(
+  box: Rect, { pageW, pageH }: Pick<FloatTarget, "pageW" | "pageH">,
+  m: Pick<PageMetric, "top" | "left" | "width" | "height">,
+  { clientWidth, clientHeight, maxScrollTop, maxScrollLeft }: Omit<ScrollLayout, "page" | "pages">,
+  margin = Math.min(24, Math.round(clientHeight * 0.04)),
+) {
+  function position(start: number, length: number, scale: number, offset: number, size: number, max: number) {
+    const pixels = length * scale;
+    const inset = pixels <= size - 2 * margin ? (size - pixels) / 2 : margin;
+    return clamp(offset + start * scale - inset, 0, max);
+  }
+  return {
+    scrollTop: position(box.y, box.h, m.height / pageH, m.top, clientHeight, maxScrollTop),
+    scrollLeft: m.width <= clientWidth ? 0 : position(box.x, box.w, m.width / pageW, m.left, clientWidth, maxScrollLeft),
+  };
 }
 
 /** Minimal surface of a PdfView needed by SplitScrollSync (keeps unit tests DOM-free). */
@@ -245,6 +270,31 @@ export class SplitScrollSync<T extends SyncableView = SyncableView> {
       this.syncing = false;
     }
     return true;
+  }
+
+  /** Equal panes can follow normally. Unequal panes need independent
+   * centres, and the driver's queued scroll must not undo that write. */
+  followFloat(view: T, target: FloatTarget) {
+    if (!this.active || this.currentDriver !== view || this.syncing) return;
+    const other = this.other(view);
+    const layout = other.scrollLayout();
+    const m = layout?.page(target.page);
+    this.clearTransient();
+    if (!other.isReady || !layout || !m ||
+        (view.el.clientWidth === other.el.clientWidth && view.el.clientHeight === other.el.clientHeight &&
+         view.scrollLayout()?.page(target.page)?.height === m.height)) {
+      this.follow(view);
+      return;
+    }
+    this.syncing = true;
+    try {
+      this.wheelAck = { view, top: view.el.scrollTop, left: view.el.scrollLeft };
+      const pos = computeCenteredScroll(target.box, target, m, layout);
+      other.el.scrollTop = pos.scrollTop;
+      other.el.scrollLeft = pos.scrollLeft;
+    } finally {
+      this.syncing = false;
+    }
   }
 
   /** Syncs the partner pane when `view` scrolls via a non-wheel path

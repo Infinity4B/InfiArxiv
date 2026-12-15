@@ -39,6 +39,7 @@ import { SplitDivider } from "./splitdivider";
 import { SplitScrollSync } from "./splitsync";
 import { capturePageClientRect, startRegionSnip, type SnipResult } from "./snip";
 import { SelectPress, inSight, popoverPlace, pressedView } from "./selpopover";
+import { FloatBoundsStore } from "./floatbounds";
 import { LinkPreviewer } from "./linkpreviewer";
 import type { TabSnapshot } from "./tabs";
 
@@ -50,8 +51,9 @@ export class Reader {
   private notice: HTMLElement;
   private body: HTMLElement;
   private stage: HTMLElement;
-  private left = new PdfView();
-  private right = new PdfView();
+  private bounds = new FloatBoundsStore(() => this.doc);
+  private left = new PdfView(this.bounds);
+  private right = new PdfView(this.bounds);
   /** The per-paper history of jumps (links, outline, page numbers). */
   private history = new NavHistory<ViewState>();
   /** The outline panel shown beside the pages when the PDF has bookmarks. */
@@ -61,7 +63,7 @@ export class Reader {
   private ovLeft = new Overlay((n) => this.left.pageDiv(n), this.left.links);
   private ovRight = new Overlay((n) => this.right.pageDiv(n), this.right.links);
   /** Zotero-style hover preview for internal PDF links (#156). */
-  private linkPreview = new LinkPreviewer(() => this.doc);
+  private linkPreview = new LinkPreviewer(this.bounds);
   /** Split view's paired paragraphs and its divider (#80). */
   private pairing = new SplitPairing([
     { el: this.left.el, pageDiv: (n) => this.left.pageDiv(n) },
@@ -298,7 +300,15 @@ export class Reader {
       view.onLayerRendered = (page, div) => overlay.syncCovered(page, div);
       overlay.onStripChange = (pages, immediate) => view.syncStripped(pages, immediate);
       view.onStretch = (ms) => overlay.hold(ms);
-      view.onUserInput = () => this.scrollSync.setDriver(view);
+      view.onUserInput = () => {
+        this.other(view).cancelJump();
+        this.scrollSync.setDriver(view);
+      };
+      view.onFloatJump = (target, pdf) => {
+        if (this.mode !== "split" || this.away || this.other(view).document !== view.document) return;
+        this.other(view).prepareFloatPage(target.page, pdf);
+        this.scrollSync.followFloat(view, target);
+      };
       view.onWheelScroll = (dx, dy) => this.scrollSync.handleWheel(view, dx, dy);
       view.onJump = (from) => {
         this.scrollSync.setDriver(view);
@@ -2006,8 +2016,8 @@ export class Reader {
   private async goToOutlineDest(dest: string | unknown[]) {
     if (!this.paper || !this.left.document) return;
     this.scrollSync.setDriver(this.left);
-    await this.left.goToDest(dest);
-    if (this.mode === "split" && this.right.document) void this.syncView(this.left);
+    const centered = await this.left.goToDest(dest);
+    if (!centered && this.mode === "split" && this.right.document) void this.syncView(this.left);
     this.syncOutline();
   }
 

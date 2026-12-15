@@ -1,3 +1,7 @@
+import { FloatBoundsStore } from "./floatbounds";
+import { NavHistory } from "./navigation";
+import type { TranslationDoc } from "./overlay";
+import type { ViewState } from "./pdfview";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // PdfView without a web view: pdf.js, its viewer and the page's DOM are
@@ -257,7 +261,7 @@ vi.mock("pdfjs-dist/web/pdf_viewer.mjs", () => {
   return { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer };
 });
 vi.mock("./mygo", () => ({ LibraryService: { openExternal: async () => {} } }));
-vi.mock("./pagetext", () => ({ pageLinks: async () => [], pageLinksResult: async () => ({ links: [], dropped: [] }) }));
+vi.mock("./pagetext", () => ({ visualBoundsOf: () => [], pageLinks: async () => [], pageLinksResult: async () => ({ links: [], dropped: [] }) }));
 vi.mock("./ui", () => ({
   h: () => {
     const listeners = new Map<string, ((e: unknown) => void)[]>();
@@ -712,8 +716,8 @@ describe("PdfView.imageCoords", () => {
 });
 
 describe("PdfView wheel scroll, cached layout, and sync setViewState (#164)", () => {
-  async function openedReady() {
-    const view = new PdfView();
+  async function openedReady(bounds?: FloatBoundsStore) {
+    const view = new PdfView(bounds);
     // h() creates viewerEl first, then container el.
     const viewerEl = elements[elements.length - 2]!;
     const el = elements[elements.length - 1]!;
@@ -743,6 +747,103 @@ describe("PdfView wheel scroll, cached layout, and sync setViewState (#164)", ()
     viewer.bus.dispatch("pagesinit", {});
     return { view, el, viewerEl, viewer, resized, pages };
   }
+
+  async function floatView() {
+    const cap = { x: 50, w: 500, y: 280, h: 20, text: "Figure 2: Diagram", kind: "caption" };
+    const store = new FloatBoundsStore(() => ({ byPage: new Map([[2, [cap]]]) }) as TranslationDoc);
+    const dest = [1, { name: "XYZ" }, 50, 700, null];
+    nextDests["figure.2"] = dest;
+    const ready = await openedReady(store);
+    const doc = ready.view.document!;
+    const getOperatorList = vi.fn(async () => ({ fnArray: [], argsArray: [] }));
+    const pdf = await doc.getPage(2);
+    Object.assign(pdf, { getOperatorList });
+    vi.spyOn(doc, "getPage").mockResolvedValue(pdf);
+    const link = { dest, id: "a", label: "2", text: "2", pre: "Figure ", post: "", rect: cap };
+    return { ...ready, store, doc, getOperatorList, link, ls: linkServices.at(-1)! };
+  }
+
+  it("centres original annotations and translated links on the preview's cached region and restores history", async () => {
+    const { view, el, store, doc, link, ls, getOperatorList } = await floatView();
+    const target = await store.resolveTarget(doc, view, link.dest);
+    await store.resolveFloatBox(doc, link, target!);
+    const history = new NavHistory<ViewState>();
+    view.onJump = from => history.push(from);
+    el.scrollTop = 112;
+    const anchor = { classList: { contains: () => false }, dataset: { annotationId: "a" },
+      closest: () => ({ dataset: { pageNumber: "1" } }) };
+    view.links.of = async () => [link];
+    view.links.dropped = async () => [];
+    vi.stubGlobal("window", { getSelection: () => ({ isCollapsed: true }) });
+    el.dispatch("click", { target: { closest: (s: string) => s.includes("annotationLayer") ? anchor : null } });
+    await ls.goToDestination(link.dest);
+    expect(el.scrollTop).toBe(576);
+    await view.setViewState(history.back(view.viewState)!, false);
+    expect(el.scrollTop).toBeCloseTo(112);
+    await view.setViewState(history.forward(view.viewState)!, false);
+    expect(el.scrollTop).toBeCloseTo(576);
+    el.scrollTop = 18;
+    view.links.follow(link);
+    await flush();
+    expect(el.scrollTop).toBe(576);
+    expect(getOperatorList).toHaveBeenCalledTimes(1);
+    expect(ls.log).toEqual([]);
+  });
+
+  it("binds a heterogeneous page before measuring the destination", async () => {
+    const { view, el, viewer, pages } = await floatView();
+    const div = pages[1]!;
+    viewer.pageViews[1] = { id: 2, div, setPdfPage: () => { div.offsetHeight = 1200; } };
+    await view.goToDest("figure.2");
+    expect(el.scrollTop).toBe(676);
+  });
+
+  it("forwards excluded links synchronously without page analysis", async () => {
+    const { view, ls, getOperatorList, doc } = await floatView();
+    for (const dest of ["section.3", "cite.1", "equation.1", "algorithm.1", "lstlisting.1", "Hfootnote.2"]) {
+      void view.goToDest(dest);
+      expect(ls.log.at(-1)).toBe("dest " + dest);
+    }
+    expect(doc.getDestination).not.toHaveBeenCalled();
+    expect(getOperatorList).not.toHaveBeenCalled();
+  });
+
+  it.each(["page", "dest", "input", "zoom", "state", "close"])("drops a pending solve on %s", async action => {
+    const { view, el, ls, getOperatorList } = await floatView();
+    const pending = deferred<{ fnArray: never[]; argsArray: never[] }>();
+    getOperatorList.mockReturnValue(pending.promise);
+    const jump = view.goToDest("figure.2");
+    await flush();
+    expect(getOperatorList).toHaveBeenCalledOnce();
+    if (action === "page") view.goToPage(2);
+    if (action === "dest") await view.goToDest("cite.1");
+    if (action === "input") el.dispatch("pointerdown", {});
+    if (action === "zoom") view.scale = 2;
+    if (action === "state") await view.setViewState(view.viewState);
+    if (action === "close") await view.close();
+    el.scrollTop = 40;
+    pending.resolve({ fnArray: [], argsArray: [] });
+    await jump;
+    expect(el.scrollTop).toBe(40);
+    expect(ls.log).not.toContain("dest figure.2");
+  });
+
+  it.each(["error", "timeout", "missing"])("falls back exactly once on %s", async action => {
+    const { view, ls, el, getOperatorList } = await floatView();
+    vi.useFakeTimers();
+    try {
+      if (action === "error") getOperatorList.mockRejectedValue(new Error("bad PDF"));
+      if (action === "timeout") getOperatorList.mockReturnValue(new Promise(() => {}));
+      const dest = action === "missing" ? "table.9" : "figure.2";
+      const jump = view.goToDest(dest);
+      await vi.advanceTimersByTimeAsync(501);
+      await jump;
+      expect(ls.log).toEqual(["dest " + dest]);
+      expect(el.scrollTop).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("delegates plain wheel to onWheelScroll with pixel deltas and preserves ⌘/ctrl pinch zoom", async () => {
     const { view, el } = await openedReady();
