@@ -45,6 +45,7 @@ interface CropInput {
   kind: TargetKind;
   label?: string | null;
   blocks: readonly PreviewBlock[];
+  visuals?: readonly Rect[];
 }
 
 export const SHOW_DELAY_MS = 300;
@@ -295,6 +296,146 @@ function columnSpanFor(cols: Columns, blocks: readonly PreviewBlock[], targetX: 
   return [cols.contentLeft, cols.contentRight];
 }
 
+export function figureCaption(input: CropInput): PreviewBlock | null {
+  const { blocks, pageW, pageH, targetX, targetY, label } = input;
+  return findCaptionBlock(blocks, detectColumns(blocks, pageW), "figure", label, targetX, targetY, pageW, pageH);
+}
+
+/** A first-page teaser can precede the first paragraph retained by layout.
+ * Recover its lines for this preview only, stopping before the abstract. */
+export function captionFromLines(
+  lines: readonly { x0: number; x1: number; top: number; bottom: number; size: number; text: string }[],
+  targetY: number,
+): PreviewBlock | null {
+  const prefix = /^\s*(?:Figure|Fig\.)\s*\d+\b/i;
+  const index = lines.findIndex((l) => Math.abs(l.top - targetY) <= 14 && prefix.test(l.text));
+  const first = lines[index];
+  if (!first) return null;
+  let right = first.x1, end = first.bottom;
+  for (const l of lines.slice(index + 1)) {
+    if (l.top - end > first.size * 0.65 || prefix.test(l.text) || /^\s*abstract\b/i.test(l.text)) break;
+    if (Math.abs(l.x0 - first.x0) > first.size * 2 || Math.abs(l.size - first.size) > 1) continue;
+    right = Math.max(right, l.x1);
+    end = Math.max(end, l.bottom);
+  }
+  return { kind: "caption", text: first.text, x: first.x0, y: first.top, w: right - first.x0, h: end - first.top };
+}
+
+export function needsFigureVisuals(cap: PreviewBlock | null, targetY: number): boolean {
+  return !cap || cap.y - targetY < 36;
+}
+
+const FIGURE_GAP = 48;
+const bottom = (r: Rect) => r.y + r.h;
+
+/** Walk from the caption outwards. The next panel can be separated from
+ * the previous one by a row of subfigure labels. */
+function adjacentPanels(visuals: readonly Rect[], start: number, limit: number, above: boolean): Rect[] {
+  const candidates = visuals.filter((v) => above
+    ? v.y >= limit - 4 && bottom(v) <= start + 6 && v.y < start
+    : bottom(v) <= limit + 4 && v.y >= start - 6 && bottom(v) > start);
+  candidates.sort((a, b) => above ? bottom(b) - bottom(a) : a.y - b.y);
+  const panels: Rect[] = [];
+  let edge = start;
+  for (const v of candidates) {
+    if ((above ? edge - bottom(v) : v.y - edge) > FIGURE_GAP) break;
+    panels.push(v);
+    edge = above ? Math.min(edge, v.y) : Math.max(edge, bottom(v));
+  }
+  return panels;
+}
+
+// Plot text is sometimes classified as prose. Keep it inside a form
+// or between two consecutive panels, never across a heading or caption.
+function inPlot(b: PreviewBlock, visuals: readonly Rect[]) {
+  let prev = -Infinity, next = Infinity;
+  for (const v of visuals) {
+    if (v.x >= b.x + b.w || v.x + v.w <= b.x) continue;
+    if (v.y <= b.y + 2 && bottom(v) >= bottom(b) - 2 && v.x <= b.x + 4 && v.x + v.w >= b.x + b.w - 4) return true;
+    if (bottom(v) <= b.y + 2) prev = Math.max(prev, bottom(v));
+    if (v.y >= bottom(b) - 2) next = Math.min(next, v.y);
+  }
+  return next - prev <= FIGURE_GAP;
+}
+
+function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, targetY: number): Rect | null {
+  const { blocks, pageW, pageH, targetX, visuals: all = [] } = input;
+  const top = cap?.y ?? targetY;
+  const end = cap ? bottom(cap) : targetY;
+  const span = cols.contentRight - cols.contentLeft;
+  let [x0, x1] = cap ? [cols.contentLeft, cols.contentRight] : columnSpanFor(cols, blocks, targetX, targetY);
+  let minX = 0, maxX = pageW;
+  if (cap) {
+    const center = cap.x + cap.w / 2;
+    const narrow = cap.w < span * 0.54 && Math.abs(center - cols.mid) > span * 0.08;
+    const left = center < cols.mid;
+    if (narrow && cols.twoColumn) {
+      // A short caption can label several panels across its entire column.
+      [x0, x1] = left ? cols.left! : cols.right!;
+      if (left) maxX = cols.mid;
+      else minX = cols.mid;
+    } else if (narrow) {
+      // Require prose beside the caption or its image before treating it
+      // as a wrapfigure. Stop expansion at the prose edge.
+      const aligned = all.filter((v) => v.x < cap.x + cap.w && v.x + v.w > cap.x);
+      const panels = adjacentPanels(aligned, top, 0, true);
+      for (const b of blocks) {
+        if (b.kind !== "text" && b.kind !== "reference") continue;
+        if (left ? b.x < cap.x + cap.w : b.x + b.w > cap.x) continue;
+        const besideCaption = b.y < end && bottom(b) > top;
+        if (!besideCaption && !panels.some((v) => v.y < bottom(b) && bottom(v) > b.y)) continue;
+        if (inPlot(b, all)) continue;
+        if (left) maxX = Math.min(maxX, b.x);
+        else minX = Math.max(minX, b.x + b.w);
+      }
+    }
+    x0 = Math.max(minX, Math.min(x0, cap.x));
+    x1 = Math.min(maxX, Math.max(x1, cap.x + cap.w));
+  }
+  const visuals = all.filter((v) => v.x < x1 && v.x + v.w > x0);
+  let ceiling = 0, floor = pageH;
+  for (const b of blocks) {
+    if (b === cap || b.x >= x1 - 4 || b.x + b.w <= x0 + 4) continue;
+    if (b.kind !== "heading" && b.kind !== "caption" &&
+        !((b.kind === "text" || b.kind === "reference") && !inPlot(b, visuals))) continue;
+    if (bottom(b) <= top) ceiling = Math.max(ceiling, bottom(b));
+    if (b.y >= end) floor = Math.min(floor, b.y);
+  }
+
+  let panels = adjacentPanels(visuals, top, ceiling, true);
+  const above = panels.length > 0;
+  if (!cap) {
+    // Without a caption a lone rule is weak evidence. Preserve the usual
+    // downward window when the destination could be a top anchor.
+    if (!panels.some((v) => v.h >= 12 && v.w >= 12) ||
+        adjacentPanels(visuals, end, floor, false).some((v) => v.h >= 12 && v.w >= 12)) return null;
+  } else if (!above) {
+    panels = adjacentPanels(visuals, end, floor, false);
+  }
+
+  let y0 = Math.min(top, targetY), y1 = end;
+  for (const v of panels) {
+    y0 = Math.min(y0, v.y);
+    y1 = Math.max(y1, bottom(v));
+    x0 = Math.min(x0, v.x);
+    x1 = Math.max(x1, v.x + v.w);
+  }
+  const maxHeight = pageH * MAX_FLOAT_HEIGHT_RATIO;
+  if (!panels.length) {
+    y0 = ceiling > 0 ? Math.max(ceiling, y1 - maxHeight) : Math.max(0, top - pageH * DEFAULT_HEIGHT_RATIO);
+  }
+  // Drop padding before trimming the caption end on tall figures.
+  const pad = Math.max(0, Math.min(PAD_Y, (maxHeight - (y1 - y0)) / 2));
+  y0 = Math.max(ceiling, y0 - pad);
+  y1 = Math.min(floor, y1 + pad);
+  if (y1 - y0 > maxHeight) {
+    if (above || !panels.length) y1 = y0 + maxHeight;
+    else y0 = y1 - maxHeight;
+  }
+  const padX = minX > 0 || maxX < pageW ? 0 : PAD_X;
+  return clampRect(Math.max(minX, x0 - padX), y0, Math.min(maxX, x1 + padX), y1, pageW, pageH);
+}
+
 /** computeCropBox computes the target PDF region (in top-left scale-1 page units)
  * to render inside the link preview popup. */
 export function computeCropBox(input: CropInput): Rect {
@@ -331,9 +472,13 @@ export function computeCropBox(input: CropInput): Rect {
 
   const cols = detectColumns(blocks, pageW);
 
-  // 2. Figure / Table: from target point down to the matching caption's bottom.
+  // 2. A figure destination may point at the caption itself.
   if (kind === "figure" || kind === "table") {
     const cap = findCaptionBlock(blocks, cols, kind, label, targetX, targetY, pageW, pageH);
+    if (kind === "figure" && needsFigureVisuals(cap, targetY)) {
+      const crop = figureCrop(input, cols, cap, targetY);
+      if (crop) return crop;
+    }
     if (cap) {
       let x0: number;
       let x1: number;
