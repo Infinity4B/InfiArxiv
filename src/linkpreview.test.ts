@@ -214,6 +214,68 @@ describe("computeCropBox", () => {
     expect(crop.y + crop.h).toBeGreaterThanOrEqual(238.4);
   });
 
+  it("keeps a full-width figure above a short left-aligned caption", () => {
+    const blocks = [caption(260, 12, 108, 90), { kind: "text", x: 108, y: 300, w: 396, h: 100 }];
+    expect(detectColumns(blocks, pageW).twoColumn).toBe(false);
+    const crop = computeCropBox({
+      ...figure, targetY: 257, blocks, visuals: [{ x: 108, y: 90, w: 396, h: 160 }],
+    });
+    expect(crop.x).toBeLessThanOrEqual(108);
+    expect(crop.x + crop.w).toBeGreaterThanOrEqual(504);
+    expect(crop.y).toBeLessThanOrEqual(90);
+  });
+
+  it("keeps both panels of a left-column figure without entering the right column", () => {
+    const blocks = [
+      caption(260, 12, 54, 90),
+      { kind: "text", x: 54, y: 300, w: 241, h: 100 },
+      { kind: "text", x: 318, y: 100, w: 240, h: 300 },
+    ];
+    expect(detectColumns(blocks, pageW).twoColumn).toBe(true);
+    const crop = computeCropBox({
+      ...figure, targetX: null, targetY: 257, blocks, visuals: [
+        { x: 54, y: 120, w: 100, h: 130 }, { x: 164, y: 90, w: 131, h: 160 },
+        { x: 318, y: 40, w: 240, h: 210 },
+      ],
+    });
+    expect(crop.x).toBeLessThanOrEqual(54);
+    expect(crop.x + crop.w).toBeGreaterThanOrEqual(295);
+    expect(crop.x + crop.w).toBeLessThanOrEqual(318);
+    expect(crop.y).toBeLessThanOrEqual(90);
+    expect(crop.y).toBeGreaterThan(40);
+  });
+
+  it("widens a short wrapfigure caption up to the adjacent prose", () => {
+    const blocks = [
+      caption(260, 12, 344, 90),
+      { kind: "text", x: 108, y: 98, w: 198, h: 146 },
+      { kind: "text", x: 108, y: 300, w: 396, h: 100 },
+    ];
+    expect(detectColumns(blocks, pageW).twoColumn).toBe(false);
+    const crop = computeCropBox({
+      ...figure, targetX: 350, targetY: 257, blocks,
+      visuals: [{ x: 314, y: 90, w: 190, h: 160 }],
+    });
+    expect(crop.x).toBeGreaterThanOrEqual(306);
+    expect(crop.x).toBeLessThanOrEqual(314);
+    expect(crop.x + crop.w).toBeGreaterThanOrEqual(504);
+    expect(crop.y).toBeLessThanOrEqual(90);
+  });
+
+  it("ignores plot labels but respects a reference beside the caption", () => {
+    const blocks = [
+      caption(260, 12, 108, 90),
+      { kind: "text", x: 220, y: 160, w: 60, h: 12 },
+      { kind: "reference", x: 312, y: 258, w: 192, h: 42 },
+    ];
+    const crop = computeCropBox({
+      ...figure, targetY: 257, blocks, visuals: [{ x: 108, y: 90, w: 196, h: 160 }],
+    });
+    expect(crop.x + crop.w).toBeGreaterThanOrEqual(304);
+    expect(crop.x + crop.w).toBeLessThanOrEqual(312);
+    expect(crop.y).toBeLessThanOrEqual(90);
+  });
+
   it("excludes the left paragraph beside a right wrapfigure (Figure 5)", () => {
     const crop = computeCropBox({
       ...figure, targetX: 357, targetY: 477.8,

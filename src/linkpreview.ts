@@ -345,40 +345,59 @@ function adjacentPanels(visuals: readonly Rect[], start: number, limit: number, 
   return panels;
 }
 
+// Plot text is sometimes classified as prose. Keep it inside a form
+// or between two consecutive panels, never across a heading or caption.
+function inPlot(b: PreviewBlock, visuals: readonly Rect[]) {
+  let prev = -Infinity, next = Infinity;
+  for (const v of visuals) {
+    if (v.x >= b.x + b.w || v.x + v.w <= b.x) continue;
+    if (v.y <= b.y + 2 && bottom(v) >= bottom(b) - 2 && v.x <= b.x + 4 && v.x + v.w >= b.x + b.w - 4) return true;
+    if (bottom(v) <= b.y + 2) prev = Math.max(prev, bottom(v));
+    if (v.y >= bottom(b) - 2) next = Math.min(next, v.y);
+  }
+  return next - prev <= FIGURE_GAP;
+}
+
 function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, targetY: number): Rect | null {
-  const { blocks, pageW, pageH, targetX } = input;
+  const { blocks, pageW, pageH, targetX, visuals: all = [] } = input;
   const top = cap?.y ?? targetY;
   const end = cap ? bottom(cap) : targetY;
   const span = cols.contentRight - cols.contentLeft;
-  const side = cap && cap.w < span * 0.54 && Math.abs(cap.x + cap.w / 2 - cols.mid) > span * 0.08;
-  let [x0, x1] = columnSpanFor(cols, blocks, targetX, targetY);
+  let [x0, x1] = cap ? [cols.contentLeft, cols.contentRight] : columnSpanFor(cols, blocks, targetX, targetY);
+  let minX = 0, maxX = pageW;
   if (cap) {
-    if (side) {
-      x0 = cap.x;
-      x1 = cap.x + cap.w;
-    } else {
-      x0 = Math.min(cols.contentLeft, cap.x);
-      x1 = Math.max(cols.contentRight, cap.x + cap.w);
+    const center = cap.x + cap.w / 2;
+    const narrow = cap.w < span * 0.54 && Math.abs(center - cols.mid) > span * 0.08;
+    const left = center < cols.mid;
+    if (narrow && cols.twoColumn) {
+      // A short caption can label several panels across its entire column.
+      [x0, x1] = left ? cols.left! : cols.right!;
+      if (left) maxX = cols.mid;
+      else minX = cols.mid;
+    } else if (narrow) {
+      // Require prose beside the caption or its image before treating it
+      // as a wrapfigure. Stop expansion at the prose edge.
+      const aligned = all.filter((v) => v.x < cap.x + cap.w && v.x + v.w > cap.x);
+      const panels = adjacentPanels(aligned, top, 0, true);
+      for (const b of blocks) {
+        if (b.kind !== "text" && b.kind !== "reference") continue;
+        if (left ? b.x < cap.x + cap.w : b.x + b.w > cap.x) continue;
+        const besideCaption = b.y < end && bottom(b) > top;
+        if (!besideCaption && !panels.some((v) => v.y < bottom(b) && bottom(v) > b.y)) continue;
+        if (inPlot(b, all)) continue;
+        if (left) maxX = Math.min(maxX, b.x);
+        else minX = Math.max(minX, b.x + b.w);
+      }
     }
+    x0 = Math.max(minX, Math.min(x0, cap.x));
+    x1 = Math.min(maxX, Math.max(x1, cap.x + cap.w));
   }
-  const visuals = (input.visuals ?? []).filter((v) => v.x < x1 && v.x + v.w > x0);
-  // Plot text is sometimes classified as prose. Keep it inside a form
-  // or between two consecutive panels, never across a heading or caption.
-  function inPlot(b: PreviewBlock) {
-    let prev = -Infinity, next = Infinity;
-    for (const v of visuals) {
-      if (v.x >= b.x + b.w || v.x + v.w <= b.x) continue;
-      if (v.y <= b.y + 2 && bottom(v) >= bottom(b) - 2 && v.x <= b.x + 4 && v.x + v.w >= b.x + b.w - 4) return true;
-      if (bottom(v) <= b.y + 2) prev = Math.max(prev, bottom(v));
-      if (v.y >= bottom(b) - 2) next = Math.min(next, v.y);
-    }
-    return next - prev <= FIGURE_GAP;
-  }
+  const visuals = all.filter((v) => v.x < x1 && v.x + v.w > x0);
   let ceiling = 0, floor = pageH;
   for (const b of blocks) {
     if (b === cap || b.x >= x1 - 4 || b.x + b.w <= x0 + 4) continue;
     if (b.kind !== "heading" && b.kind !== "caption" &&
-        !((b.kind === "text" || b.kind === "reference") && !inPlot(b))) continue;
+        !((b.kind === "text" || b.kind === "reference") && !inPlot(b, visuals))) continue;
     if (bottom(b) <= top) ceiling = Math.max(ceiling, bottom(b));
     if (b.y >= end) floor = Math.min(floor, b.y);
   }
@@ -398,10 +417,8 @@ function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, t
   for (const v of panels) {
     y0 = Math.min(y0, v.y);
     y1 = Math.max(y1, bottom(v));
-    if (!side) {
-      x0 = Math.min(x0, v.x);
-      x1 = Math.max(x1, v.x + v.w);
-    }
+    x0 = Math.min(x0, v.x);
+    x1 = Math.max(x1, v.x + v.w);
   }
   const maxHeight = pageH * MAX_FLOAT_HEIGHT_RATIO;
   if (!panels.length) {
@@ -415,7 +432,8 @@ function figureCrop(input: CropInput, cols: Columns, cap: PreviewBlock | null, t
     if (above || !panels.length) y1 = y0 + maxHeight;
     else y0 = y1 - maxHeight;
   }
-  return clampRect(side ? x0 : x0 - PAD_X, y0, side ? x1 : x1 + PAD_X, y1, pageW, pageH);
+  const padX = minX > 0 || maxX < pageW ? 0 : PAD_X;
+  return clampRect(Math.max(minX, x0 - padX), y0, Math.min(maxX, x1 + padX), y1, pageW, pageH);
 }
 
 /** computeCropBox computes the target PDF region (in top-left scale-1 page units)
