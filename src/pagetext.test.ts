@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TextItem } from "./layout";
-import { hexOf, inkItems, monoName, OPS, paintOf, rulesOf, type Glyph } from "./pagetext";
+import { hexOf, inkItems, monoName, OPS, paintOf, rulesOf, visualBoundsOf, type Glyph } from "./pagetext";
 
 // The viewport of a US Letter page at scale 1: PDF space to top-left.
 const T = [1, 0, 0, -1, 0, 792];
@@ -188,6 +188,49 @@ describe("paintOf: frames", () => {
       path(rect(100, 500, 100, 80)),
       [OPS.paintFormXObjectEnd],
     ))).toEqual([[100, 212, 150, 292, 1, 1, 0]]);
+  });
+});
+
+describe("visualBoundsOf", () => {
+  const boxes = (o: ReturnType<typeof list>, t = T) => visualBoundsOf(o.fns, o.args, t, 612, 792);
+
+  it.each([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject])(
+    "maps image operator %i through a rotated, offset viewport", (op) => {
+      expect(boxes(list([OPS.transform, [60, 0, 0, 40, 100, 200]], [op]), [0, 1, 1, 0, -20, -10]))
+        .toEqual([{ x: 180, y: 90, w: 40, h: 60 }]);
+    },
+  );
+
+  it("applies nested form matrices and CropBox offsets and restores the outer CTM", () => {
+    expect(boxes(list(
+      [OPS.paintFormXObjectBegin, [[2, 0, 0, 2, 50, 100], null]],
+      [OPS.paintFormXObjectBegin, [[1, 0, 0, 1, 10, 20], [0, 0, 100, 50]]],
+      path(rect(-20, -10, 160, 80)),
+      [OPS.paintFormXObjectEnd],
+      [OPS.paintFormXObjectEnd],
+      [OPS.paintFormXObjectBegin, [null, [310, 420, 390, 460]]],
+      [OPS.paintFormXObjectEnd],
+    ), [1, 0, 0, -1, -10, 812])).toEqual([
+      { x: 60, y: 572, w: 200, h: 100 },
+      { x: 300, y: 352, w: 80, h: 40 },
+    ]);
+  });
+
+  it("keeps thin curves and merges adjacent marks, skipping transparent paint and page backgrounds", () => {
+    expect(boxes(list(
+      [OPS.paintFormXObjectBegin, [null, [0, 0, 612, 792]]],
+      path(rect(1, 1, 610, 790)),
+      path([M, 10, 100, C, 11, 102, 12, 104, 14, 100], OPS.stroke),
+      path(rect(15, 100, 1, 2)),
+      [OPS.setFillTransparent], path(rect(40, 100, 10, 20)),
+      [OPS.setGState, [[["CA", 0]]]], path(rect(60, 100, 10, 20), OPS.stroke),
+      [OPS.paintFormXObjectEnd],
+    ))).toEqual([{ x: 10, y: 688, w: 6, h: 4 }]);
+  });
+
+  it("bounds shading by the active clip", () => {
+    expect(boxes(list([OPS.clip], path(rect(20, 100, 90, 50), 28), [OPS.shadingFill])))
+      .toEqual([{ x: 20, y: 642, w: 90, h: 50 }]);
   });
 });
 

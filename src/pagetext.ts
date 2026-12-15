@@ -2,7 +2,7 @@
 // scripts/layout-dump.ts alike.
 import type { PDFPageProxy } from "pdfjs-dist";
 import { parseHex } from "./backdrop.ts";
-import { boxOf, intersectClip, mul, pathBounds } from "./geom.ts";
+import { boxOf, intersectClip, mul, pathBounds, type Rect } from "./geom.ts";
 import type { Frame, PageText, Rule, TextItem } from "./layout.ts";
 import { anchorLinks, type LinkSource, type PageLink } from "./links.ts";
 
@@ -81,7 +81,7 @@ export const OPS = {
   setStrokeGray: 56, setFillGray: 57, setStrokeRGBColor: 58, setFillRGBColor: 59, setStrokeCMYKColor: 60, setFillCMYKColor: 61,
   shadingFill: 62,
   paintFormXObjectBegin: 74, paintFormXObjectEnd: 75, beginAnnotation: 80, endAnnotation: 81,
-  paintImageXObject: 85, paintInlineImageXObject: 86, constructPath: 91,
+  paintImageMaskXObject: 83, paintImageXObject: 85, paintInlineImageXObject: 86, constructPath: 91,
   setStrokeTransparent: 92, setFillTransparent: 93,
 } as const;
 
@@ -351,6 +351,112 @@ export function paintOf(fns: ArrayLike<number>, args: ArrayLike<unknown>, t: num
     return { rules, frames: frames.filter((f) => keep.has(f)), glyphs };
   }
   return { rules, frames, glyphs };
+}
+
+export type VisualBox = Rect;
+
+/** Preview-only bounds. Unlike layout frames these include tiny markers,
+ * curves and horizontal strokes. Form BBoxes also enclose plot labels. */
+export function visualBoundsOf(
+  fns: ArrayLike<number>, args: ArrayLike<unknown>, viewportTransform: number[], pageW: number, pageH: number,
+): VisualBox[] {
+  const boxes: Rule[] = [];
+  let g = {
+    ctm: viewportTransform, clip: { x0: 0, y0: 0, x1: pageW, y1: pageH },
+    fill: true, stroke: true, ca: 1, CA: 1,
+  };
+  const stack: (typeof g)[] = [];
+  let clipNext = false;
+  function add(bounds: Rule) {
+    const r = intersectClip(g.clip, bounds);
+    const w = r.x1 - r.x0, h = r.y1 - r.y0;
+    if (!(w >= 0 && h >= 0 && Math.max(w, h) > 0.5)) return;
+    if (w > pageW * 0.96 && h > pageH * 0.92) return;
+    // Nearby paths are usually painted together. Bound the lookback even
+    // for scatter plots with thousands of isolated points.
+    for (let i = boxes.length - 1; i >= Math.max(0, boxes.length - 32); i--) {
+      const b = boxes[i]!;
+      if (r.x0 > b.x1 + 2 || r.x1 < b.x0 - 2 || r.y0 > b.y1 + 2 || r.y1 < b.y0 - 2) continue;
+      b.x0 = Math.min(b.x0, r.x0);
+      b.x1 = Math.max(b.x1, r.x1);
+      b.y0 = Math.min(b.y0, r.y0);
+      b.y1 = Math.max(b.y1, r.y1);
+      return;
+    }
+    boxes.push(r);
+  }
+  for (let i = 0; i < fns.length; i++) {
+    const fn = fns[i]!;
+    const a = args[i] as unknown[] | null;
+    switch (fn) {
+      case OPS.save:
+        stack.push({ ...g });
+        break;
+      case OPS.restore:
+      case OPS.paintFormXObjectEnd:
+        g = stack.pop() ?? g;
+        break;
+      case OPS.transform:
+        g.ctm = mul(g.ctm, a as number[]);
+        break;
+      case OPS.paintFormXObjectBegin: {
+        stack.push({ ...g });
+        const [matrix, bbox] = (a ?? []) as (number[] | null)[];
+        if (matrix?.length === 6) g.ctm = mul(g.ctm, matrix);
+        if (bbox?.length === 4) {
+          g.clip = intersectClip(g.clip, boxOf(g.ctm, bbox[0]!, bbox[1]!, bbox[2]!, bbox[3]!));
+          add(g.clip);
+        }
+        break;
+      }
+      case OPS.setGState:
+        for (const [key, value] of (a?.[0] as [string, number][] | undefined) ?? []) {
+          if (key === "ca" || key === "CA") g[key] = value;
+        }
+        break;
+      case OPS.setFillTransparent:
+      case OPS.setFillColor:
+      case OPS.setFillColorN:
+      case OPS.setFillRGBColor:
+      case OPS.setFillGray:
+      case OPS.setFillCMYKColor:
+        g.fill = fn !== OPS.setFillTransparent;
+        break;
+      case OPS.setStrokeTransparent:
+      case OPS.setStrokeColor:
+      case OPS.setStrokeColorN:
+      case OPS.setStrokeRGBColor:
+      case OPS.setStrokeGray:
+      case OPS.setStrokeCMYKColor:
+        g.stroke = fn !== OPS.setStrokeTransparent;
+        break;
+      case OPS.paintImageXObject:
+      case OPS.paintInlineImageXObject:
+      case OPS.paintImageMaskXObject:
+        if (g.ca > 0) add(boxOf(g.ctm, 0, 0, 1, 1));
+        break;
+      case OPS.shadingFill:
+        if (g.ca > 0) add(g.clip);
+        break;
+      case OPS.clip:
+      case OPS.eoClip:
+        clipNext = true;
+        break;
+      case OPS.constructPath: {
+        const op = a?.[0] as number;
+        const data = (a?.[1] as ArrayLike<number>[] | undefined)?.[0];
+        const b = data && pathBounds(data);
+        if (b) {
+          const r = boxOf(g.ctm, ...b);
+          if (clipNext) g.clip = intersectClip(g.clip, r);
+          if ((filled.has(op) && g.fill && g.ca > 0) || (stroked.has(op) && g.stroke && g.CA > 0)) add(r);
+        }
+        clipNext = false;
+        break;
+      }
+    }
+  }
+  return boxes.map(({ x0, x1, y0, y1 }) => ({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }));
 }
 
 /** inkItems gives each text item the colours its glyphs are drawn in, and
