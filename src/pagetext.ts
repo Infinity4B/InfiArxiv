@@ -559,6 +559,75 @@ function pieces(d: ArrayLike<number>, box: (x0: number, y0: number, x1: number, 
   flush();
 }
 
+/** glyphsOf reads only the drawn glyphs and their ink colours from a page's
+ * operator list, skipping path/frame/rule geometry (faster than paintOf when
+ * only text ink colours are needed, e.g. for link colour extraction). */
+export function glyphsOf(fns: ArrayLike<number>, args: ArrayLike<unknown>): Glyph[] {
+  const glyphs: Glyph[] = [];
+  let g = { fill: "#000000", stroke: "#000000", mode: 0 };
+  const stack: (typeof g)[] = [];
+  let annotation = 0;
+  for (let i = 0; i < fns.length; i++) {
+    const fn = fns[i]!;
+    const a = args[i] as unknown[] | null;
+    switch (fn) {
+      case OPS.save:
+      case OPS.paintFormXObjectBegin:
+        stack.push({ ...g });
+        break;
+      case OPS.restore:
+      case OPS.paintFormXObjectEnd:
+        g = stack.pop() ?? g;
+        break;
+      case OPS.setFillRGBColor:
+      case OPS.setFillGray:
+      case OPS.setFillCMYKColor:
+      case OPS.setFillColor:
+      case OPS.setFillColorN:
+        g.fill = hexOf(a);
+        break;
+      case OPS.setStrokeRGBColor:
+      case OPS.setStrokeGray:
+      case OPS.setStrokeCMYKColor:
+      case OPS.setStrokeColor:
+      case OPS.setStrokeColorN:
+        g.stroke = hexOf(a);
+        break;
+      case OPS.setFillTransparent:
+        g.fill = "";
+        break;
+      case OPS.setStrokeTransparent:
+        g.stroke = "";
+        break;
+      case OPS.setTextRenderingMode:
+        g.mode = Number(a?.[0]) || 0;
+        break;
+      case OPS.beginAnnotation:
+        annotation++;
+        break;
+      case OPS.endAnnotation:
+        annotation = Math.max(0, annotation - 1);
+        break;
+      case OPS.showText:
+      case OPS.showSpacedText:
+      case OPS.nextLineShowText:
+      case OPS.nextLineSetSpacingShowText: {
+        if (annotation) break;
+        const list = a?.[fn === OPS.nextLineSetSpacingShowText ? 2 : 0];
+        if (!Array.isArray(list)) break;
+        const mode = g.mode & 3;
+        const color = mode === 3 ? "" : mode === 1 ? g.stroke : g.fill;
+        for (const x of list as unknown[]) {
+          const text = (x as { unicode?: unknown } | null)?.unicode;
+          if (typeof text === "string" && text.trim()) glyphs.push({ text, color, heavy: mode === 2 });
+        }
+        break;
+      }
+    }
+  }
+  return glyphs;
+}
+
 /** pageLinksResult reads a page's links, internal ones and URLs, with the words
  * they lie on (anchorLinks), placed by the widths of the fonts' glyphs, and
  * separates cross-page bleed pseudo-annotations (filterBleedLinks). */
@@ -570,7 +639,9 @@ export async function pageLinksResult(page: PDFPageProxy): Promise<BleedFilterRe
   const items = tc.items.filter((x) => "str" in x) as PageText["items"];
   const ids = new Set(items.filter((it) => it.str).map((it) => it.fontName));
   const known = (id: string) => page.commonObjs.has(id);
-  if ([...ids].some((id) => !known(id))) await page.getOperatorList().catch(() => {});
+  const ops = await page.getOperatorList({ annotationMode: ANNOTATIONS_OFF }).catch(() => undefined);
+  if (ops) inkItems(items, glyphsOf(ops.fnArray, ops.argsArray));
+  else if ([...ids].some((id) => !known(id))) await page.getOperatorList().catch(() => {});
   const widths: Record<string, Record<number, number>> = {};
   for (const id of ids) {
     if (!known(id)) continue;

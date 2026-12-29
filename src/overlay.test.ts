@@ -206,6 +206,20 @@ describe("renderInline: code and colours", () => {
     expect(renderInline("<c=#c00000>红</c>")).toContain("--c: rgb(192 0 0); --c-night: rgb(");
   });
 
+  it("keeps plain-ink links in body ink and coloured links in their original colour", () => {
+    const at = (text: string, words: string, link: number) => ({ start: text.indexOf(words), end: text.indexOf(words) + words.length, link });
+    const pl = (color?: string): PageLink => ({ rect: { x: 0, y: 0, w: 1, h: 1 }, text: "", label: "", pre: "", post: "", ...(color !== undefined ? { color } : {}) });
+    const links = [pl(""), pl("#6b80d6"), pl()];
+    const text = "见（Kim, Finn, and Liang 2025）、主页与图 1。";
+    const html = renderInline(
+      markLinks(text, [at(text, "Kim, Finn, and Liang 2025", 0), at(text, "主页", 1), at(text, "图 1", 2)]),
+      links,
+    );
+    expect(html).toContain(`<span class="tr-link plain" data-link="0">Kim, Finn, and Liang 2025</span>`);
+    expect(html).toMatch(/<span class="tr-link colored" data-link="1" style="--c: rgb\(107 128 214\); --c-night: rgb\(\d+ \d+ \d+\)">主页<\/span>/);
+    expect(html).toContain(`<span class="tr-link" data-link="2">图 1</span>`);
+  });
+
   it("renders a URL inside <code> matched by matchLinks as a clickable .tr-link inside .tr-code (#224)", () => {
     const link: PageLink = {
       id: "188R",

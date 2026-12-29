@@ -3,6 +3,7 @@
 // appendix, a URL) points to in the translated text, so that the reader
 // and the exported PDF can link the same words again. Pure functions, so
 // they run in Node for tests.
+import { plainInk } from "./backdrop.ts";
 import { apply, clamp, type Rect } from "./geom.ts";
 import { INLINE_MATH } from "./inline.ts";
 import type { TextItem } from "./layout";
@@ -67,6 +68,10 @@ export interface PageLink {
   post: string;
   /** The box the original draws around it, if any. */
   box?: LinkBox;
+  /** The ink colour of the original link's text: "#rrggbb" for coloured links
+   * (hyperref colorlinks), "" when the original link text is plain ink (e.g.
+   * black / hidelinks), or undefined when glyph colours were not read. */
+  color?: string;
   /** The 1-based page this link originated from, when pooled across pages. */
   page?: number;
 }
@@ -125,6 +130,10 @@ interface Glyphs {
   x1: number[];
   base: number[];
   size: number[];
+  /** For each character: its original ink colour ("#rrggbb", or "" if unknown). */
+  color: string[];
+  /** True when at least one text item carried ink colour metadata. */
+  hasColor: boolean;
 }
 
 /** glyphs places each character of a page's text, from its item's
@@ -132,13 +141,14 @@ interface Glyphs {
  * spaces between words where it finds gaps, so a justified line's extra
  * space goes to its spaces. */
 function glyphs(page: LinkPage): Glyphs {
-  const g: Glyphs = { text: "", x0: [], x1: [], base: [], size: [] };
+  const g: Glyphs = { text: "", x0: [], x1: [], base: [], size: [], color: [], hasColor: false };
   const t = page.viewportTransform;
-  const push = (s: string, x0: number, x1: number, base: number, size: number) => {
+  const push = (s: string, x0: number, x1: number, base: number, size: number, color = "") => {
     g.text += s;
-    for (let k = 0; k < s.length; k++) g.x0.push(x0), g.x1.push(x1), g.base.push(base), g.size.push(size);
+    for (let k = 0; k < s.length; k++) g.x0.push(x0), g.x1.push(x1), g.base.push(base), g.size.push(size), g.color.push(color);
   };
   for (const it of page.items) {
+    if (it.color !== undefined) g.hasColor = true;
     const s = it.str;
     const m = it.transform;
     const [ox, oy] = apply(t, m[4]!, m[5]!);
@@ -170,10 +180,13 @@ function glyphs(page: LinkPage): Glyphs {
     const fit = gap >= 0 && gap < 1.5 * hscale;
     const k = width / Math.max(1e-6, ink + spaces * 0.25 * hscale);
     let x = ox;
+    let cu = 0;
     chars.forEach((ch, i) => {
       const w = fit ? (ch === " " ? gap : natural[i]!) : natural[i]! * k;
-      push(ch, x, x + w, oy, size);
+      const col = Array.isArray(it.color) ? (it.color[cu] ?? "") : typeof it.color === "string" ? it.color : "";
+      push(ch, x, x + w, oy, size, col);
       x += w;
+      cu += ch.length;
     });
     if (it.hasEOL) push(" ", NaN, NaN, NaN, NaN);
   }
@@ -257,6 +270,33 @@ export function anchorLinks(page: LinkPage, sources: LinkSource[]): PageLink[] {
     // Enough to see the brackets around a long list of citations.
     link.pre = g.text.slice(Math.max(0, from - 200), from);
     link.post = g.text.slice(to, to + 200);
+    if (g.hasColor) {
+      const pickInk = (lo: number, hi: number, onlyInside: boolean, alnum: boolean): string | undefined => {
+        const counts = new Map<string, number>();
+        for (let k = lo; k < hi; k++) {
+          if (onlyInside && !inside(k)) continue;
+          const ch = g.text[k]!;
+          if (alnum ? !/[A-Za-z0-9]/.test(ch) : /\s/.test(ch)) continue;
+          const c = g.color[k];
+          if (!c) continue;
+          counts.set(c, (counts.get(c) ?? 0) + 1);
+        }
+        let best: string | undefined;
+        let bestN = 0;
+        for (const [c, n] of counts) {
+          if (n > bestN || (n === bestN && best !== undefined && plainInk(best) && !plainInk(c))) {
+            best = c;
+            bestN = n;
+          }
+        }
+        return best;
+      };
+      const ink =
+        (label ? pickInk(from, to, true, false) ?? pickInk(from, to, false, false) : undefined) ??
+        pickInk(start, end, true, true) ??
+        pickInk(start, end, true, false);
+      if (ink) link.color = plainInk(ink) ? "" : ink.toLowerCase();
+    }
   }
   return out;
 }
@@ -401,29 +441,38 @@ const LAT = String.raw`A-Za-zÀ-ɏ`;
 const CAP = String.raw`[A-ZÀ-Þ][${LAT}'’]*(?:-[${LAT}]+)*(?![${LAT}\d])`;
 const NAME = String.raw`(?:(?:van|von|der|den|de|di|da|du|del|la|le|dos|das)\s+)*${CAP}`;
 const ETAL = String.raw`\s*(?:et\s*al\.?|等人?)`;
-const AND = String.raw`\s*(?:and|&|和|与|及)\s*`;
+const LIST_AND = String.raw`\s*[,，、]?\s*(?:\band\b|&|和|与|及)\s*`;
 /** Who a citation names: one author and others, Carion et al., Carion
- * 等人; two, Smith and Jones, Smith 和 Jones; or a name of up to four
- * words, Liang, Qwen Team, Franka Robotics GmbH, Qwen 团队. */
-const WHO = String.raw`${NAME}${ETAL}|${NAME}${AND}${NAME}(?:${ETAL})?|${NAME}(?:\s+${CAP}){0,3}(?:\s*团队)?`;
+ * 等人; two or more authors, Smith and Jones, Kim, Finn, and Liang,
+ * Kim、Finn 和 Liang; or a name of up to four words, Liang, Qwen Team,
+ * Franka Robotics GmbH, Qwen 团队. */
+const WHO = String.raw`${NAME}${ETAL}|${NAME}(?:\s*[,，、]\s*${NAME}){0,6}${LIST_AND}${NAME}(?:${ETAL})?|${NAME}(?:\s+${CAP}){0,3}(?:\s*团队)?`;
 /** A year, with its letter if the authors have two that year (2025a), and
  * 年 if a translation adds it. */
 const YEAR = String.raw`(?:1[89]|20)\d{2}[a-z]?(?![${LAT}\d])(?:\s*年)?`;
 /** The years of one author: 2023, 2024; 2024b,a; 2026c;b. */
 const YEARS = String.raw`${YEAR}(?:\s*[,，、;；]\s*(?:${YEAR}|[a-z](?![${LAT}\d])))*`;
-/** A citation by its authors and years, Carion et al. (2025) or (Carion et
- * al., 2025; Yao et al., 2023), the years ending with the brackets, or
- * where the next citation starts; or by its authors alone, Hua et al.,
- * where the reference has no year. */
+/** A citation by its authors and years, Carion et al. (2025), (Carion et
+ * al., 2025; Yao et al., 2023) or AAAI/Chicago-style without a comma
+ * (Ma et al. 2025; Kim, Finn, and Liang 2025), the years ending with the
+ * brackets, or where the next citation starts; or by its authors alone,
+ * Hua et al., where the reference has no year. */
 const AUTHOR_YEAR = new RegExp(
-  String.raw`(?<![${LAT}\d'’\-])(?:(${WHO})(\s*[(（]\s*|\s*[,，]\s*)(${YEARS})(?=\s*(?:[)）;；\]］]|[,，、]\s*[A-Z]))|(${NAME}${ETAL}))`,
+  String.raw`(?<![${LAT}\d'’\-])(?:(${WHO})(\s*[(（]\s*|\s*[,，]\s*|\s+|(?<=[等人队])\s*)(${YEARS})(?=\s*(?:[)）;；\]］]|[,，、]\s*[A-Z]))|(${NAME}${ETAL}))`,
   "g",
 );
 
 /** Who a citation names, the same in the original and a translation:
- * 等人 and et al. alike, 和 and and, 团队 and Team. */
+ * 等人 and et al. alike, 和 and and, 团队 and Team, with or without an
+ * Oxford comma. */
 const names = (s: string) =>
-  s.replace(/\s*(?:et\s*al\.?|等人?)/g, " et al").replace(/\s*(?:\band\b|&|和|与|及)\s*/g, " & ").replace(/\s*团队/g, " Team").replace(/\s+/g, " ").trim();
+  s
+    .replace(/\s*(?:et\s*al\.?|等人?)/g, " et al")
+    .replace(/\s*[,，、]?\s*(?:\band\b|&|和|与|及)\s*/g, " & ")
+    .replace(/\s*[,，、]\s*/g, ", ")
+    .replace(/\s*团队/g, " Team")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /** A citation by authors and years in a text. */
 interface Cited {
@@ -470,28 +519,44 @@ function whoAt(s: string, c: Cited, who: string): number {
   return -1;
 }
 
-/** authorYear tells which citation by authors and years a link lies on,
- * from the page's text around it: a link on the names goes with the first
- * year, one on a year with that year. Null if it lies on none. */
-function authorYear(l: PageLink): Anchor | null {
+/** authorYearDetail tells which citation by authors and years a link lies on,
+ * and whether it lies on the year part rather than the author names part. */
+function authorYearDetail(l: PageLink): { anchor: Anchor; onYear: boolean } | null {
   if (!l.label) return null;
-  const ctx = l.pre + l.label + l.post;
-  const at = l.pre.length;
+  // Rejoin soft line-break hyphens inside author names: Intelli- gence, Fragki- adaki.
+  const joinHyphen = (s: string) => s.replace(/([A-Za-zÀ-ɏ])- ([a-zß-ÿ])/g, "$1$2");
+  let pre = joinHyphen(l.pre);
+  let post = joinHyphen(l.post);
+  if (/[A-Za-zÀ-ɏ]- $/.test(pre) && /^[a-zß-ÿ]/.test(l.label)) pre = pre.slice(0, -2);
+  if (/[A-Za-zÀ-ɏ]$/.test(l.label) && /^- [a-zß-ÿ]/.test(post)) post = post.slice(2);
+  const ctx = pre + l.label + post;
+  const at = pre.length;
   for (const c of citations(ctx)) {
     if (at < c.start || at >= c.end) continue;
     let who = c.who;
     let year: string | undefined;
+    let onYear = false;
     if (at < c.whoEnd) {
       year = c.years[0]?.year ?? "";
       // On a name after the first of them: the names start there, Todorov
       // of MuJoCo Todorov (2012), the words before it are not the link's.
       const rest = names(ctx.slice(at, c.whoEnd));
       if (at > c.start && /^[A-ZÀ-Þ]/.test(l.label) && rest) who = rest;
-    } else year = c.years.find((y) => at >= y.start && at < y.end)?.year;
+    } else {
+      onYear = true;
+      year = c.years.find((y) => at >= y.start && at < y.end)?.year;
+    }
     if (year === undefined) return null;
-    return { kind: "cite", label: `${who} (${year})`, author: who, year };
+    return { anchor: { kind: "cite", label: `${who} (${year})`, author: who, year }, onYear };
   }
   return null;
+}
+
+/** authorYear tells which citation by authors and years a link lies on,
+ * from the page's text around it: a link on the names goes with the first
+ * year, one on a year with that year. Null if it lies on none. */
+function authorYear(l: PageLink): Anchor | null {
+  return authorYearDetail(l)?.anchor ?? null;
 }
 
 /** Citations' and footnotes' names, to tell their links apart. */
@@ -680,17 +745,28 @@ export function matchLinks(text: string, links: readonly PageLink[], source?: st
   const blank = (m: string) => "\u0001".repeat(m.length);
   const plain = matchingText(text, blank);
   const urlPlain = matchingText(text, blank, true);
-  const anchors = links.map(anchorOf);
+  const details = links.map((l) => (isCite(l) ? authorYearDetail(l) : null));
+  const anchors = links.map((l, i) => details[i]?.anchor ?? anchorOf(l));
   // The links of a citation by authors and year are one: its names' and
-  // its year's, to one target. Where the year's names run on before the
-  // names' link (In Smith (2020), where In is no name), the names' link
-  // tells where they start.
+  // its year's, to one target. For each (target, year), the longest names
+  // link defines where the names start: a year link whose names ran back
+  // onto prose before the names link (In Smith (2020), However, Smith and
+  // Jones (2020)) trims to it, while a continuation names link on a broken
+  // line (Finn, and Liang of Kim, Finn, and Liang) expands to it.
+  const hasAuthorSuffix = (full: string, part: string) =>
+    part.length < full.length &&
+    (full.endsWith(" " + part) || full.endsWith(", " + part) || full.endsWith(" & " + part));
   anchors.forEach((a, i) => {
     if (a?.author === undefined) return;
+    const tgt = targetOf(links[i]!);
+    let longestName: Anchor | undefined;
     for (const [j, b] of anchors.entries()) {
-      if (b?.author === undefined || b.year !== a.year || targetOf(links[j]!) !== targetOf(links[i]!)) continue;
-      if (b.author.length < a.author.length && a.author.endsWith(" " + b.author)) anchors[i] = b;
+      if (b?.author === undefined || details[j]?.onYear || b.year !== a.year || targetOf(links[j]!) !== tgt) continue;
+      if (!longestName || b.author.length > longestName.author!.length) longestName = b;
     }
+    if (!longestName || longestName.author === a.author) return;
+    if (details[i]?.onYear && hasAuthorSuffix(a.author, longestName.author!)) anchors[i] = longestName;
+    else if (!details[i]?.onYear && hasAuthorSuffix(longestName.author!, a.author)) anchors[i] = longestName;
   });
   const groups = new Map<string, { anchor: Anchor; links: number[] }>();
   links.forEach((_l, i) => {
@@ -706,7 +782,8 @@ export function matchLinks(text: string, links: readonly PageLink[], source?: st
     const places = find(plain, g.anchor, text, urlPlain).sort((a, b) => a.start - b.start);
     if (!places.length) continue;
     const one = new Set(g.links.map((i) => targetOf(links[i]!))).size === 1;
-    if (one) for (const p of places) spans.push({ ...p, link: g.links[0]! });
+    const pick = g.links.find((i) => links[i]!.box || links[i]!.color !== undefined) ?? g.links[0]!;
+    if (one) for (const p of places) spans.push({ ...p, link: pick });
     else if (places.length === g.links.length) places.forEach((p, n) => spans.push({ ...p, link: g.links[n]! }));
     else {
       const runs = g.links.filter((idx, k) => k === 0 || targetOf(links[idx]!) !== targetOf(links[g.links[k - 1]!]!));
@@ -734,7 +811,12 @@ export interface ParagraphBlockInput {
 }
 
 function patchCrossBreakLink(l: PageLink, curText: string, prevText: string, nextText: string): PageLink {
-  if (!isCite(l) || !l.label || authorYear(l)) return l;
+  const existing = isCite(l) && l.label ? authorYear(l) : null;
+  if (!isCite(l) || !l.label || existing?.year) return l;
+  const better = (cand: PageLink) => {
+    const a = authorYear(cand);
+    return !!a && (!existing || !!a.year);
+  };
   if (nextText) {
     const nextHead = nextText.slice(0, 120);
     const winStart = Math.max(0, curText.length - 80);
@@ -744,12 +826,12 @@ function patchCrossBreakLink(l: PageLink, curText: string, prevText: string, nex
       const tail = curText.slice(winStart + rel + l.label.length);
       const post = (tail.endsWith("-") ? tail.slice(0, -1) : `${tail} `) + nextHead;
       const cand = { ...l, post };
-      if (authorYear(cand)) return cand;
+      if (better(cand)) return cand;
     } else if (!curText) {
       const at = l.text.lastIndexOf(l.label);
       const after = at >= 0 ? l.text.slice(at + l.label.length) : "";
       const cand = { ...l, post: `${after} ${nextHead}` };
-      if (authorYear(cand)) return cand;
+      if (better(cand)) return cand;
     }
   }
   if (prevText) {
@@ -760,12 +842,12 @@ function patchCrossBreakLink(l: PageLink, curText: string, prevText: string, nex
       const head = curText.slice(0, pos);
       const pre = (prevTail.endsWith("-") ? prevTail.slice(0, -1) : `${prevTail} `) + head;
       const cand = { ...l, pre };
-      if (authorYear(cand)) return cand;
+      if (better(cand)) return cand;
     } else if (!curText) {
       const at = l.text.indexOf(l.label);
       const before = at >= 0 ? l.text.slice(0, at) : "";
       const cand = { ...l, pre: `${prevTail} ${before}` };
-      if (authorYear(cand)) return cand;
+      if (better(cand)) return cand;
     }
   }
   return l;

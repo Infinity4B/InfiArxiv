@@ -374,12 +374,20 @@ describe("exportPDF links", () => {
     expect(border(tr!)).toEqual(border(orig!));
   });
 
-  it("sets the words of a link without a box in the reader's blue, and of one with a box in ink", async () => {
-    // hyperref's colorlinks draw no box, and colour the words: the
-    // translation's words are coloured as the reader colours them
-    // (.tr-link); a link with a box keeps it, around words in ink.
-    const draw = async (box: PageLink["box"]) => {
-      const name: PageLink = { ...cite, text: "Carion et al", label: "Carion", pre: "we use SAM3 ", post: " et al. (2025) to ground", ...(box ? { box } : {}) };
+  it("sets the words of a link without a box in the original's ink (plain, coloured, or default blue), and of one with a box in ink", async () => {
+    // hyperref's colorlinks draw no box, and colour the words; hidelinks
+    // draws no box and keeps plain body ink; a link with a box keeps it,
+    // around words in ink.
+    const draw = async (box: PageLink["box"], color?: string) => {
+      const name: PageLink = {
+        ...cite,
+        text: "Carion et al",
+        label: "Carion",
+        pre: "we use SAM3 ",
+        post: " et al. (2025) to ground",
+        ...(box ? { box } : {}),
+        ...(color !== undefined ? { color } : {}),
+      };
       const out = await exportPDF({
         original: await paper(),
         pages: [{ transform: T, width: 300, height: 300, links: [name] }, { transform: T, width: 300, height: 300 }],
@@ -404,6 +412,12 @@ describe("exportPDF links", () => {
     expect(await draw(undefined)).toEqual([
       ["uses SAM3 ", "#141414"],
       ["Carion et al. (2025)", "#1d4f91"],
+      [" to ground", "#141414"],
+    ]);
+    expect((await draw(undefined, "")).map(([, c]) => c)).toEqual(["#141414"]);
+    expect(await draw(undefined, "#6b80d6")).toEqual([
+      ["uses SAM3 ", "#141414"],
+      ["Carion et al. (2025)", "#6b80d6"],
       [" to ground", "#141414"],
     ]);
     expect((await draw({ color: [0, 255, 0], width: 1, style: "solid" })).map(([, c]) => c)).toEqual(["#141414"]);

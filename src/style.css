@@ -1225,9 +1225,11 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
   background: #1f2024; color: #e8e8ea; border-color: #2f3036;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
 }
-.tr-pop.night .tr-link:not(.boxed) { color: #9cc4ff; }
+.tr-pop.night .tr-link:not(.boxed, .plain, .colored) { color: #9cc4ff; }
+.tr-pop.night .tr-link.colored { color: var(--c-night); }
 .tr-pop:focus-visible { outline: none; }
-.tr-pop .tr-link:not(.boxed) { color: light-dark(#1d4f91, #9cc4ff); }
+.tr-pop .tr-link:not(.boxed, .plain, .colored) { color: light-dark(#1d4f91, #9cc4ff); }
+.tr-pop .tr-link.colored { color: light-dark(var(--c), var(--c-night)); }
 
 /* Zotero-style hover preview of internal PDF link targets (#156). */
 .link-preview {
@@ -1295,7 +1297,14 @@ fieldset.choices > legend { padding: 0; margin-bottom: 5px; }
 .tr-link { color: #1d4f91; cursor: pointer; }
 .tr-link:hover { text-decoration: underline; text-underline-offset: 0.15em; }
 /* On a dark page the blue of links that reads on white does not. */
-.tr-block.on-dark .tr-link:not(.boxed) { color: #9cc4ff; }
+.tr-block.on-dark .tr-link:not(.boxed, .plain, .colored) { color: #9cc4ff; }
+/* Links whose original text is drawn in plain ink (e.g. black / hidelinks)
+   stay in body ink rather than turning blue. */
+.tr-link.plain { color: inherit; }
+/* Links whose original text is drawn in colour (hyperref colorlinks) keep
+   their original colour by day and lighten for readability at night. */
+.tr-block .tr-link.colored { color: var(--c); }
+.reader-stage.night .tr-layer .tr-link.colored { color: var(--c-night); }
 /* With the box the original draws around it (hyperref's green around a
    citation, red around a reference, cyan around a URL), in its colour and
    width: one on each line it takes. Its four sides are backgrounds, which

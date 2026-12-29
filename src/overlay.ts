@@ -1780,12 +1780,24 @@ function colorSpan(hex: string, inner: string): string {
   return `<span class="tr-c" style="--c: rgb(${rgb.join(" ")}); --c-night: rgb(${night.join(" ")})">${inner}</span>`;
 }
 
-/** linkSpan puts HTML in the span of link i, with the colour and width of
- * the box the original draws around links[i] (see .tr-link.boxed). */
+/** linkSpan puts HTML in the span of link i, preserving the original's link
+ * appearance: its box (.tr-link.boxed), plain body ink (.tr-link.plain) when
+ * the original draws unboxed links in plain text ink, its original ink colour
+ * (.tr-link.colored, with nightInk for night mode), or the default link blue
+ * when the original's ink colour is unknown. */
 function linkSpan(i: number, inner: string, links?: readonly PageLink[]): string {
-  const box = links?.[i]?.box;
-  if (!box) return `<span class="tr-link" data-link="${i}">${inner}</span>`;
-  return `<span class="tr-link boxed ${box.style}" data-link="${i}" style="${boxStyle(box)}">${inner}</span>`;
+  const link = links?.[i];
+  const box = link?.box;
+  if (box) return `<span class="tr-link boxed ${box.style}" data-link="${i}" style="${boxStyle(box)}">${inner}</span>`;
+  if (link?.color === "") return `<span class="tr-link plain" data-link="${i}">${inner}</span>`;
+  if (link?.color) {
+    const rgb = parseHex(link.color);
+    if (rgb) {
+      const night = nightInk(rgb);
+      return `<span class="tr-link colored" data-link="${i}" style="--c: rgb(${rgb.join(" ")}); --c-night: rgb(${night.join(" ")})">${inner}</span>`;
+    }
+  }
+  return `<span class="tr-link" data-link="${i}">${inner}</span>`;
 }
 
 /** boxStyle gives a link box's colour, width and dashes, in CSS pixels as

@@ -1283,7 +1283,13 @@ function drawBlock(
     let x = b.x + PAD + offsets[n]!;
     page.pushOperators(setCharacterSpacing(tc));
     // Atoms of one script, face, slant and colour go out as one string.
-    const colorOf = (a: Atom) => (a.link !== undefined && !links[a.link]?.box ? linkInk : a.color ? inkOf(a.color) : ink);
+    const colorOf = (a: Atom) => {
+      const base = a.color ? inkOf(a.color) : ink;
+      if (a.link === undefined) return base;
+      const l = links[a.link];
+      if (!l || l.box || l.color === "") return base;
+      return l.color ? inkOf(l.color) : linkInk;
+    };
     let i = 0;
     while (i < line.atoms.length) {
       const { script, inner, face: f, italic } = line.atoms[i]!;

@@ -108,6 +108,21 @@ describe("anchorLinks", () => {
     const c = fixture.pages.find((p) => p.block.id === 41)!;
     expect(anchorLinks(c, [{ rect: c.links[0]!.rect }])).toEqual([]);
   });
+
+  it("reads the original glyph ink colour of each link (plain vs coloured vs unknown)", () => {
+    const widths = { F1: Object.fromEntries([..."A)B#"].map((c, k) => [c.charCodeAt(0), 500])) };
+    const mk = (color?: string | string[]) => ({
+      viewportTransform: [1, 0, 0, -1, 0, 200],
+      items: [{ str: "A)", transform: [10, 0, 0, 10, 0, 100], width: 10, fontName: "F1", ...(color !== undefined ? { color } : {}) }],
+      widths,
+    });
+    // Without glyph colour info, link.color stays undefined.
+    expect(anchorLinks(mk(undefined), [{ rect: [0, 98, 10, 108], dest: "appendix.A" }])[0]!.color).toBeUndefined();
+    // Plain black ink sets link.color to "" (hidelinks / black citations).
+    expect(anchorLinks(mk("#000000"), [{ rect: [0, 98, 10, 108], dest: "appendix.A" }])[0]!.color).toBe("");
+    // Coloured label next to black punctuation keeps the label's colour.
+    expect(anchorLinks(mk(["#0000ff", "#000000"]), [{ rect: [0, 98, 10, 108], dest: "appendix.A" }])[0]!.color).toBe("#0000ff");
+  });
 });
 
 describe("matchLinks", () => {
@@ -342,6 +357,62 @@ describe("author–year citations", () => {
     expect(anchorOf(num!)).toEqual({ kind: "cite", label: "12" });
     const [fig] = linksOf("see Figure 2 (2025)", [["2", "figure.2"]]);
     expect(anchorOf(fig!)).toEqual({ kind: "figure", label: "2" });
+  });
+
+  it("links space-separated (AAAI/Chicago) citations and 3+ author lists with line breaks", () => {
+    const sentence = "limited by static datasets (Kim, Finn, and Liang 2025; Li et al. 2025; Kim et al. 2024) and (Wu et al. 2023b; Lanier et al. 2025; Ha and Schmidhuber 2018; Hafner et al. 2022, 2025; Ma 2024).";
+    const links = linksOf(sentence, [
+      ["Kim, Finn,", "cite.kim2025"], ["and Liang", "cite.kim2025"], ["2025", "cite.kim2025"],
+      ["Li et al.", "cite.li2025"], ["2025", "cite.li2025"],
+      ["Kim et al.", "cite.kim2024"], ["2024", "cite.kim2024"],
+      ["Wu et al.", "cite.wu2023b"], ["2023b", "cite.wu2023b"],
+      ["Lanier et al.", "cite.lanier2025"], ["2025", "cite.lanier2025"],
+      ["Ha and Schmidhuber", "cite.ha2018"], ["2018", "cite.ha2018"],
+      ["Hafner et al.", "cite.hafner2022"], ["2022,", "cite.hafner2022"], ["2025", "cite.hafner2025"],
+      ["Ma", "cite.ma2024"], ["2024", "cite.ma2024"],
+    ]);
+    const text = "受限于静态数据集（Kim, Finn, and Liang 2025; Li et al. 2025; Kim et al. 2024）以及（Wu et al. 2023b; Lanier et al. 2025; Ha and Schmidhuber 2018; Hafner et al. 2022, 2025; Ma 2024）。";
+    expect(linked(text, links)).toEqual([
+      ["Kim, Finn, and Liang 2025", "cite.kim2025"],
+      ["Li et al. 2025", "cite.li2025"],
+      ["Kim et al. 2024", "cite.kim2024"],
+      ["Wu et al. 2023b", "cite.wu2023b"],
+      ["Lanier et al. 2025", "cite.lanier2025"],
+      ["Ha and Schmidhuber 2018", "cite.ha2018"],
+      ["Hafner et al. 2022", "cite.hafner2022"],
+      ["2025", "cite.hafner2025"],
+      ["Ma 2024", "cite.ma2024"],
+    ]);
+    // Chinese conjunction / comma normalization for 3-author citations.
+    expect(linked("受限于静态数据集（Kim、Finn 和 Liang 2025）。", links)).toEqual([
+      ["Kim、Finn 和 Liang 2025", "cite.kim2025"],
+    ]);
+  });
+
+  it("handles 3-author line breaks before the second author without swallowing prose before commas", () => {
+    const split = linksOf("static datasets (Kim, Finn, and Liang 2025).", [
+      ["Kim,", "cite.kim2025"], ["Finn, and Liang", "cite.kim2025"], ["2025", "cite.kim2025"],
+    ]);
+    expect(linked("静态数据集（Kim, Finn, and Liang 2025）。", split)).toEqual([
+      ["Kim, Finn, and Liang 2025", "cite.kim2025"],
+    ]);
+    const prose = linksOf("However, Smith and Jones (2020) show that", [
+      ["Smith and Jones", "cite.smith2020"], ["(2020", "cite.smith2020"],
+    ]);
+    expect(linked("However, Smith and Jones (2020) 表明", prose)).toEqual([
+      ["Smith and Jones (2020)", "cite.smith2020"],
+    ]);
+  });
+
+  it("rejoins soft line-break hyphens inside author names", () => {
+    const links = linksOf("robots (Intelli- gence et al. 2025) and Actor (Ke, Gkanatsios, and Fragki- adaki 2024).", [
+      ["Intelli-", "cite.pi"], ["gence et al.", "cite.pi"], ["2025", "cite.pi"],
+      ["Ke, Gkanatsios, and Fragki-", "cite.ke2024"], ["adaki", "cite.ke2024"], ["2024", "cite.ke2024"],
+    ]);
+    expect(linked("机器人（Intelligence et al. 2025）与（Ke, Gkanatsios, and Fragkiadaki 2024）。", links)).toEqual([
+      ["Intelligence et al. 2025", "cite.pi"],
+      ["Ke, Gkanatsios, and Fragkiadaki 2024", "cite.ke2024"],
+    ]);
   });
 });
 
@@ -627,6 +698,21 @@ describe("bleed link filtering, WHOLE fallback, cross-page pooling, and semicolo
       ["b", "cite.ji2026testtimesparsity"],
       ["Li et al., 2026c", "cite.li2025spvla"],
       ["b", "cite.li2026elegantvla"],
+    ]);
+  });
+
+  it("patches a yearless et al. link at the end of a page with the year on the next page", () => {
+    const b1 = { id: 1, page: 5, x: 50, y: 700, w: 230, h: 30, size: 10, lines: 2, kind: "text", text: "including GR-1 (Wu et al." };
+    const b2 = { id: 2, page: 6, x: 50, y: 60, w: 230, h: 30, size: 10, lines: 2, kind: "text", text: "2023a) and others." };
+    const l1 = pl({ rect: { x: 140, y: 710, w: 40, h: 10 }, dest: "cite.wu2023a", text: "Wu et al.", label: "Wu", pre: "GR-1 (", post: " et al." });
+    const l2 = pl({ rect: { x: 55, y: 65, w: 25, h: 10 }, dest: "cite.wu2023a", text: "2023a)", label: "2023a", pre: "", post: ") and others." });
+    const chain = [
+      { block: b1, links: [l1] },
+      { block: b2, links: [l2] },
+    ];
+    const r = matchParagraphLinks("包括 GR-1（Wu et al. 2023a）等。", chain, 0, b1.text);
+    expect(r.spans.map((s) => ["包括 GR-1（Wu et al. 2023a）等。".slice(s.start, s.end), r.links[s.link]!.dest])).toEqual([
+      ["Wu et al. 2023a", "cite.wu2023a"],
     ]);
   });
 });

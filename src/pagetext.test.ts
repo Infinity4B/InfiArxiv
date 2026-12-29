@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TextItem } from "./layout";
-import { hexOf, inkItems, monoName, OPS, paintOf, rulesOf, visualBoundsOf, type Glyph } from "./pagetext";
+import { glyphsOf, hexOf, inkItems, monoName, OPS, paintOf, rulesOf, visualBoundsOf, type Glyph } from "./pagetext";
 
 // The viewport of a US Letter page at scale 1: PDF space to top-left.
 const T = [1, 0, 0, -1, 0, 792];
@@ -257,6 +257,34 @@ describe("inkItems", () => {
     const items = [item("figure"), item("ab")];
     inkItems(items, [g("ﬁ", "#ff0000"), g("g", "#ff0000"), g("u", "#ff0000"), g("r", "#ff0000"), g("e", "#ff0000"), g("•", "#000000"), g("a", "#0000ff"), g("b", "#0000ff")]);
     expect(items.map((i) => i.color)).toEqual(["#ff0000", "#0000ff"]);
+  });
+
+  it("glyphsOf matches paintOf().glyphs across save/restore and annotation scopes", () => {
+    const fns = [
+      OPS.setFillRGBColor,
+      OPS.showText,
+      OPS.save,
+      OPS.setFillRGBColor,
+      OPS.showText,
+      OPS.beginAnnotation,
+      OPS.showText,
+      OPS.endAnnotation,
+      OPS.restore,
+      OPS.showText,
+    ];
+    const args = [
+      ["#000000"],
+      [[{ unicode: "A" }]],
+      [],
+      ["#6b80d6"],
+      [[{ unicode: "B" }]],
+      [],
+      [[{ unicode: "X" }]],
+      [],
+      [],
+      [[{ unicode: "C" }]],
+    ];
+    expect(glyphsOf(fns, args)).toEqual(paintOf(fns, args, [1, 0, 0, -1, 0, 100]).glyphs);
   });
 });
 

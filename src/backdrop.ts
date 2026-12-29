@@ -14,6 +14,17 @@ export function parseHex(hex: string): RGB | null {
   return [parseInt(v[1]!, 16), parseInt(v[2]!, 16), parseInt(v[3]!, 16)];
 }
 
+/** plainInk reports whether a colour is the text's own ink, which the
+ * translation's stands for: black or close to it (a dark grey, a very dark
+ * blue), white or close to it (text on a dark box), or none known. */
+export function plainInk(c: string): boolean {
+  if (!/^#[0-9a-f]{6}$/i.test(c)) return true;
+  const v = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const hi = Math.max(...v);
+  const lo = Math.min(...v);
+  return (hi <= 0x40 && hi - lo <= 0x20) || lo >= 0xf0;
+}
+
 /** Pixels as ImageData has them: RGBA bytes, row by row. */
 export interface Pixels {
   data: ArrayLike<number>;

@@ -3,7 +3,9 @@
 // paragraphs, headings and captions of the paper, with their boxes, in
 // reading order. Pure functions, so they run in Node for tests.
 import { mul, type Rect } from "./geom.ts";
+import { plainInk } from "./backdrop.ts";
 import { guess } from "./links.ts";
+export { plainInk };
 
 /** The version of this algorithm; the backend keeps it with the layout. */
 export const LAYOUT_VERSION = 16;
@@ -1012,17 +1014,6 @@ function apart(e: Edges, a: RawBlock, b: RawBlock): boolean {
       if (lo.base - hi.base > 0.3 * Math.max(l.size, m.size) && crossed(e, hi, lo)) return true;
     }
   return false;
-}
-
-/** plainInk reports whether a colour is the text's own ink, which the
- * translation's stands for: black or close to it (a dark grey, a very dark
- * blue), white or close to it (text on a dark box), or none known. */
-export function plainInk(c: string): boolean {
-  if (!/^#[0-9a-f]{6}$/i.test(c)) return true;
-  const v = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
-  const hi = Math.max(...v);
-  const lo = Math.min(...v);
-  return (hi <= 0x40 && hi - lo <= 0x20) || lo >= 0xf0;
 }
 
 /** lookOf is the look most of a line's text is set in, math aside: in a
