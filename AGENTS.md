@@ -45,9 +45,7 @@ layout.ts、reader.ts、overlay.ts、pdfview.ts、pdfexport.ts 都超过 1000 �
 
 每次完成所有任务之后，重新构建应用并启动：
 
-1. 在主仓库（已合并到 main 的代码）构建，用本机签名证书，避免钥匙串反复弹窗：
-   `npm run build -- -sign "InfiDock Local Signing"`
-   证书名只在本机存在，不要写进 mygo 配置。
+1. 在主仓库（已合并到 main 的代码）构建：`npm run build`。若本机配置了本地代码签名证书以避免钥匙串反复弹窗，可传 `-sign "<本地签名证书名>"`（证书名只在本机存在，不要写进 mygo 配置）。
 2. 退出正在运行的 InfiArxiv：`osascript -e 'quit app "InfiArxiv"'`
 3. 用新构建替换已安装的应用：
    `rm -rf /Applications/InfiArxiv.app && ditto build/darwin-arm64/InfiArxiv.app /Applications/InfiArxiv.app`

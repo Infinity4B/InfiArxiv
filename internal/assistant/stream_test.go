@@ -123,7 +123,7 @@ func last(th Thread) Turn { return th.Turns[len(th.Turns)-1] }
 
 func TestAskRetriesWithLargerBudgetWhenReasoningSpendsIt(t *testing.T) {
 	m := newMock(t, reasoningOnly(4096), answer("Algorithm 1 先……", 300))
-	th, err := ask(t, m, "workbuddy/deepseek-v4.1-flash", 4096, "service-default")
+	th, err := ask(t, m, "gateway/deepseek-v4.1-flash", 4096, "service-default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,10 +175,10 @@ func TestAskRetriesGatewayErrorAfterReasoning(t *testing.T) {
 	// finish_reason "length".
 	gateway := sse(
 		`{"choices":[{"delta":{"reasoning_content":"thinking hard"}}]}`,
-		`{"error":{"message":"WorkBuddy: an empty reply (the model answered nothing; try again) — cut at its length, the whole output spent on reasoning"}}`,
+		`{"error":{"message":"Gateway: an empty reply (the model answered nothing; try again) — cut at its length, the whole output spent on reasoning"}}`,
 	)
 	m := newMock(t, gateway, answer("好的", 20))
-	th, err := ask(t, m, "workbuddy/deepseek-v4.1-flash", 4096, "service-default")
+	th, err := ask(t, m, "gateway/deepseek-v4.1-flash", 4096, "service-default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestAskSendsThinkingField(t *testing.T) {
 		{"thinking-disabled", "some-model", "thinking", `{"type":"disabled"}`},
 		{"enable-thinking-false", "some-model", "enable_thinking", `false`},
 		{"reasoning-none", "some-model", "reasoning_effort", `"none"`},
-		{"auto", "workbuddy/deepseek-v4.1-flash", "thinking", `{"type":"disabled"}`},
+		{"auto", "gateway/deepseek-v4.1-flash", "thinking", `{"type":"disabled"}`},
 	}
 	for _, c := range cases {
 		t.Run(c.mode, func(t *testing.T) {
