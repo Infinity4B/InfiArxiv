@@ -1,15 +1,77 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
+  <img src="assets/icon.svg" width="76" height="76" alt="InfiArxiv">
+  <h1>InfiArxiv</h1>
+  <p>用 Go + <a href="https://github.com/egoist/mygo">MyGo</a> 编写的跨平台桌面端 arXiv 论文阅读器<br>原地段落级翻译 · 保留版式导出 PDF · 划线上下文提问 · WebDAV 同步 · CLI &amp; Agent Skill</p>
+  <p>
+    <a href="https://github.com/Infinity4B/InfiArxiv/releases/latest"><img src="https://img.shields.io/github/v/release/Infinity4B/InfiArxiv?style=flat-square" alt="Latest Release"></a>
+    <a href="https://github.com/Infinity4B/InfiArxiv/actions/workflows/check.yml"><img src="https://img.shields.io/github/actions/workflow/status/Infinity4B/InfiArxiv/check.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
+    <a href="#安装与下载"><img src="https://img.shields.io/badge/platform-macOS%2013%2B%20%7C%20Windows%20x64-blue?style=flat-square" alt="Platform"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Infinity4B/InfiArxiv?style=flat-square" alt="License"></a>
+  </p>
+  <p>
+    <a href="#安装与下载">安装与下载</a> ·
+    <a href="#核心特性">核心特性</a> ·
+    <a href="#界面预览">界面预览</a> ·
+    <a href="#命令行">命令行与 Skill</a> ·
+    <a href="#开发">本地开发</a>
+  </p>
+</div>
 
-# InfiArxiv
+## 界面预览
 
-用 Go + [MyGo](https://github.com/egoist/mygo) 编写的 arXiv 论文阅读器：
+### 原地译文覆盖与双栏并排阅读
 
-- **文献库与发现**：首页顶部在「文献库 / 发现」之间切换——文献库提供可折叠的标签栏、元数据表格、多选批量操作与详情面板；发现页支持 arXiv 检索（关键词、作者、arXiv ID/链接、`cat:cs.CL` 等检索语法）并一键下载到本地；也可以导入或拖入本地 PDF。标题栏集成多标签页与快速打开（⌘P）。
-- **翻译**：在阅读器中识别论文段落，把多个段落合并成一个请求发给模型，译文覆盖在原文对应位置，边翻译边显示；按住 ⌥ 临时查看原文。阅读器支持原文、译文、并排（同步滚动）。
+原文与中文译文并排同步滚动，译文保留论文原有版式、标题、页边 arXiv 标识与脚注结构；也支持单栏译文模式与按住 ⌥（Windows 为 Alt）临时对照原文。
+
+![原地译文覆盖与双栏并排阅读](docs/screenshots/reader-split.jpg)
+
+### 划选交互与 PDF 导出
+
+| 划选浮窗：高亮、批注与一键提问 | 导出 PDF：译文版 / 对照版与划线保留 |
+| :---: | :---: |
+| <img src="docs/screenshots/selection-popover.png" alt="划选浮窗：划线、批注、解释、翻译、公式、总结与提问" width="460"> | <img src="docs/screenshots/export-menu.png" alt="导出译文 PDF 与对照版 PDF 菜单" width="320"> |
+| 划选原文或译文后直接触发**划线、批注、解释、翻译、公式、总结、提问与复制** | 支持导出**保留版式的译文 PDF**、**原文/译文交替对照版 PDF**，并可选择保留原文划线 |
+
+### 文献库管理
+
+左侧按自定义分类标签筛选，顶部支持多条件过滤与 arXiv 联动检索，右侧实时查看摘要、元数据、复制 BibTeX、写笔记及一键翻译。
+
+![文献库管理与论文详情面板](docs/screenshots/library.jpg)
+
+## 安装与下载
+
+前往 [**GitHub Releases**](https://github.com/Infinity4B/InfiArxiv/releases/latest) 下载最新版本的预编译安装包：
+
+| 平台 | 文件名 | 说明 |
+| --- | --- | --- |
+| **macOS**（Apple Silicon & Intel） | `infiarxiv-<version>.dmg` | Universal 通用包，支持 macOS 13.0+ |
+| **Windows**（x64 安装版） | `infiarxiv-setup-<version>-amd64.exe` | 安装向导，自动注册 `.pdf` 打开方式与 `infiarxiv://` 链接 |
+| **Windows**（x64 便携版） | `infiarxiv-<version>-windows-amd64-portable.zip` | 解压后直接运行 `InfiArxiv.exe` |
+| **校验和** | `SHA256SUMS` | 所有发行包的 SHA-256 校验值 |
+
+<details>
+<summary>首次安装与系统安全提示（macOS Gatekeeper / Windows SmartScreen）</summary>
+
+当前发行包尚未接入商业代码签名证书（macOS 为 ad-hoc 签名，Windows 为未签名安装包），首次运行可能出现系统安全提示：
+
+- **macOS**：将 `InfiArxiv.app` 拖入「应用程序」后，如提示“无法验证开发者”或“已损坏”，在终端执行：
+  ```sh
+  xattr -dr com.apple.quarantine /Applications/InfiArxiv.app
+  ```
+- **Windows**：如弹出 SmartScreen“Windows 已保护你的电脑”，点击「更多信息」→「仍要运行」。应用依赖 Microsoft Edge WebView2 Runtime（Windows 11 默认自带；部分精简版 Windows 10 如无法启动，请先安装 WebView2 Runtime）。
+
+</details>
+
+**快速开始**：打开应用后，在「设置 → 模型服务」添加任意 OpenAI 或 Anthropic 兼容接口与 API Key（支持预设一键填入，也支持本地 Ollama），随后在「发现」页检索 arXiv 或直接拖入本地 PDF 即可开始阅读与翻译。
+
+## 核心特性
+
+- **文献库与发现**：首页顶部在「文献库 / 发现」之间切换——文献库提供可折叠的标签栏、元数据表格、多选批量操作与详情面板；发现页支持 arXiv 检索（关键词、作者、arXiv ID/链接、`cat:cs.CL` 等检索语法）并一键下载到本地；也可以导入、拖入或通过系统「打开方式」打开本地 PDF。标题栏集成多标签页与快速打开（⌘P / Ctrl+P）。
+- **原地段落级翻译**：在阅读器中识别论文段落，把多个段落合并成一个请求发给模型，译文覆盖在原文对应位置，边翻译边显示；按住 ⌥（Windows 为 Alt）临时查看原文。阅读器支持原文、译文、并排（同步滚动），并支持引用与图表悬停预览、高亮批注与笔记记录。
 - **导出 PDF**：把译文写进原 PDF，生成保留版式的译文 PDF（文字可选中、可搜索），或原文页与译文页交替的对照版 PDF。
 - **划线提问**：在原文或译文上划选文字，点击浮出的「解释 / 翻译 / 公式 / 总结 / 提问…」，助手会带着组织好的上下文作答，支持追问和历史对话。
-- **模型配置**：可添加任意数量的服务，每个服务选择 **OpenAI 格式**（`{base}/chat/completions`）或 **Anthropic 格式**（`{base}/v1/messages`），填 Base URL 和 API Key；**翻译和提问分别选择服务与模型**。
-- **同步**：通过 WebDAV（坚果云、Nextcloud、群晖等）在多台电脑之间同步文库文件夹（论文、译文 PDF、文献索引和分类），可在启动时、退出前或定时自动同步。对话记录和设置不同步。
+- **模型配置**：可添加任意数量的服务，每个服务选择 **OpenAI 格式**（`{base}/chat/completions`）或 **Anthropic 格式**（`{base}/v1/messages`），填 Base URL 和 API Key；**翻译和提问分别选择服务与模型**。API Key 存储在系统凭据库（macOS 钥匙串等）中。
+- **同步**：通过 WebDAV（坚果云、Nextcloud、群晖等）在多台电脑之间同步文库文件夹（论文、译文 PDF、文献索引、分类、批注与笔记），可在启动时、退出前或定时自动同步。对话记录和设置不同步。
 - **命令行与 Agent Skill**：提供 `infiarxiv` 命令行工具与内嵌的 `SKILL.md`，可在终端或由 Claude Code 等 AI Agent 检索、下载、打标签、查看元数据、导出 BibTeX 及在应用中打开论文。
 
 ## 命令行
