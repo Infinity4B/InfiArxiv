@@ -6,12 +6,14 @@ import {
   afterAdd,
   authorQuery,
   categoryQuery,
+  defaultSort,
   fetchStatus,
   latestSort,
   libraryId,
   loadSaved,
   readLabel,
   saveSearch,
+  sortForSearch,
   syntaxHints,
   toggleLabel,
   type SortOrder,
@@ -57,6 +59,8 @@ export class Discover {
   /** The search remembered from the last launch, still to be run when the
    * view is first shown. */
   private restore = "";
+  /** Whether the user picked a sort order before submitting a search. */
+  private pendingSort = false;
   /** Leads to the conversations of deleted papers, while there are any. */
   private orphans: HTMLButtonElement;
   /** Called to show the conversations of deleted papers. */
@@ -68,11 +72,21 @@ export class Discover {
       type: "search",
       placeholder: "搜索 arXiv：关键词、作者、arXiv ID 或链接（如 2401.01234）",
       title: withShortcut("搜索 arXiv", "search"),
-      onkeydown: (e: KeyboardEvent) => e.key === "Enter" && !isIME(e) && this.search(this.input.value),
+      onkeydown: (e: KeyboardEvent) => e.key === "Enter" && !isIME(e) && this.submitSearch(),
     });
     this.sort = h(
       "select.sort",
-      { onchange: () => (this.remember(), this.query && this.search(this.query)) },
+      {
+        onchange: () => {
+          this.remember();
+          if (this.query) {
+            this.pendingSort = false;
+            void this.search(this.query);
+          } else {
+            this.pendingSort = true;
+          }
+        },
+      },
       h("option", { value: "relevance" }, "相关度"),
       h("option", { value: "submittedDate" }, "最新提交"),
       h("option", { value: "lastUpdatedDate" }, "最近更新"),
@@ -80,7 +94,7 @@ export class Discover {
     this.sort.value = saved.sort;
     this.input.value = saved.query;
     this.restore = saved.query;
-    this.searchBtn = h("button.primary", { onclick: () => this.search(this.input.value) }, "搜索");
+    this.searchBtn = h("button.primary", { onclick: () => this.submitSearch() }, "搜索");
     this.hint = this.syntaxHint();
     const hintBtn = h(
       "button.hint-toggle",
@@ -166,11 +180,23 @@ export class Discover {
     saveSearch(globalThis.localStorage, { query: this.query || this.input.value.trim(), sort: this.sort.value as SortOrder });
   }
 
-  /** searchFor puts a query in the search box and runs it, newest first
-   * when asked. */
-  private searchFor(q: string, sort?: SortOrder) {
+  /** submitSearch runs the query currently in the search box, defaulting new
+   * queries back to relevance. */
+  private submitSearch() {
+    const q = this.input.value.trim();
     if (!q) return;
-    if (sort) this.sort.value = sort;
+    this.sort.value = sortForSearch(q, this.query, this.sort.value as SortOrder, this.pendingSort);
+    this.pendingSort = false;
+    void this.search(q);
+  }
+
+  /** searchFor puts a query in the search box and runs it, defaulting to
+   * relevance unless another order is asked for (e.g. latestSort for a
+   * category). */
+  private searchFor(q: string, sort: SortOrder = defaultSort) {
+    if (!q) return;
+    this.pendingSort = false;
+    this.sort.value = sort;
     this.input.value = q;
     void this.search(q);
   }

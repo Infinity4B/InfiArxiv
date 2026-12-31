@@ -120,11 +120,29 @@ export function categoryQuery(id: string): string {
   return c ? `cat:${c}` : "";
 }
 
+/** The default sort order for a new search. */
+export const defaultSort: SortOrder = "relevance";
+
 /** The sort order that shows a category's newest papers. */
 export const latestSort: SortOrder = "submittedDate";
 
 export type SortOrder = "relevance" | "submittedDate" | "lastUpdatedDate";
 const sortOrders: readonly SortOrder[] = ["relevance", "submittedDate", "lastUpdatedDate"];
+
+/**
+ * sortForSearch chooses the sort order when submitting from the search box:
+ * a new query defaults to relevance, while re-running the current query or
+ * applying a sort picked before searching keeps the selected order.
+ */
+export function sortForSearch(
+  nextQuery: string,
+  currentQuery: string,
+  currentSort: SortOrder,
+  pendingSort: boolean,
+): SortOrder {
+  if (pendingSort || nextQuery === currentQuery) return currentSort;
+  return defaultSort;
+}
 
 /** What the discover page remembers: the last search and its order. */
 interface SavedSearch {
@@ -136,14 +154,15 @@ export const savedKey = "discoverSearch";
 
 /** parseSaved reads what was stored; anything unusable gives the defaults. */
 export function parseSaved(raw: string | null): SavedSearch {
-  const none: SavedSearch = { query: "", sort: "relevance" };
+  const none: SavedSearch = { query: "", sort: defaultSort };
   if (!raw) return none;
   try {
     const v = JSON.parse(raw) as Partial<SavedSearch> | null;
     if (!v || typeof v !== "object") return none;
+    const query = typeof v.query === "string" ? v.query.trim().slice(0, 500) : "";
     return {
-      query: typeof v.query === "string" ? v.query.trim().slice(0, 500) : "",
-      sort: sortOrders.includes(v.sort as SortOrder) ? (v.sort as SortOrder) : "relevance",
+      query,
+      sort: query && sortOrders.includes(v.sort as SortOrder) ? (v.sort as SortOrder) : defaultSort,
     };
   } catch {
     return none;

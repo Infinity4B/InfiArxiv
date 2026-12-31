@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"infiarxiv/internal/fsutil"
 )
@@ -250,6 +251,281 @@ const (
 	SortUpdated   SortBy = "lastUpdatedDate"
 )
 
+var fieldPrefixRE = regexp.MustCompile(`\b(ti|au|abs|co|jr|cat|rn|all):`)
+
+// luceneStopWords matches Apache Lucene's ENGLISH_STOP_WORDS_SET, which arXiv
+// drops from its text index. Requiring any of them with AND (e.g. "all:is")
+// empties the result set for titles like "Attention Is All You Need".
+var luceneStopWords = map[string]bool{
+	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true,
+	"be": true, "but": true, "by": true,
+	"for": true,
+	"if":  true, "in": true, "into": true, "is": true, "it": true,
+	"no": true, "not": true,
+	"of": true, "on": true, "or": true,
+	"such": true,
+	"that": true, "the": true, "their": true, "then": true, "there": true,
+	"these": true, "they": true, "this": true, "to": true,
+	"was": true, "will": true, "with": true,
+}
+
+type queryTokenKind int
+
+const (
+	tokenWord queryTokenKind = iota
+	tokenPhrase
+	tokenOp
+)
+
+type queryToken struct {
+	kind queryTokenKind
+	text string
+}
+
+func cleanPhrase(s string) string {
+	s = strings.NewReplacer(`"`, " ", `\`, " ").Replace(s)
+	return clean(s)
+}
+
+func cleanTerm(s string) string {
+	for {
+		prev := s
+		s = strings.Trim(s, ".,;:!?\"'“”‘’\\")
+		switch {
+		case strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")"):
+			s = s[1 : len(s)-1]
+		case strings.HasPrefix(s, "(") && !strings.Contains(s, ")"):
+			s = s[1:]
+		case strings.HasSuffix(s, ")") && !strings.Contains(s, "("):
+			s = s[:len(s)-1]
+		case strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]"):
+			s = s[1 : len(s)-1]
+		case strings.HasPrefix(s, "[") && !strings.Contains(s, "]"):
+			s = s[1:]
+		case strings.HasSuffix(s, "]") && !strings.Contains(s, "["):
+			s = s[:len(s)-1]
+		case strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}"):
+			s = s[1 : len(s)-1]
+		case strings.HasPrefix(s, "{") && !strings.Contains(s, "}"):
+			s = s[1:]
+		case strings.HasSuffix(s, "}") && !strings.Contains(s, "{"):
+			s = s[:len(s)-1]
+		}
+		if s == prev {
+			return s
+		}
+	}
+}
+
+func formatAllTerm(term string) string {
+	if strings.ContainsAny(term, "()[]{}:^~*?\"\\") {
+		p := cleanPhrase(term)
+		if p == "" {
+			return ""
+		}
+		return `all:"` + p + `"`
+	}
+	return "all:" + term
+}
+
+// tokenizeQuery splits a plain query into words, double-quoted phrases, and
+// explicit uppercase boolean operators (AND, OR, ANDNOT). Unclosed quotes are
+// treated as ordinary text so malformed queries never break arXiv syntax.
+func tokenizeQuery(q string) []queryToken {
+	rs := []rune(q)
+	var tokens []queryToken
+	for i := 0; i < len(rs); {
+		for i < len(rs) && unicode.IsSpace(rs[i]) {
+			i++
+		}
+		if i >= len(rs) {
+			break
+		}
+		if rs[i] == '"' {
+			j := i + 1
+			for j < len(rs) && rs[j] != '"' {
+				j++
+			}
+			if j < len(rs) {
+				if phrase := cleanPhrase(string(rs[i+1 : j])); phrase != "" {
+					tokens = append(tokens, queryToken{kind: tokenPhrase, text: phrase})
+				}
+				i = j + 1
+				continue
+			}
+			i++
+			continue
+		}
+		j := i
+		for j < len(rs) && !unicode.IsSpace(rs[j]) && rs[j] != '"' {
+			j++
+		}
+		word := string(rs[i:j])
+		if word == "AND" || word == "OR" || word == "ANDNOT" {
+			tokens = append(tokens, queryToken{kind: tokenOp, text: word})
+		} else {
+			tokens = append(tokens, queryToken{kind: tokenWord, text: word})
+		}
+		i = j
+	}
+	return tokens
+}
+
+// buildSearchQuery turns user input into an arXiv API search_query expression.
+// Queries that already use arXiv field prefixes (ti:, au:, cat:, …) are passed
+// through as is. Plain queries preserve quoted phrases and uppercase boolean
+// operators, drop Lucene stop words from AND clauses (otherwise titles like
+// "Attention Is All You Need" match nothing), and boost exact phrase matches
+// alongside the keyword AND clause.
+func buildSearchQuery(q string) string {
+	q = strings.TrimSpace(q)
+	if q == "" || fieldPrefixRE.MatchString(q) {
+		return q
+	}
+	tokens := tokenizeQuery(q)
+	if len(tokens) == 0 {
+		return q
+	}
+	hasExplicit := false
+	for _, tok := range tokens {
+		if tok.kind == tokenPhrase || tok.kind == tokenOp {
+			hasExplicit = true
+			break
+		}
+	}
+	if hasExplicit {
+		var parts []string
+		pendingOp := ""
+		for _, tok := range tokens {
+			switch tok.kind {
+			case tokenOp:
+				if len(parts) > 0 {
+					pendingOp = tok.text
+				}
+			case tokenPhrase:
+				if len(parts) > 0 {
+					if pendingOp != "" {
+						parts = append(parts, pendingOp)
+					} else {
+						parts = append(parts, "AND")
+					}
+					pendingOp = ""
+				}
+				parts = append(parts, `all:"`+tok.text+`"`)
+			case tokenWord:
+				w := cleanTerm(tok.text)
+				if w == "" || luceneStopWords[strings.ToLower(w)] {
+					continue
+				}
+				formatted := formatAllTerm(w)
+				if formatted == "" {
+					continue
+				}
+				if len(parts) > 0 {
+					if pendingOp != "" {
+						parts = append(parts, pendingOp)
+					} else {
+						parts = append(parts, "AND")
+					}
+					pendingOp = ""
+				}
+				parts = append(parts, formatted)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, " ")
+		}
+		if phrase := cleanPhrase(q); phrase != "" {
+			return `all:"` + phrase + `"`
+		}
+		return q
+	}
+
+	var rawTerms []string
+	var terms []string
+	for _, tok := range tokens {
+		w := cleanTerm(tok.text)
+		if w == "" {
+			continue
+		}
+		rawTerms = append(rawTerms, w)
+		if !luceneStopWords[strings.ToLower(w)] {
+			if formatted := formatAllTerm(w); formatted != "" {
+				terms = append(terms, formatted)
+			}
+		}
+	}
+	phrase := cleanPhrase(q)
+	if len(terms) == 0 {
+		if len(rawTerms) > 1 && phrase != "" {
+			return `all:"` + phrase + `"`
+		}
+		if len(rawTerms) == 1 {
+			if formatted := formatAllTerm(rawTerms[0]); formatted != "" {
+				return formatted
+			}
+		}
+		return q
+	}
+	if len(rawTerms) == 1 {
+		return terms[0]
+	}
+	if len(terms) == 1 {
+		return `all:"` + phrase + `" OR ` + terms[0]
+	}
+	return `all:"` + phrase + `" OR (` + strings.Join(terms, " AND ") + `)`
+}
+
+func hasExplicitBooleanOp(q string) bool {
+	for _, tok := range tokenizeQuery(q) {
+		if tok.kind == tokenOp {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeTitle(s string) string {
+	var b strings.Builder
+	inSpace := true
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			inSpace = false
+		} else if !inSpace {
+			b.WriteByte(' ')
+			inSpace = true
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// promoteExactTitle stably moves papers whose normalized title exactly equals
+// the user's query to the front of the first relevance-sorted page.
+func promoteExactTitle(q string, papers []Paper) {
+	if len(papers) < 2 || fieldPrefixRE.MatchString(q) || hasExplicitBooleanOp(q) {
+		return
+	}
+	want := normalizeTitle(q)
+	if want == "" {
+		return
+	}
+	exact := make([]Paper, 0, len(papers))
+	rest := make([]Paper, 0, len(papers))
+	for _, p := range papers {
+		if normalizeTitle(p.Title) == want {
+			exact = append(exact, p)
+		} else {
+			rest = append(rest, p)
+		}
+	}
+	if len(exact) == 0 || len(exact) == len(papers) {
+		return
+	}
+	copy(papers, exact)
+	copy(papers[len(exact):], rest)
+}
+
 // Search runs a query. A query that is an arXiv ID or URL looks that paper
 // up; one that already uses arXiv's field syntax (ti:, au:, cat:, …) is
 // passed as is; anything else searches all fields.
@@ -271,21 +547,21 @@ func Search(ctx context.Context, q string, start, max int, sort SortBy) (SearchR
 	if sort == "" {
 		sort = SortRelevance
 	}
-	sq := q
-	if !regexp.MustCompile(`\b(ti|au|abs|co|jr|cat|rn|all):`).MatchString(q) {
-		words := strings.Fields(q)
-		for i, w := range words {
-			words[i] = "all:" + w
-		}
-		sq = strings.Join(words, " AND ")
-	}
-	return query(ctx, url.Values{
+	sq := buildSearchQuery(q)
+	res, err := query(ctx, url.Values{
 		"search_query": {sq},
 		"start":        {fmt.Sprint(start)},
 		"max_results":  {fmt.Sprint(max)},
 		"sortBy":       {string(sort)},
 		"sortOrder":    {"descending"},
 	})
+	if err != nil {
+		return SearchResult{}, err
+	}
+	if start == 0 && sort == SortRelevance {
+		promoteExactTitle(q, res.Papers)
+	}
+	return res, nil
 }
 
 // Get looks up one paper by ID, optionally with a version. When the API is

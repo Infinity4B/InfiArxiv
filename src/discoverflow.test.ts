@@ -5,6 +5,7 @@ import {
   afterAdd,
   authorQuery,
   categoryQuery,
+  defaultSort,
   fetchStatus,
   hasArxivPaper,
   isSameArxivPaper,
@@ -16,6 +17,7 @@ import {
   readLabel,
   saveSearch,
   savedKey,
+  sortForSearch,
   syntaxHints,
   toggleLabel,
 } from "./discoverflow";
@@ -162,6 +164,10 @@ describe("remembered search", () => {
     expect(parseSaved('{"query":" cat:cs.CL ","sort":"submittedDate"}')).toEqual({ query: "cat:cs.CL", sort: "submittedDate" });
   });
 
+  it("resets sort to relevance when no query is saved", () => {
+    expect(parseSaved('{"query":"","sort":"submittedDate"}')).toEqual({ query: "", sort: defaultSort });
+  });
+
   it("ignores fields of the wrong type or an unknown sort", () => {
     expect(parseSaved('{"query":5,"sort":"hot"}')).toEqual({ query: "", sort: "relevance" });
   });
@@ -185,5 +191,17 @@ describe("remembered search", () => {
     expect(loadSaved(bad)).toEqual({ query: "", sort: "relevance" });
     expect(loadSaved(null)).toEqual({ query: "", sort: "relevance" });
     expect(() => saveSearch(undefined, { query: "x", sort: "relevance" })).not.toThrow();
+  });
+});
+
+describe("sortForSearch", () => {
+  it("defaults new queries to relevance even after browsing by submittedDate", () => {
+    expect(sortForSearch("attention is all you need", "cat:cs.CL", "submittedDate", false)).toBe("relevance");
+    expect(sortForSearch("lora", "attention", "lastUpdatedDate", false)).toBe("relevance");
+  });
+
+  it("keeps the current sort when re-running the same query or using a pre-selected sort", () => {
+    expect(sortForSearch("attention", "attention", "submittedDate", false)).toBe("submittedDate");
+    expect(sortForSearch("diffusion", "", "submittedDate", true)).toBe("submittedDate");
   });
 });
